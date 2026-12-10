@@ -18,8 +18,6 @@
 //   #/map                   geo-tagged photos
 //   #/near/<lat>,<lng>,<km>  photos within a radius of a point
 //
-// Cognito config is fetched at runtime from /api/config (no build step).
-
 import { Flags } from "./flags.js";
 import { events, themes, layouts, widgets, options } from "./plugins.js";
 import { initTagCloud } from "./tagcloud.js";
@@ -29,7 +27,6 @@ import { tokenizeQuery, searchPhotos, highlightMatches } from "./search.js";
 import { initSpatialScene } from "./spatial.js";
 
 const app = document.getElementById("app");
-const authNav = document.getElementById("auth-nav");
 
 // ---------------------------------------------------------------------------
 // HTML escaping
@@ -51,7 +48,6 @@ const descHtml = (s) =>
 // ---------------------------------------------------------------------------
 // Theme toggle & multi-theme presets
 // ---------------------------------------------------------------------------
-const THEME_KEY = "oc.theme";
 const THEME_ICONS = {
   light: "🌙",
   dark: "☀️",
@@ -195,145 +191,6 @@ function wireHeaderMenu() {
 }
 
 // ---------------------------------------------------------------------------
-// Config / tokens
-// ---------------------------------------------------------------------------
-let configPromise = null;
-function getConfig() {
-  if (!configPromise) {
-    configPromise = fetch("/api/config", { headers: { accept: "application/json" } })
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`config ${r.status}`))))
-      .catch((err) => { configPromise = null; throw err; });
-  }
-  return configPromise;
-}
-
-const TOKEN_KEY = "oc.tokens";
-function getTokens() {
-  try { return JSON.parse(localStorage.getItem(TOKEN_KEY) || "null"); } catch { return null; }
-}
-function setTokens(t) {
-  if (t) localStorage.setItem(TOKEN_KEY, JSON.stringify(t));
-  else localStorage.removeItem(TOKEN_KEY);
-}
-function decodeJwtPayload(token) {
-  try {
-    const [, payload] = token.split(".");
-    return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")));
-  } catch { return null; }
-}
-function isLoggedIn() {
-  const t = getTokens();
-  if (!t?.id_token) return false;
-  const p = decodeJwtPayload(t.id_token);
-  if (!p?.exp) return false;
-  return p.exp * 1000 > Date.now() + 30_000; // 30s skew
-}
-function currentUserEmail() {
-  const t = getTokens();
-  if (!t?.id_token) return null;
-  return decodeJwtPayload(t.id_token)?.email || null;
-}
-
-// ---------------------------------------------------------------------------
-// Cognito Authorization Code + PKCE
-// ---------------------------------------------------------------------------
-function b64url(bytes) {
-  return btoa(String.fromCharCode(...bytes))
-    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-async function pkcePair() {
-  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  return { verifier, challenge: b64url(new Uint8Array(hash)) };
-}
-
-async function startLogin() {
-  const config = await getConfig();
-  if (config?.devMode) {
-    try {
-      const devTokens = await fetchJSON("/api/dev/auth");
-      setTokens(devTokens);
-      renderAuthNav();
-      route();
-      return;
-    } catch (err) {
-      console.warn("Dev auth failed", err);
-    }
-  }
-  const cfg = config?.cognito;
-  if (!cfg?.domain || !cfg?.clientId) { alert("Login is not configured."); return; }
-  const { verifier, challenge } = await pkcePair();
-  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
-  sessionStorage.setItem("oc.pkce", verifier);
-  sessionStorage.setItem("oc.state", state);
-  sessionStorage.setItem("oc.return", location.hash || "#/");
-
-  const params = new URLSearchParams({
-    response_type: "code",
-    client_id: cfg.clientId,
-    redirect_uri: cfg.redirectUri,
-    scope: "openid email profile",
-    state,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-  });
-  location.assign(`https://${cfg.domain}/oauth2/authorize?${params}`);
-}
-
-async function logout() {
-  const cfg = (await getConfig()).cognito;
-  setTokens(null);
-  if (cfg?.domain && cfg?.clientId) {
-    const params = new URLSearchParams({ client_id: cfg.clientId, logout_uri: cfg.logoutUri });
-    location.assign(`https://${cfg.domain}/logout?${params}`);
-  } else {
-    renderAuthNav();
-    route();
-  }
-}
-
-async function exchangeCode(code) {
-  const cfg = (await getConfig()).cognito;
-  const verifier = sessionStorage.getItem("oc.pkce");
-  if (!verifier) throw new Error("missing pkce verifier");
-  const body = new URLSearchParams({
-    grant_type: "authorization_code",
-    client_id: cfg.clientId,
-    code,
-    redirect_uri: cfg.redirectUri,
-    code_verifier: verifier,
-  });
-  const res = await fetch(`https://${cfg.domain}/oauth2/token`, {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body,
-  });
-  if (!res.ok) throw new Error(`token exchange ${res.status}`);
-  setTokens(await res.json());
-  sessionStorage.removeItem("oc.pkce");
-}
-
-async function handleAuthRedirect() {
-  const url = new URL(location.href);
-  const code = url.searchParams.get("code");
-  const state = url.searchParams.get("state");
-  if (!code) return false;
-
-  const expected = sessionStorage.getItem("oc.state");
-  const returnTo = sessionStorage.getItem("oc.return") || "#/";
-  sessionStorage.removeItem("oc.state");
-  sessionStorage.removeItem("oc.return");
-  history.replaceState(null, "", url.pathname + returnTo);
-
-  // A missing `expected` means we never started this login — treat an injected
-  // ?code= as hostile rather than exchanging it.
-  if (!expected || state !== expected) { alert("Login failed: state mismatch."); return true; }
-  try { await exchangeCode(code); }
-  catch (err) { console.error(err); alert(`Login failed: ${err.message}`); }
-  return true;
-}
-
-// ---------------------------------------------------------------------------
 // Fetch helpers
 // ---------------------------------------------------------------------------
 async function fetchJSON(path, opts = {}) {
@@ -342,15 +199,6 @@ async function fetchJSON(path, opts = {}) {
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   return res.status === 204 ? null : res.json();
 }
-async function fetchAuthed(path, opts = {}) {
-  const t = getTokens();
-  if (!t?.id_token) throw new Error("not signed in");
-  return fetchJSON(path, {
-    ...opts,
-    headers: { ...(opts.headers || {}), authorization: `Bearer ${t.id_token}` },
-  });
-}
-
 // Catalog cache (tags + collections + totals) — powers home + selects.
 let catalogPromise = null;
 function getCatalog(force = false) {
@@ -387,27 +235,6 @@ function getPhotos(force = false) {
       });
   }
   return photosPromise;
-}
-
-function invalidatePhotos() { photosPromise = null; }
-function invalidateCatalog() {
-  catalogPromise = null;
-  photosPromise = null;
-}
-
-// ---------------------------------------------------------------------------
-// Auth nav
-// ---------------------------------------------------------------------------
-function renderAuthNav() {
-  if (!authNav) return;
-  if (isLoggedIn()) {
-    const email = currentUserEmail() || "admin";
-    authNav.innerHTML = `<span class="who">${esc(email)}</span><button id="logout-btn" class="ghost">Sign out</button>`;
-    authNav.querySelector("#logout-btn").addEventListener("click", logout);
-  } else {
-    authNav.innerHTML = `<button id="login-btn" class="primary">Sign in</button>`;
-    authNav.querySelector("#login-btn").addEventListener("click", startLogin);
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -555,367 +382,11 @@ lightbox.addEventListener("touchend", (e) => {
 });
 
 // ---------------------------------------------------------------------------
-// Tag chips input
-// ---------------------------------------------------------------------------
-const _NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} _.-]{0,63}$/u;
-
-function createChipsInput(container, initial = [], suggestions = []) {
-  const chips = [];
-  const seen = new Set();
-  const listId = `tag-suggest-${Math.random().toString(36).slice(2)}`;
-
-  const input = document.createElement("input");
-  input.type = "text";
-  input.placeholder = "add tag…";
-  input.setAttribute("list", listId);
-  const datalist = document.createElement("datalist");
-  datalist.id = listId;
-  datalist.innerHTML = suggestions.map((s) => `<option value="${esc(s)}"></option>`).join("");
-
-  // One-click row of known tags not yet on this photo.
-  container.parentElement.querySelectorAll(".chip-suggest").forEach((n) => n.remove());
-  const suggestRow = document.createElement("div");
-  suggestRow.className = "chip-suggest";
-  container.after(suggestRow);
-  suggestRow.addEventListener("click", (e) => {
-    const btn = e.target.closest("button");
-    if (btn) add(btn.dataset.name);
-  });
-
-  function render() {
-    container.querySelectorAll(".chip").forEach((n) => n.remove());
-    chips.forEach((name, i) => {
-      const el = document.createElement("span");
-      el.className = "chip";
-      el.innerHTML = `${esc(name)}<button type="button" aria-label="Remove">×</button>`;
-      el.querySelector("button").addEventListener("click", () => { chips.splice(i, 1); seen.delete(foldTag(name)); render(); });
-      container.insertBefore(el, input);
-    });
-    const free = suggestions.filter((s) => !seen.has(foldTag(s)));
-    suggestRow.innerHTML = free.length
-      ? free.map((s) => `<button type="button" class="chip add" data-name="${esc(s)}">＋ ${esc(s)}</button>`).join("")
-      : "";
-  }
-  function add(raw) {
-    const name = (raw || "").trim().normalize(); // NFC, matches server
-    if (!name || !_NAME_RE.test(name) || seen.has(foldTag(name))) return;
-    chips.push(name); seen.add(foldTag(name)); render();
-  }
-
-  container.innerHTML = "";
-  container.appendChild(input);
-  container.appendChild(datalist);
-  initial.forEach(add);
-  render();
-
-  input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(input.value); input.value = ""; }
-    else if (e.key === "Backspace" && !input.value && chips.length) { chips.pop(); seen.clear(); const copy = [...chips]; chips.length = 0; copy.forEach(add); render(); }
-  });
-  input.addEventListener("blur", () => { if (input.value.trim()) { add(input.value); input.value = ""; } });
-
-  return { getTags: () => [...chips], addTag: (raw) => add(raw) };
-}
-
-function collectionOptions(collections, selectedId) {
-  return `<option value="">— none —</option>` + collections.map((c) =>
-    `<option value="${esc(c.id)}"${c.id === selectedId ? " selected" : ""}>${esc(c.title)}</option>`).join("");
-}
-
-// ---------------------------------------------------------------------------
-// Location picker — Nominatim search, mini-map, recent locations
-// ---------------------------------------------------------------------------
-const RECENT_LOC_KEY = "oc.recent-locations";
-const RECENT_LOC_MAX = 10;
-let _nominatimTimer = null;
-let activePickers = [];
-
-function getRecentLocations() {
-  try { return JSON.parse(localStorage.getItem(RECENT_LOC_KEY) || "[]").slice(0, RECENT_LOC_MAX); }
-  catch { return []; }
-}
-function addRecentLocation(name, lat, lng) {
-  const key = `${Number(lat).toFixed(5)},${Number(lng).toFixed(5)}`;
-  let list = getRecentLocations().filter((l) => `${Number(l.lat).toFixed(5)},${Number(l.lng).toFixed(5)}` !== key);
-  list.unshift({ name, lat: Number(lat), lng: Number(lng) });
-  localStorage.setItem(RECENT_LOC_KEY, JSON.stringify(list.slice(0, RECENT_LOC_MAX)));
-}
-async function searchNominatim(query) {
-  const params = new URLSearchParams({ format: "json", q: query, limit: "5", addressdetails: "0" });
-  const res = await fetch(`https://nominatim.openstreetmap.org/search?${params}`, { headers: { accept: "application/json" } });
-  if (!res.ok) return [];
-  return res.json();
-}
-
-function attachLocationPicker(container, latInput, lngInput) {
-  const searchInput = container.querySelector(".location-search");
-  const resultsList = container.querySelector(".location-results");
-  const mapBtn = container.querySelector(".location-map-btn");
-  const mapDiv = container.querySelector(".location-picker-map");
-  const recentDiv = container.querySelector(".recent-locations");
-  let pickerMap = null;
-  let pickerMarker = null;
-
-  searchInput.addEventListener("input", () => {
-    clearTimeout(_nominatimTimer);
-    const q = searchInput.value.trim();
-    if (q.length < 2) { resultsList.innerHTML = ""; return; }
-    _nominatimTimer = setTimeout(async () => {
-      try {
-        const results = await searchNominatim(q);
-        resultsList.innerHTML = results.map((r) =>
-          `<li data-lat="${esc(r.lat)}" data-lng="${esc(r.lon)}">${esc(r.display_name)}</li>`).join("");
-      } catch { resultsList.innerHTML = ""; }
-    }, 1000);
-  });
-
-  resultsList.addEventListener("click", (e) => {
-    const li = e.target.closest("li");
-    if (!li) return;
-    latInput.value = Number(li.dataset.lat).toFixed(6);
-    lngInput.value = Number(li.dataset.lng).toFixed(6);
-    searchInput.value = li.textContent;
-    resultsList.innerHTML = "";
-    updateMarker(Number(li.dataset.lat), Number(li.dataset.lng));
-  });
-
-  const outsideHandler = (e) => { if (!container.contains(e.target)) resultsList.innerHTML = ""; };
-  document.addEventListener("click", outsideHandler);
-
-  mapBtn.addEventListener("click", () => {
-    const visible = mapDiv.style.display === "block";
-    mapDiv.style.display = visible ? "none" : "block";
-    if (!visible) {
-      if (!pickerMap) {
-        pickerMap = L.map(mapDiv, { zoomControl: true });
-        L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OSM</a>',
-        }).addTo(pickerMap);
-        pickerMap.on("click", (e) => {
-          latInput.value = e.latlng.lat.toFixed(6);
-          lngInput.value = e.latlng.lng.toFixed(6);
-          updateMarker(e.latlng.lat, e.latlng.lng);
-        });
-      }
-      const lat = parseFloat(latInput.value);
-      const lng = parseFloat(lngInput.value);
-      if (!isNaN(lat) && !isNaN(lng)) { pickerMap.setView([lat, lng], 13); updateMarker(lat, lng); }
-      else pickerMap.setView([20, 0], 2);
-      setTimeout(() => pickerMap.invalidateSize(), 100);
-    }
-  });
-
-  function updateMarker(lat, lng) {
-    if (!pickerMap) return;
-    if (pickerMarker) pickerMarker.setLatLng([lat, lng]);
-    else pickerMarker = L.marker([lat, lng]).addTo(pickerMap);
-    pickerMap.panTo([lat, lng]);
-  }
-
-  function renderRecent() {
-    const recent = getRecentLocations();
-    if (!recent.length) { recentDiv.innerHTML = ""; return; }
-    recentDiv.innerHTML = `<span class="recent-label">Recent:</span>` + recent.map((r) =>
-      `<button type="button" class="recent-loc-chip" data-lat="${esc(String(r.lat))}" data-lng="${esc(String(r.lng))}">${esc(r.name)}</button>`).join("");
-  }
-  renderRecent();
-
-  recentDiv.addEventListener("click", (e) => {
-    const chip = e.target.closest(".recent-loc-chip");
-    if (!chip) return;
-    latInput.value = Number(chip.dataset.lat).toFixed(6);
-    lngInput.value = Number(chip.dataset.lng).toFixed(6);
-    searchInput.value = chip.textContent;
-    if (pickerMap) updateMarker(Number(chip.dataset.lat), Number(chip.dataset.lng));
-  });
-
-  const picker = {
-    destroy() { document.removeEventListener("click", outsideHandler); if (pickerMap) { pickerMap.remove(); pickerMap = null; } },
-    saveRecent() {
-      const lat = parseFloat(latInput.value);
-      const lng = parseFloat(lngInput.value);
-      if (isNaN(lat) || isNaN(lng)) return;
-      const name = searchInput.value.trim() || `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
-      addRecentLocation(name, lat, lng);
-    },
-  };
-  activePickers.push(picker);
-  return picker;
-}
-
-// ---------------------------------------------------------------------------
-// Photo edit modal
-// ---------------------------------------------------------------------------
-const metaModal = document.getElementById("meta-modal");
-const metaForm = document.getElementById("meta-form");
-const metaDesc = document.getElementById("meta-desc");
-const metaLat = document.getElementById("meta-lat");
-const metaLng = document.getElementById("meta-lng");
-const metaCollection = document.getElementById("meta-collection");
-let metaEditCallback = null;
-let metaPicker = null;
-let metaChips = null;
-
-async function openMetaModal(photo, onSaved) {
-  metaDesc.value = photo.description || "";
-  metaLat.value = photo.latitude != null ? photo.latitude : "";
-  metaLng.value = photo.longitude != null ? photo.longitude : "";
-  metaEditCallback = { photo, onSaved };
-
-  let collections = [];
-  try { collections = (await getCatalog()).collections || []; } catch { /* ignore */ }
-  const knownTags = (await safeTagNames());
-  metaCollection.innerHTML = collectionOptions(collections, photo.collectionId || "");
-  // Chips edit the *stored* set only — hashtag tags are edited via the description.
-  let currentAiTags = [...(photo.ai_tags || [])];
-  const aiSection = document.getElementById("meta-ai-tags-section");
-  const aiList = document.getElementById("meta-ai-tags-list");
-  function renderAiSection() {
-    if (!aiSection || !aiList) return;
-    if (!currentAiTags.length) {
-      aiSection.hidden = true;
-      aiList.innerHTML = "";
-      return;
-    }
-    aiSection.hidden = false;
-    aiList.innerHTML = currentAiTags.map((tag) =>
-      `<button type="button" class="ai-tag-chip" data-tag="${esc(tag)}" title="Add ${esc(tag)} to tags">` +
-      `<span class="ai-tag-add-icon">＋</span> ${esc(tag)}</button>`
-    ).join("");
-    aiList.querySelectorAll(".ai-tag-chip").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const tag = btn.dataset.tag;
-        if (metaChips) metaChips.addTag(tag);
-        currentAiTags = currentAiTags.filter((t) => t !== tag);
-        renderAiSection();
-      });
-    });
-  }
-  renderAiSection();
-
-  const addAllBtn = document.getElementById("meta-ai-add-all");
-  if (addAllBtn) {
-    addAllBtn.onclick = () => {
-      currentAiTags.forEach((t) => { if (metaChips) metaChips.addTag(t); });
-      currentAiTags = [];
-      renderAiSection();
-    };
-  }
-  const dismissBtn = document.getElementById("meta-ai-dismiss");
-  if (dismissBtn) {
-    dismissBtn.onclick = () => {
-      currentAiTags = [];
-      renderAiSection();
-    };
-  }
-
-  metaEditCallback = { photo, onSaved, getAiTags: () => currentAiTags };
-
-  metaModal.hidden = false;
-  if (metaPicker) metaPicker.destroy();
-  const pickerEl = document.getElementById("meta-location-picker");
-  pickerEl.querySelector(".location-search").value = "";
-  pickerEl.querySelector(".location-results").innerHTML = "";
-  pickerEl.querySelector(".location-picker-map").style.display = "none";
-  metaPicker = attachLocationPicker(pickerEl, metaLat, metaLng);
-}
-function closeMetaModal() {
-  if (metaPicker) { metaPicker.destroy(); metaPicker = null; }
-  if (metaModal) metaModal.hidden = true;
-  metaEditCallback = null;
-}
-document.getElementById("meta-cancel")?.addEventListener("click", closeMetaModal);
-metaModal?.addEventListener("click", (e) => { if (e.target === metaModal) closeMetaModal(); });
-metaForm?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!metaEditCallback) return;
-  const { photo, onSaved, getAiTags } = metaEditCallback;
-  const body = {
-    description: metaDesc.value,
-    categories: metaChips ? metaChips.getTags() : (photo.categories || []), // wire field name is legacy
-    collectionId: metaCollection.value || null,
-  };
-  if (getAiTags) {
-    body.ai_tags = getAiTags();
-  }
-  if (metaLat.value !== "" && metaLng.value !== "") {
-    body.latitude = parseFloat(metaLat.value);
-    body.longitude = parseFloat(metaLng.value);
-  } else {
-    body.latitude = null; body.longitude = null;
-  }
-  try {
-    await fetchAuthed(`/api/admin/photos/${encodeURIComponent(photo.id)}`, {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (metaPicker) metaPicker.saveRecent();
-    invalidateCatalog();
-    closeMetaModal();
-    if (onSaved) onSaved();
-  } catch (err) {
-    alert(`Failed to save: ${err.message}`);
-  }
-});
-
-async function safeTagNames() {
-  try { return (await getCatalog()).tags.map((c) => c.name); } catch { return []; }
-}
-
-// ---------------------------------------------------------------------------
-// Collection modal (create / edit)
-// ---------------------------------------------------------------------------
-const collectionModal = document.getElementById("collection-modal");
-const collectionForm = document.getElementById("collection-form");
-const collectionTitle = document.getElementById("collection-title");
-const collectionDescField = document.getElementById("collection-desc");
-const collectionModalTitle = document.getElementById("collection-modal-title");
-let collectionEditState = null;
-
-function openCollectionModal(existing, onSaved) {
-  collectionEditState = { existing, onSaved };
-  collectionModalTitle.textContent = existing ? "Edit collection" : "New collection";
-  collectionTitle.value = existing?.title || "";
-  collectionDescField.value = existing?.description || "";
-  collectionModal.hidden = false;
-  setTimeout(() => collectionTitle.focus(), 30);
-}
-function closeCollectionModal() { if (collectionModal) collectionModal.hidden = true; collectionEditState = null; }
-document.getElementById("collection-cancel")?.addEventListener("click", closeCollectionModal);
-collectionModal?.addEventListener("click", (e) => { if (e.target === collectionModal) closeCollectionModal(); });
-collectionForm?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  if (!collectionEditState) return;
-  const { existing, onSaved } = collectionEditState;
-  const body = { title: collectionTitle.value.trim(), description: collectionDescField.value };
-  if (!body.title) return;
-  try {
-    if (existing) {
-      await fetchAuthed(`/api/admin/collections/${encodeURIComponent(existing.id)}`, {
-        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-      });
-    } else {
-      await fetchAuthed(`/api/admin/collections`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-      });
-    }
-    invalidateCatalog();
-    closeCollectionModal();
-    if (onSaved) onSaved();
-  } catch (err) {
-    alert(`Failed to save collection: ${err.message}`);
-  }
-});
-
-// ---------------------------------------------------------------------------
 // Rendering shell
 // ---------------------------------------------------------------------------
 let mapInstance = null;
 function render(html) {
   if (mapInstance) { mapInstance.remove(); mapInstance = null; }
-  activePickers.forEach((p) => p.destroy());
-  activePickers = [];
   app.innerHTML = html;
 }
 function markActiveNav(route) {
@@ -924,14 +395,7 @@ function markActiveNav(route) {
   });
 }
 
-function tileTagsHtml(photo) {
-  const cats = photo.categories || [];
-  if (!cats.length) return `<span class="tile-tags-empty">untagged</span>`;
-  return cats.map((c) =>
-    `<span class="tile-tag" data-name="${esc(c)}" title="Select every photo tagged “${esc(c)}”">${esc(c)}<button type="button" class="tile-tag-del" aria-label="Remove ${esc(c)}">×</button></span>`).join("");
-}
-
-function photoTile(photo, i, admin) {
+function photoTile(photo, i) {
   if (!photo.ready) {
     return `<div class="photo-item pending"><div class="pending-badge">processing…</div></div>`;
   }
@@ -950,23 +414,12 @@ function photoTile(photo, i, admin) {
              data-url="${esc(photo.url)}"
              onerror="if(this.dataset.fb!=='1'){this.dataset.fb='1';this.src=this.dataset.url;}" />
         ${favBtnHtml}
-        ${admin ? `<button class="photo-select" data-index="${i}" title="Select (shift-click for a range)" aria-pressed="false">✓</button>
-        <div class="photo-actions">
-          <button class="edit-photo" data-index="${i}" title="Edit">✏️</button>
-          <button class="delete-photo danger" data-id="${esc(photo.id)}" title="Delete">🗑</button>
-        </div>` : ""}
         ${caption ? `<div class="photo-caption">${caption}</div>` : ""}
       </div>
-      ${admin ? `<div class="tile-tags">${tileTagsHtml(photo)}</div>` : ""}
     </div>`;
 }
 
-// Sticky palette that sits above an admin photo grid; filled in by mountPhotoGrid.
-const TAG_BAR_HTML = `<div id="tag-bar" class="tag-bar" hidden></div>`;
-
-// Wire the grid: lightbox for everyone, plus (admin) selection and a tri-state
-// tag palette — select photos, click a tag to paint it on or scrub it off.
-async function mountPhotoGrid(photos, admin, onChanged) {
+async function mountPhotoGrid(photos) {
   document.querySelectorAll(".photo-item img").forEach((node) => {
     node.addEventListener("click", () => {
       const itemEl = node.closest(".photo-item");
@@ -995,159 +448,6 @@ async function mountPhotoGrid(photos, admin, onChanged) {
       }
     });
   });
-
-  if (!admin) return;
-
-  document.querySelectorAll(".edit-photo").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openMetaModal(photos[parseInt(btn.dataset.index, 10)], onChanged);
-    });
-  });
-  document.querySelectorAll(".delete-photo").forEach((btn) => {
-    btn.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      if (!confirm("Delete this photo?")) return;
-      try {
-        await fetchAuthed(`/api/admin/photos/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
-        invalidateCatalog();
-        onChanged();
-      } catch (err) { alert(`Delete failed: ${err.message}`); }
-    });
-  });
-
-  const grid = document.querySelector(".photo-grid");
-  const bar = document.getElementById("tag-bar");
-  if (!grid || !bar) return;
-
-  const selected = new Set();
-  let anchor = null;
-  const ready = photos.filter((p) => p.ready);
-  const selectedPhotos = () => ready.filter((p) => selected.has(p.id));
-
-  const byFold = new Map(); // fold key -> first-seen spelling
-  [...(await safeTagNames()), ...photos.flatMap((p) => p.categories || [])]
-    .forEach((n) => { if (!byFold.has(foldTag(n))) byFold.set(foldTag(n), n); });
-  const names = [...byFold.values()].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-  const chipHtml = (n) => `<button type="button" class="tag-chip off" data-name="${esc(n)}">${esc(n)}</button>`;
-
-  bar.hidden = false;
-  bar.innerHTML = `
-    <div class="tag-bar-head">
-      <span class="tag-bar-count"></span>
-      <button type="button" class="ghost" data-act="all">Select all</button>
-      <button type="button" class="ghost" data-act="none">Clear</button>
-    </div>
-    <div class="tag-palette">
-      ${names.map(chipHtml).join("")}
-      <input type="text" class="tag-new" placeholder="+ new tag" aria-label="New tag" />
-    </div>`;
-  const tagNew = bar.querySelector(".tag-new");
-
-  function syncBar() {
-    const sel = selectedPhotos();
-    bar.querySelector(".tag-bar-count").textContent = sel.length
-      ? `${sel.length} photo${sel.length === 1 ? "" : "s"} selected`
-      : "Select photos, then click a tag to paint it on";
-    bar.querySelector(".tag-palette").classList.toggle("idle", !sel.length);
-    bar.querySelectorAll(".tag-chip").forEach((chip) => {
-      const n = sel.filter((p) => (p.categories || []).includes(chip.dataset.name)).length;
-      chip.className = `tag-chip ${!n ? "off" : n === sel.length ? "on" : "partial"}`;
-    });
-  }
-  function paintSelection() {
-    grid.querySelectorAll(".photo-item").forEach((el) => {
-      const on = selected.has(el.dataset.id);
-      el.classList.toggle("selected", on);
-      el.querySelector(".photo-select")?.setAttribute("aria-pressed", String(on));
-    });
-    syncBar();
-  }
-  function toggleAt(idx, range) {
-    const photo = photos[idx];
-    if (!photo?.ready) return;
-    if (range && anchor != null) {
-      const [a, b] = anchor < idx ? [anchor, idx] : [idx, anchor];
-      for (let i = a; i <= b; i++) if (photos[i]?.ready) selected.add(photos[i].id);
-    } else {
-      if (selected.has(photo.id)) selected.delete(photo.id); else selected.add(photo.id);
-      anchor = idx;
-    }
-    paintSelection();
-  }
-
-  // ponytail: one PUT per photo — a personal gallery never selects enough
-  // photos for a bulk endpoint to be worth the Lambda route.
-  async function paint(sel, name, add) {
-    bar.classList.add("busy");
-    try {
-      for (const p of sel) {
-        const cats = p.categories || [];
-        if (cats.some((c) => foldTag(c) === foldTag(name)) === add) continue;
-        const next = add ? [...cats, name].sort() : cats.filter((c) => foldTag(c) !== foldTag(name));
-        await fetchAuthed(`/api/admin/photos/${encodeURIComponent(p.id)}`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ categories: next }),
-        });
-        p.categories = next;
-        const row = grid.querySelector(`.photo-item[data-id="${p.id}"] .tile-tags`);
-        if (row) row.innerHTML = tileTagsHtml(p);
-      }
-      invalidateCatalog();
-    } catch (err) {
-      alert(`Tag update failed: ${err.message}`);
-    } finally {
-      bar.classList.remove("busy");
-      syncBar();
-    }
-  }
-
-  bar.querySelector('[data-act="all"]').addEventListener("click", () => {
-    ready.forEach((p) => selected.add(p.id));
-    paintSelection();
-  });
-  bar.querySelector('[data-act="none"]').addEventListener("click", () => {
-    selected.clear(); anchor = null; paintSelection();
-  });
-  bar.querySelector(".tag-palette").addEventListener("click", (e) => {
-    const chip = e.target.closest(".tag-chip");
-    const sel = selectedPhotos();
-    if (chip && sel.length) paint(sel, chip.dataset.name, !chip.classList.contains("on"));
-  });
-  tagNew.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" && e.key !== ",") return;
-    e.preventDefault();
-    const name = tagNew.value.trim();
-    if (!_NAME_RE.test(name)) return;
-    tagNew.value = "";
-    if (!names.some((n) => foldTag(n) === foldTag(name))) {
-      names.push(name);
-      tagNew.insertAdjacentHTML("beforebegin", chipHtml(name));
-    }
-    const sel = selectedPhotos();
-    if (sel.length) paint(sel, name, true);
-  });
-
-  grid.addEventListener("click", (e) => {
-    const del = e.target.closest(".tile-tag-del");
-    if (del) {
-      const tag = del.closest(".tile-tag");
-      const photo = ready.find((p) => p.id === tag.closest(".photo-item").dataset.id);
-      if (photo) paint([photo], tag.dataset.name, false);
-      return;
-    }
-    const tag = e.target.closest(".tile-tag");
-    if (tag) {
-      ready.filter((p) => (p.categories || []).includes(tag.dataset.name)).forEach((p) => selected.add(p.id));
-      paintSelection();
-      return;
-    }
-    const box = e.target.closest(".photo-select");
-    if (box) toggleAt(parseInt(box.dataset.index, 10), e.shiftKey);
-  });
-
-  syncBar();
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,7 +521,7 @@ function wireGalleryControls(container, onSortChange, onLayoutChange) {
 // ---------------------------------------------------------------------------
 const DRILLDOWN_HTML = `<div id="tag-drilldown" class="chip-row drilldown"></div>`;
 
-async function mountDrilldown(photos, admin, onChanged, baseTag = null, sortStrategy = null) {
+async function mountDrilldown(photos, baseTag = null, sortStrategy = null) {
   const box = document.getElementById("tag-drilldown");
   const selected = new Set();
 
@@ -1255,11 +555,11 @@ async function mountDrilldown(photos, admin, onChanged, baseTag = null, sortStra
         // Fresh node, so mountPhotoGrid's listeners don't stack up on re-filter.
         const next = document.createElement("div");
         next.className = `photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}`;
-        next.innerHTML = sorted.map((p, i) => photoTile(p, i, admin)).join("");
+        next.innerHTML = sorted.map((p, i) => photoTile(p, i)).join("");
         grid.replaceWith(next);
       }
     }
-    await mountPhotoGrid(sorted, admin, onChanged);
+    await mountPhotoGrid(sorted);
   }
 
   box?.addEventListener("click", (e) => {
@@ -1284,84 +584,6 @@ async function mountDrilldown(photos, admin, onChanged, baseTag = null, sortStra
   }
 
   await apply(false);
-}
-
-// Upload panel shared by tag & collection pages — button + modal.
-function uploadPanelHtml(presetTags, presetCollectionId, collections) {
-  return `
-    <div class="page-actions"><button id="upload-open" class="primary">＋ Upload photos</button></div>
-    <div id="upload-modal" class="modal" hidden>
-      <div class="modal-card">
-      <h3>Upload photos</h3>
-      <form id="upload-form">
-        <div class="upload-drop">
-          <input type="file" id="upload-files" accept="image/*" multiple required />
-        </div>
-        <div class="field">
-          <span class="field-label">Tags</span>
-          <div class="chips-input" id="upload-categories"></div>
-        </div>
-        <label class="field">Collection
-          <select id="upload-collection">${collectionOptions(collections, presetCollectionId || "")}</select>
-        </label>
-        <label class="field">Description
-          <textarea id="upload-desc" rows="2" placeholder="Optional"></textarea>
-        </label>
-        <div class="field">
-          <span class="field-label">Location (optional)</span>
-          <div class="location-picker" id="upload-location-picker">
-            <div class="location-search-wrap">
-              <input type="text" class="location-search" placeholder="Search city or place…" autocomplete="off" />
-              <ul class="location-results"></ul>
-            </div>
-            <div class="location-coords">
-              <label>Lat<br /><input type="number" id="upload-lat" step="any" min="-90" max="90" /></label>
-              <label>Lng<br /><input type="number" id="upload-lng" step="any" min="-180" max="180" /></label>
-              <button type="button" class="location-map-btn icon-btn" title="Pick on map">📍</button>
-            </div>
-            <div class="location-picker-map"></div>
-            <div class="recent-locations"></div>
-          </div>
-        </div>
-        <div class="modal-actions">
-          <button type="button" id="upload-cancel">Cancel</button>
-          <button type="submit" class="primary">Upload</button>
-        </div>
-      </form>
-      <ul id="upload-progress" class="progress"></ul>
-      </div>
-    </div>`;
-}
-
-async function wireUploadPanel(presetTags, onDone) {
-  const modal = document.getElementById("upload-modal");
-  document.getElementById("upload-open").addEventListener("click", () => { modal.hidden = false; });
-  document.getElementById("upload-cancel").addEventListener("click", () => { modal.hidden = true; });
-  modal.addEventListener("click", (e) => { if (e.target === modal) modal.hidden = true; });
-  const knownTags = await safeTagNames();
-  const chips = createChipsInput(document.getElementById("upload-categories"), presetTags || [], knownTags);
-  const picker = attachLocationPicker(
-    document.getElementById("upload-location-picker"),
-    document.getElementById("upload-lat"),
-    document.getElementById("upload-lng"),
-  );
-  document.getElementById("upload-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const files = document.getElementById("upload-files").files;
-    const log = document.getElementById("upload-progress");
-    const meta = {
-      categories: chips.getTags(), // wire field name is legacy
-      collectionId: document.getElementById("upload-collection").value || null,
-      description: document.getElementById("upload-desc").value || "",
-    };
-    const lat = document.getElementById("upload-lat").value;
-    const lng = document.getElementById("upload-lng").value;
-    if (lat && lng) { meta.latitude = parseFloat(lat); meta.longitude = parseFloat(lng); }
-    await uploadFiles(files, meta, log);
-    picker.saveRecent();
-    invalidateCatalog();
-    onDone(meta);
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1434,21 +656,14 @@ async function renderCover() {
 // ---------------------------------------------------------------------------
 // Tags index
 // ---------------------------------------------------------------------------
-function tagCard(c, admin, dupCover) {
-  // dupCover: this tag's cover repeats the previous card's. Public never gets
-  // here (the card is skipped entirely); admins see it dimmed so they can see why.
+function tagCard(c) {
   const cover = c.cover
     ? `<img loading="lazy" decoding="async" src="${esc(c.cover)}" alt="${esc(c.name)}" data-fb="${esc(c.coverFallback || c.cover)}"
-         class="${dupCover ? "dup-cover" : ""}"
          onerror="if(this.dataset.done!=='1'){this.dataset.done='1';this.src=this.dataset.fb;}">`
     : `<div class="placeholder">🏷️</div>`;
   return `
     <a class="cover-card" href="#/t/${encodeURIComponent(c.name)}">
       ${cover}
-      ${admin ? `<div class="card-admin">
-        <button class="tag-rename" data-name="${esc(c.name)}" title="Rename" onclick="event.preventDefault();">✏️</button>
-        <button class="tag-delete danger" data-name="${esc(c.name)}" title="Delete" onclick="event.preventDefault();">🗑</button>
-      </div>` : ""}
       <span class="label"><strong>${esc(c.name)}</strong><span class="count">${c.count}</span></span>
     </a>`;
 }
@@ -1458,50 +673,17 @@ async function renderTags() {
   render(`<section class="loading"><p>Loading tags…</p></section>`);
   try {
     const cat = await getCatalog(true);
-    const admin = isLoggedIn();
-    const collections = admin ? cat.collections : [];
-    // Single-photo tags whose photo has other tags are server-marked hidden;
-    // admins keep the full list so they can rename/merge them.
-    const tags = admin ? cat.tags : cat.tags.filter((t) => !t.hidden);
-    const dup = (c, i) => !!c.cover && i > 0 && c.cover === tags[i - 1].cover;
+    // Single-photo tags whose photo has other tags are server-marked hidden.
+    const tags = cat.tags.filter((t) => !t.hidden);
+    // Skip a card whose cover repeats the previous card's.
     const cards = tags.map((c, i) =>
-      dup(c, i) && !admin ? "" : tagCard(c, admin, dup(c, i))).join("");
+      c.cover && i > 0 && c.cover === tags[i - 1].cover ? "" : tagCard(c)).join("");
     render(`
       <div class="page-head"><h2>Tags</h2><p>${tags.length
         ? "Overlapping themes — a photo can carry several. #hashtags in descriptions count too." : "No tags yet."}</p></div>
-      ${admin ? uploadPanelHtml([], "", collections) : ""}
       ${tags.length ? `<div class="card-grid">${cards}</div>`
-        : `<section class="empty"><p>${admin
-            ? "Upload a photo and tag it to create your first tag."
-            : "No tags yet."}</p></section>`}
+        : `<section class="empty"><p>No tags yet.</p></section>`}
     `);
-    if (admin) {
-      await wireUploadPanel([], () => renderTags());
-      document.querySelectorAll(".tag-rename").forEach((btn) => btn.addEventListener("click", async () => {
-        const name = btn.dataset.name;
-        const newName = (prompt(`Rename "${name}" — or type an existing tag name to merge the two:`, name) || "").trim();
-        if (!newName || newName === name) return;
-        // Renaming onto an existing name merges: the server DELETEs the old tag
-        // and ADDs the new one to a set, so duplicates collapse for free.
-        const target = cat.tags.find((c) => foldTag(c.name) === foldTag(newName));
-        if (target && !confirm(`"${target.name}" already exists — merge "${name}" into it?`)) return;
-        try {
-          await fetchAuthed(`/api/admin/tags/${encodeURIComponent(name)}`, {
-            method: "PUT", headers: { "content-type": "application/json" },
-            body: JSON.stringify({ newName: target ? target.name : newName }),
-          });
-          renderTags();
-        } catch (err) { alert(`Rename failed: ${err.message}`); }
-      }));
-      document.querySelectorAll(".tag-delete").forEach((btn) => btn.addEventListener("click", async () => {
-        const name = btn.dataset.name;
-        if (!confirm(`Remove tag "${name}" from all photos? (Photos are kept; #hashtags in descriptions stay.)`)) return;
-        try {
-          await fetchAuthed(`/api/admin/tags/${encodeURIComponent(name)}`, { method: "DELETE" });
-          renderTags();
-        } catch (err) { alert(`Delete failed: ${err.message}`); }
-      }));
-    }
   } catch (err) {
     render(`<section class="empty"><p>Couldn't load tags: ${esc(err.message)}</p></section>`);
   }
@@ -1512,15 +694,12 @@ async function renderTags() {
 // ---------------------------------------------------------------------------
 async function renderTag(name) {
   markActiveNav("/tags");
-  const admin = isLoggedIn();
   render(`<div class="page-head"><div class="breadcrumb"><a href="#/tags">Tags</a> / ${esc(name)}</div><h2>${esc(name)}</h2></div><section class="loading"><p>Loading…</p></section>`);
   try {
-    const bust = admin ? `?t=${Date.now()}` : "";
-    const data = await fetchJSON(`/api/tags/${encodeURIComponent(name)}${bust}`);
+    const data = await fetchJSON(`/api/tags/${encodeURIComponent(name)}`);
     const photos = data.images || [];
     const sorted = sortPhotos(photos, currentSort);
-    const collections = admin ? (await getCatalog()).collections : [];
-    const tiles = sorted.map((p, i) => photoTile(p, i, admin)).join("");
+    const tiles = sorted.map((p, i) => photoTile(p, i)).join("");
 
     render(`
       <div class="page-head">
@@ -1530,13 +709,10 @@ async function renderTag(name) {
         ${DRILLDOWN_HTML}
       </div>
       ${galleryControlsHtml(currentSort, currentLayout)}
-      ${admin ? uploadPanelHtml([name], "", collections) : ""}
-      ${admin && photos.length ? TAG_BAR_HTML : ""}
       ${photos.length ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">${tiles}</div>` : `<section class="empty"><p>No photos with this tag yet.</p></section>`}
     `);
 
-    await mountDrilldown(photos, admin, () => renderTag(name), name);
-    if (admin) await wireUploadPanel([name], () => renderTag(name));
+    await mountDrilldown(photos, name);
   } catch (err) {
     render(`<section class="empty"><a class="breadcrumb" href="#/tags">← Tags</a><p>Couldn't load tag: ${esc(err.message)}</p></section>`);
   }
@@ -1545,7 +721,7 @@ async function renderTag(name) {
 // ---------------------------------------------------------------------------
 // Collections index
 // ---------------------------------------------------------------------------
-function collectionCard(c, admin) {
+function collectionCard(c) {
   const cover = c.cover
     ? `<img loading="lazy" decoding="async" src="${esc(c.cover)}" alt="${esc(c.title)}" data-fb="${esc(c.coverFallback || c.cover)}"
          onerror="if(this.dataset.done!=='1'){this.dataset.done='1';this.src=this.dataset.fb;}">`
@@ -1553,10 +729,6 @@ function collectionCard(c, admin) {
   return `
     <a class="cover-card" href="#/collection/${encodeURIComponent(c.id)}">
       ${cover}
-      ${admin ? `<div class="card-admin">
-        <button class="coll-edit" data-id="${esc(c.id)}" title="Edit" onclick="event.preventDefault();">✏️</button>
-        <button class="coll-delete danger" data-id="${esc(c.id)}" title="Delete" onclick="event.preventDefault();">🗑</button>
-      </div>` : ""}
       <span class="label"><strong>${esc(c.title)}</strong><span class="count">${c.count}</span></span>
     </a>`;
 }
@@ -1566,31 +738,15 @@ async function renderCollections() {
   render(`<section class="loading"><p>Loading collections…</p></section>`);
   try {
     const cat = await getCatalog(true);
-    const admin = isLoggedIn();
-    const cards = cat.collections.map((c) => collectionCard(c, admin)).join("");
+    const cards = cat.collections.map(collectionCard).join("");
     render(`
       <div class="page-head">
-        <div class="section-title"><h2>Collections</h2>${admin ? `<button id="new-collection" class="primary">＋ New collection</button>` : ""}</div>
+        <div class="section-title"><h2>Collections</h2></div>
         <p>Curated sets of photos that belong together.</p>
       </div>
       ${cat.collections.length ? `<div class="card-grid">${cards}</div>`
-        : `<section class="empty"><p>${admin ? "Create a collection, then assign photos to it." : "No collections yet."}</p></section>`}
+        : `<section class="empty"><p>No collections yet.</p></section>`}
     `);
-    if (admin) {
-      document.getElementById("new-collection")?.addEventListener("click", () => openCollectionModal(null, renderCollections));
-      document.querySelectorAll(".coll-edit").forEach((btn) => btn.addEventListener("click", () => {
-        const c = cat.collections.find((x) => x.id === btn.dataset.id);
-        openCollectionModal(c, renderCollections);
-      }));
-      document.querySelectorAll(".coll-delete").forEach((btn) => btn.addEventListener("click", async () => {
-        if (!confirm("Delete this collection? Photos are kept but unlinked.")) return;
-        try {
-          await fetchAuthed(`/api/admin/collections/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
-          invalidateCatalog();
-          renderCollections();
-        } catch (err) { alert(`Delete failed: ${err.message}`); }
-      }));
-    }
   } catch (err) {
     render(`<section class="empty"><p>Couldn't load collections: ${esc(err.message)}</p></section>`);
   }
@@ -1601,14 +757,12 @@ async function renderCollections() {
 // ---------------------------------------------------------------------------
 async function renderCollection(id) {
   markActiveNav("/collections");
-  const admin = isLoggedIn();
   render(`<section class="loading"><p>Loading…</p></section>`);
   try {
-    const bust = admin ? `?t=${Date.now()}` : "";
-    const data = await fetchJSON(`/api/collections/${encodeURIComponent(id)}${bust}`);
+    const data = await fetchJSON(`/api/collections/${encodeURIComponent(id)}`);
     const photos = data.images || [];
     const sorted = sortPhotos(photos, currentSort);
-    const tiles = sorted.map((p, i) => photoTile(p, i, admin)).join("");
+    const tiles = sorted.map((p, i) => photoTile(p, i)).join("");
     render(`
       <div class="page-head">
         <div class="breadcrumb"><a href="#/collections">Collections</a> / ${esc(data.title)}</div>
@@ -1617,52 +771,11 @@ async function renderCollection(id) {
         ${DRILLDOWN_HTML}
       </div>
       ${galleryControlsHtml(currentSort, currentLayout)}
-      ${admin ? uploadPanelHtml([], id, [{ id: data.id, title: data.title }]) : ""}
-      ${admin && photos.length ? TAG_BAR_HTML : ""}
       ${photos.length ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">${tiles}</div>` : `<section class="empty"><p>No photos in this collection yet.</p></section>`}
     `);
-    await mountDrilldown(photos, admin, () => renderCollection(id));
-    if (admin) await wireUploadPanel([], () => renderCollection(id));
+    await mountDrilldown(photos);
   } catch (err) {
     render(`<section class="empty"><a class="breadcrumb" href="#/collections">← Collections</a><p>Couldn't load collection: ${esc(err.message)}</p></section>`);
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Upload (client-side SHA-256 -> presigned POST to originals/)
-// ---------------------------------------------------------------------------
-async function sha256Hex(file) {
-  const buf = await file.arrayBuffer();
-  const hash = await crypto.subtle.digest("SHA-256", buf);
-  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function uploadFiles(files, meta, logEl) {
-  if (!files?.length) return;
-  for (const file of files) {
-    const li = document.createElement("li");
-    li.textContent = `${file.name}: hashing…`;
-    logEl.appendChild(li);
-    try {
-      const id = await sha256Hex(file);
-      const presignBody = { hash: id, filename: file.name, contentType: file.type || "image/jpeg", ...meta };
-      li.textContent = `${file.name}: requesting upload URL…`;
-      const presign = await fetchAuthed(`/api/admin/uploads`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(presignBody),
-      });
-      const form = new FormData();
-      for (const [k, v] of Object.entries(presign.fields)) form.append(k, v);
-      form.append("file", file);
-      li.textContent = `${file.name}: uploading…`;
-      const res = await fetch(presign.url, { method: "POST", body: form });
-      if (!res.ok) throw new Error(`S3 upload ${res.status}`);
-      li.textContent = `${file.name}: uploaded — processing in background`;
-      li.className = "ok";
-    } catch (err) {
-      console.error(err);
-      li.textContent = `${file.name}: failed (${err.message})`;
-      li.className = "error";
-    }
   }
 }
 
@@ -1692,7 +805,6 @@ function haversineKm(aLat, aLng, bLat, bLng) {
 // geo list is a few hundred rows. Add a server-side geohash query if it grows.
 async function renderNearby(lat, lng, km) {
   markActiveNav("/map");
-  const admin = isLoggedIn();
   render(`<section class="loading"><p>Loading…</p></section>`);
   try {
     const { images } = await fetchJSON("/api/geo");
@@ -1713,12 +825,11 @@ async function renderNearby(lat, lng, km) {
         <div class="chip-row near-radii">${chips}</div>
         ${DRILLDOWN_HTML}
       </div>
-      ${admin && photos.length ? TAG_BAR_HTML : ""}
       ${photos.length
-        ? `<div class="photo-grid">${photos.map((p, i) => photoTile(p, i, admin)).join("")}</div>`
+        ? `<div class="photo-grid">${photos.map((p, i) => photoTile(p, i)).join("")}</div>`
         : `<section class="empty"><p>No photos within ${km} km. Try a wider radius.</p></section>`}
     `);
-    await mountDrilldown(photos, admin, () => renderNearby(lat, lng, km), null, false);
+    await mountDrilldown(photos, null, false);
   } catch (err) {
     render(`<section class="empty"><a class="breadcrumb" href="#/map">← Map</a><p>Couldn't load nearby photos: ${esc(err.message)}</p></section>`);
   }
@@ -1817,12 +928,12 @@ async function renderRandom() {
         </div>
       </div>
       <div class="photo-grid" style="max-width: 640px; margin: 1.5rem auto;">
-        ${photoTile(photo, 0, isLoggedIn())}
+        ${photoTile(photo, 0)}
       </div>
     `);
 
     document.getElementById("another-random")?.addEventListener("click", () => renderRandom());
-    await mountPhotoGrid([photo], isLoggedIn(), renderRandom);
+    await mountPhotoGrid([photo]);
   } catch (err) {
     render(`<section class="empty"><p>Couldn't load random photo: ${esc(err.message)}</p></section>`);
   }
@@ -1906,8 +1017,7 @@ async function renderRecent() {
   render(`<div class="page-head"><h2>Recent Moments</h2><p>Locating recent photos…</p></div><section class="loading"><p>Loading…</p></section>`);
   try {
     const photos = await getPhotos();
-    const admin = isLoggedIn();
-
+  
     if (!photos.length) {
       render(`<div class="page-head"><h2>Recent Moments</h2></div><section class="empty"><p>No photos found in catalog.</p></section>`);
       return;
@@ -1940,7 +1050,7 @@ async function renderRecent() {
       <div id="recent-photo-container">
         ${sorted.length
           ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">
-              ${sorted.map((p, i) => photoTile(p, i, admin)).join("")}
+              ${sorted.map((p, i) => photoTile(p, i)).join("")}
             </div>`
           : `<section class="empty">
               <p>No photos were added in the past ${currentRecentTimeframe}.</p>
@@ -1986,7 +1096,7 @@ async function renderRecent() {
     }
 
     if (sorted.length) {
-      await mountPhotoGrid(sorted, admin, renderRecent);
+      await mountPhotoGrid(sorted);
     }
   } catch (err) {
     render(`<section class="empty"><p>Couldn't load recent photos: ${esc(err.message)}</p></section>`);
@@ -2002,7 +1112,6 @@ async function renderFavorites() {
   const favs = Favorites.getAll();
   const sorted = sortPhotos(favs, currentSort);
   const count = sorted.length;
-  const admin = isLoggedIn();
 
   render(`
     <div class="page-head">
@@ -2018,7 +1127,7 @@ async function renderFavorites() {
       </div>
     </div>
     ${count
-      ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">${sorted.map((p, i) => photoTile(p, i, admin)).join("")}</div>`
+      ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">${sorted.map((p, i) => photoTile(p, i)).join("")}</div>`
       : `<section class="empty"><p>No favorites yet. Click the ♡ icon on any photo in the gallery or in the lightbox to save it here.</p></section>`}
   `);
 
@@ -2068,7 +1177,7 @@ async function renderFavorites() {
   });
 
   if (count) {
-    await mountPhotoGrid(sorted, admin, renderFavorites);
+    await mountPhotoGrid(sorted);
   }
 }
 
@@ -2084,8 +1193,7 @@ async function renderSearch() {
       collectionTitles(),
       getPhotos(),
     ]);
-    const admin = isLoggedIn();
-
+  
     const hashParams = new URLSearchParams(location.hash.split("?")[1] || "");
     const initialQuery = hashParams.get("q") || "";
 
@@ -2157,10 +1265,10 @@ async function renderSearch() {
         } else {
           resultsEl.innerHTML = `
             <div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">
-              ${sorted.map((p, i) => photoTile(p, i, admin)).join("")}
+              ${sorted.map((p, i) => photoTile(p, i)).join("")}
             </div>
           `;
-          mountPhotoGrid(sorted, admin, () => execute(input?.value || cleanQ));
+          mountPhotoGrid(sorted);
         }
       }
     }
@@ -2263,53 +1371,6 @@ function wireHelpModal() {
   });
 }
 
-function wireDragDropUpload() {
-  const overlay = document.getElementById("drag-drop-overlay");
-  if (!overlay) return;
-  let dragCounter = 0;
-
-  window.addEventListener("dragenter", (e) => {
-    if (!isLoggedIn() || !Flags.isEnabled("dragDropUpload")) return;
-    if (e.dataTransfer?.types?.includes("Files")) {
-      dragCounter++;
-      overlay.hidden = false;
-    }
-  });
-
-  window.addEventListener("dragleave", (e) => {
-    if (!isLoggedIn() || !Flags.isEnabled("dragDropUpload")) return;
-    dragCounter--;
-    if (dragCounter <= 0) {
-      dragCounter = 0;
-      overlay.hidden = true;
-    }
-  });
-
-  window.addEventListener("dragover", (e) => {
-    if (!isLoggedIn() || !Flags.isEnabled("dragDropUpload")) return;
-    e.preventDefault();
-  });
-
-  window.addEventListener("drop", (e) => {
-    if (!isLoggedIn() || !Flags.isEnabled("dragDropUpload")) return;
-    e.preventDefault();
-    dragCounter = 0;
-    overlay.hidden = true;
-
-    const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith("image/"));
-    if (!files.length) return;
-
-    const modal = document.getElementById("upload-modal");
-    const input = document.getElementById("upload-files");
-    if (modal && input) {
-      const dt = new DataTransfer();
-      files.forEach((f) => dt.items.add(f));
-      input.files = dt.files;
-      modal.hidden = false;
-    }
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
@@ -2351,7 +1412,7 @@ window.addEventListener("hashchange", () => {
 });
 
 (async function main() {
-  // Sticky offset for the tag bar — the header height isn't a constant.
+  // Expose the header height to CSS — it isn't a constant.
   const header = document.querySelector(".site-header");
   const setHeaderVar = () => document.documentElement.style.setProperty("--header-h", `${header.offsetHeight}px`);
   setHeaderVar();
@@ -2362,10 +1423,7 @@ window.addEventListener("hashchange", () => {
   wireHeaderMenu();
   wireThemeModal();
   wireHelpModal();
-  wireDragDropUpload();
   syncNavWithFlags();
 
-  await handleAuthRedirect();
-  renderAuthNav();
   route();
 })();

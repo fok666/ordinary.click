@@ -46,14 +46,6 @@ export const FLAG_DEFINITIONS = {
     impact: "Displays only the single latest photo by timestamp, preventing thousands of concurrent image requests on catalog load.",
     default: true,
   },
-  dragDropUpload: {
-    id: "dragDropUpload",
-    label: "Drag & Drop Upload Target",
-    category: "Admin DX",
-    purpose: "Enables viewport-wide drag-and-drop file upload target when logged in as admin.",
-    impact: "Allows dragging photos directly from desktop into the gallery. Disabled for public visitors.",
-    default: true,
-  },
   photoSorting: {
     id: "photoSorting",
     label: "Photo Grid Sorting Controls",

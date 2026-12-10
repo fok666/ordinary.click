@@ -72,8 +72,8 @@ resource "aws_cognito_user_pool_client" "site" {
   allowed_oauth_scopes                 = ["openid", "email", "profile"]
   supported_identity_providers         = ["COGNITO"]
 
-  callback_urls = [for h in local.all_aliases : "https://${h}/"]
-  logout_urls   = [for h in local.all_aliases : "https://${h}/"]
+  callback_urls = [for h in local.all_aliases : "https://${h}/admin/"]
+  logout_urls   = [for h in local.all_aliases : "https://${h}/admin/"]
 
   # Hosted UI uses authorization-code + PKCE in the browser — no client secret.
   explicit_auth_flows = [

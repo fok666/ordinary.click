@@ -1027,26 +1027,85 @@ test("Spatial HUD: golden ratio coarseness scales coordinates proportionally", (
 // ---------------------------------------------------------------------------
 // Tests: Fullscreen 3D Spatial Experience & Navigation Troubleshooting
 // ---------------------------------------------------------------------------
-test("Visitor Navigation Safety: app.js guards admin modal listeners with optional chaining", () => {
-  const appJs = fs.readFileSync(new URL("../site/app.js", import.meta.url), "utf8");
+// ---------------------------------------------------------------------------
+// Tests: Visitor read-only site (admin code lives only under /admin/)
+// ---------------------------------------------------------------------------
+const readSite = (name) => fs.readFileSync(new URL(`../site/${name}`, import.meta.url), "utf8");
+const VISITOR_SCRIPTS = ["app.js", "flags.js", "plugins.js", "favorites.js", "search.js", "sorter.js", "spatial.js", "tagcloud.js"];
 
-  // Verify that top-level meta-cancel and collection-cancel have optional chaining
-  assert.ok(appJs.includes('document.getElementById("meta-cancel")?.addEventListener'),
-    'meta-cancel listener must use optional chaining to avoid breaking navigation');
-  assert.ok(appJs.includes('metaModal?.addEventListener'),
-    'metaModal listener must use optional chaining');
-  assert.ok(appJs.includes('metaForm?.addEventListener'),
-    'metaForm listener must use optional chaining');
-  assert.ok(appJs.includes('document.getElementById("collection-cancel")?.addEventListener'),
-    'collection-cancel listener must use optional chaining');
-  assert.ok(appJs.includes('collectionModal?.addEventListener'),
-    'collectionModal listener must use optional chaining');
-  assert.ok(appJs.includes('collectionForm?.addEventListener'),
-    'collectionForm listener must use optional chaining');
+test("Visitor Read-only: dragDropUpload flag is gone and the flag set is exactly the visitor flags", () => {
+  const mockStorage = createMockStorage();
+  globalThis.localStorage = mockStorage;
+  try {
+    assert.equal(Flags.isEnabled("dragDropUpload"), false);
+    assert.deepEqual(Object.keys(Flags.getDefinitions()).sort(), [
+      "blurredLightbox", "contextHelp", "customLayouts", "customThemes", "favorites", "instantSearch",
+      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "tagCloud",
+    ]);
+  } finally {
+    delete globalThis.localStorage;
+  }
+});
 
-  // Verify route function toggles is-spatial class
+test("Visitor Read-only: visitor scripts contain no admin endpoint or auth storage key", () => {
+  const forbidden = ["/api/config", "/api/dev/auth", "/api/admin", "oc.tokens", "oc.pkce", "oc.state", "oc.return", "oc.recent-locations"];
+  for (const file of VISITOR_SCRIPTS) {
+    const src = readSite(file);
+    for (const needle of forbidden) {
+      assert.equal(src.includes(needle), false, `site/${file} must not contain '${needle}'`);
+    }
+  }
+});
+
+test("Visitor Read-only: app.js and index.html contain no auth, upload or admin-editing markup or code", () => {
+  const forbidden = [
+    "auth-nav", "login-btn", "Sign in", "drag-drop-overlay", "dragDropUpload", "photo-select", "tag-bar",
+    "tile-tags", "card-admin", "upload-drop", "fetchAuthed", "isLoggedIn", "metaModal", "metaForm",
+    "meta-cancel", "collectionModal", "collectionForm", "collection-cancel",
+  ];
+  const appJs = readSite("app.js");
+  const indexHtml = readSite("index.html");
+  for (const [name, src] of [["app.js", appJs], ["index.html", indexHtml]]) {
+    for (const needle of forbidden) {
+      assert.equal(src.includes(needle), false, `site/${name} must not contain '${needle}'`);
+    }
+  }
   assert.ok(appJs.includes('document.body.classList.toggle("is-spatial"'),
-    'route() must toggle is-spatial class on body');
+    "route() must still toggle is-spatial class on body");
+});
+
+test("Visitor Read-only: the read-only Admin Portal links remain", () => {
+  const indexHtml = readSite("index.html");
+  const appJs = readSite("app.js");
+  assert.match(indexHtml, /<a\b[^>]*\bid="menu-admin-link"[^>]*\bhref="\/admin\/"|<a\b[^>]*\bhref="\/admin\/"[^>]*\bid="menu-admin-link"/);
+  assert.ok(indexHtml.includes('<a href="/admin/">Admin Portal</a>'), "footer must link to the Admin Portal");
+  assert.ok(appJs.includes('Nothing here yet. Visit the <a href="/admin/">Admin Portal</a> to upload your first photos.'),
+    "empty-state must link to the Admin Portal");
+});
+
+test("Visitor Read-only: styles.css drops admin-only selectors but keeps the shared modal rules", () => {
+  const css = readSite("styles.css");
+  const adminSelectors = [
+    ".auth-nav", ".card-admin", ".dup-cover", ".photo-actions", ".photo-select", ".photo-item.selected",
+    ".tile-tags", ".tile-tag", ".tile-tag-del", ".tile-tags-empty", ".tag-bar", ".tag-bar-head", ".tag-bar-count",
+    ".tag-palette", ".tag-chip", ".admin-panel", ".page-actions", ".upload-drop", ".progress", ".chips-input",
+    ".chip-suggest", ".chip.add", ".ai-tags-field", ".ai-tags-header", ".ai-tags-actions", ".ghost-btn.sm",
+    ".ai-tags-list", ".ai-tag-chip", ".drag-drop-overlay", ".drag-drop-box", ".location-picker",
+    ".location-search-wrap", ".location-results", ".location-coords", ".location-picker-map", ".recent-locations",
+    ".recent-loc-chip",
+  ];
+  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  for (const sel of adminSelectors) {
+    // Whole class token: not a prefix of a longer class name (e.g. .progress vs .progress-bar).
+    // No lookbehind: the leading "." already starts the class, and a preceding element or class
+    // (img.dup-cover, .a.dup-cover) is still a selector that uses the token.
+    const re = new RegExp(`${escapeRe(sel)}(?![\\w-])`);
+    assert.equal(re.test(css), false, `styles.css must not contain selector '${sel}'`);
+  }
+  for (const sel of [".modal", ".modal-card", ".modal-actions"]) {
+    const re = new RegExp(`${escapeRe(sel)}(?![\\w-])`);
+    assert.ok(re.test(css), `styles.css must keep '${sel}'`);
+  }
 });
 
 test("Spatial Fullscreen Experience: index.html and styles.css configure full-bleed viewport and floating HUD", () => {

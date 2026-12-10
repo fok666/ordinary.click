@@ -25,6 +25,7 @@ resource "aws_cloudfront_origin_access_control" "images" {
 # https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html
 locals {
   cache_policy_optimized            = "658327ea-f89d-4fab-a63d-7e88639e58f6" # CachingOptimized
+  cache_policy_disabled             = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" # CachingDisabled
   origin_request_policy_all_no_host = "b689b0a8-53d0-40ab-baf2-68738e2966ac" # AllViewerExceptHostHeader
   response_headers_security         = "67f7725c-6f97-4210-82d7-5512b31e9d03" # SecurityHeadersPolicy
 }
@@ -72,6 +73,11 @@ resource "aws_cloudfront_distribution" "site" {
 
     cache_policy_id            = local.cache_policy_optimized
     response_headers_policy_id = local.response_headers_security
+
+    function_association {
+      event_type   = "viewer-request"
+      function_arn = aws_cloudfront_function.admin_rewrite.arn
+    }
   }
 
   # --- Images: long cache, no query strings --------------------------------
@@ -93,6 +99,20 @@ resource "aws_cloudfront_distribution" "site" {
       event_type   = "viewer-request"
       function_arn = aws_cloudfront_function.images_rewrite.arn
     }
+  }
+
+  # --- Admin API: never cached, must precede /api/* ------------------------
+  ordered_cache_behavior {
+    path_pattern           = "/api/admin/*"
+    target_origin_id       = "lambda-api"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+
+    cache_policy_id            = local.cache_policy_disabled
+    origin_request_policy_id   = local.origin_request_policy_all_no_host
+    response_headers_policy_id = local.response_headers_security
   }
 
   # --- API: short cache, forward query strings + auth headers --------------
@@ -161,6 +181,15 @@ resource "aws_cloudfront_function" "images_rewrite" {
       return req;
     }
   EOT
+}
+
+# /admin -> 301 /admin/, /admin/ -> /admin/index.html
+resource "aws_cloudfront_function" "admin_rewrite" {
+  name    = "${local.project}-admin-rewrite"
+  runtime = "cloudfront-js-2.0"
+  comment = "Redirect /admin to /admin/ and rewrite /admin/ to /admin/index.html"
+  publish = true
+  code    = file("${path.module}/functions/admin-rewrite.js")
 }
 
 resource "aws_cloudfront_cache_policy" "api" {

@@ -248,10 +248,6 @@ main.admin-main {
   padding: 1.5rem;
 }
 
-.modal[hidden] {
-  display: none !important;
-}
-
 .modal-card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -371,13 +367,14 @@ main.admin-main {
   align-items: center;
   justify-content: center;
 }
-.drag-drop-overlay[hidden] {
-  display: none !important;
-}
 
 .drag-drop-box {
   border: 3px dashed var(--primary);
   border-radius: var(--radius);
   padding: 3rem 4rem;
   text-align: center;
+}
+
+[hidden] {
+  display: none !important;
 }

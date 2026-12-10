@@ -430,15 +430,29 @@ def _list_geotagged() -> list[dict]:
 
 
 def _config() -> dict:
+    # Cognito sends the browser back to the admin portal after login and logout.
+    admin_url = f"{SITE_URL}/admin/" if SITE_URL else "/admin/"
     return {
         "cognito": {
             "domain": COGNITO_DOMAIN,
             "clientId": COGNITO_CLIENT_ID,
             "region": COGNITO_REGION,
-            "redirectUri": f"{SITE_URL}/" if SITE_URL else "/",
-            "logoutUri": f"{SITE_URL}/" if SITE_URL else "/",
+            "redirectUri": admin_url,
+            "logoutUri": admin_url,
         }
     }
+
+
+def _admin_photos() -> list[dict]:
+    """Every photo, ready or not, newest first; failed ones carry processingError."""
+    photos = []
+    for item in _all_photos():
+        photo = _photo_public(item)
+        if item.get("processingError"):
+            photo["processingError"] = str(item["processingError"])
+        photos.append(photo)
+    photos.sort(key=lambda x: (-int(x.get("createdAt") or 0), x["id"]))
+    return photos
 
 
 # ---------------------------------------------------------------------------
@@ -840,7 +854,13 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
     if method == "OPTIONS":
         return _response(204, "")
 
+    # Admin routes — must carry authorizer claims, whatever method matched.
+    if parts[0] == "admin" and not claims:
+        return _response(401, {"error": "unauthorized"})
+
     if method in ("GET", "HEAD"):
+        if parts == ["admin", "photos"]:
+            return _response(200, {"photos": _admin_photos()})
         if parts == ["health"]:
             return _response(200, {"status": "ok"})
         if parts == ["config"]:
@@ -873,10 +893,7 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
             return _response(200, result, cache_seconds=60)
         return _response(404, {"error": "not found"})
 
-    # Admin writes — must carry authorizer claims, whatever route matched.
-    if parts and parts[0] == "admin":
-        if not claims:
-            return _response(401, {"error": "unauthorized"})
+    if parts[0] == "admin":
         admin = parts[1:]
         b = body or {}
         if method == "POST" and admin == ["uploads"]:
