@@ -118,11 +118,13 @@ export async function loadAdminDashboard() {
 // Uploads
 // ---------------------------------------------------------------------------
 async function uploadFiles(files) {
-  if (!files.length || !isLoggedIn()) return;
+  if (!isLoggedIn()) return;
+  const accepted = Array.from(files || []).filter((f) => uploadContentType(f) !== null);
+  if (!accepted.length) return;
   $("upload-modal").hidden = false;
   const list = $("upload-list");
   list.innerHTML = "";
-  for (const file of files) {
+  for (const file of accepted) {
     try {
       await uploadFile(file);
       list.innerHTML += `<p class="upload-ok">✓ ${esc(file.name)} uploaded</p>`;
@@ -263,7 +265,12 @@ delegate("meta-chips", {
 });
 
 $("admin-dropzone").addEventListener("click", () => isLoggedIn() && $("upload-file-input").click());
-$("upload-file-input").addEventListener("change", () => uploadFiles(Array.from($("upload-file-input").files || [])));
+$("upload-file-input").addEventListener("change", () => {
+  const input = $("upload-file-input");
+  const files = Array.from(input.files || []);
+  input.value = "";
+  uploadFiles(files);
+});
 $("btn-new-collection").addEventListener("click", () => openCollectionModal());
 
 $("meta-tag-input").addEventListener("keydown", (e) => {
@@ -297,7 +304,7 @@ window.addEventListener("drop", (e) => {
   dragDepth = 0;
   $("drag-drop-overlay").hidden = true;
   if (!isLoggedIn()) return;
-  uploadFiles(Array.from(e.dataTransfer?.files || []).filter((f) => uploadContentType(f) !== null));
+  uploadFiles(e.dataTransfer?.files || []);
 });
 
 // Init promise: handleAuthRedirect, then loadAdminDashboard.

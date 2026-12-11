@@ -692,6 +692,57 @@ test("admin-dashboard #10: a drop uploads image files, treating an empty MIME as
   assert.ok(entries.some((e) => e.cls === "upload-ok" && e.text.includes("camera-raw.jpg")), JSON.stringify(entries));
 });
 
+test("admin-dashboard #23: file-input pick filters non-images client-side and treats empty MIME as image/jpeg", async () => {
+  // GIVEN a signed-in dashboard and a mixed selection from the file chooser
+  const server = makeServer();
+  await bootSignedIn(server, uploadRoutes());
+  const camera = new File(["c"], "camera-raw.jpg", { type: "" });
+  const notes = new File(["t"], "notes.txt", { type: "text/plain" });
+  const input = el("upload-file-input");
+  input.files = [camera, notes];
+  input.value = "C:\\fakepath\\camera-raw.jpg";
+
+  // WHEN the file input fires change and the upload settles
+  input.dispatch("change");
+  await settle();
+
+  // THEN only the image was presigned and posted to S3, notes.txt was skipped and the input was reset
+  const presigns = calls("POST", "/api/admin/uploads");
+  assert.equal(presigns.length, 1);
+  assert.deepEqual(JSON.parse(presigns[0].init.body), {
+    hash: sha256Hex("c"),
+    filename: "camera-raw.jpg",
+    contentType: "image/jpeg",
+  });
+  assert.equal(calls("POST", S3_URL).length, 1);
+  const entries = uploadEntries(el("upload-list").innerHTML);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].cls, "upload-ok");
+  assert.ok(entries[0].text.includes("camera-raw.jpg"), entries[0].text);
+  assert.equal(input.value, "");
+});
+
+test("admin-dashboard #24: file-input pick of only non-images sends nothing, keeps modal hidden and resets input", async () => {
+  // GIVEN a signed-in dashboard and a non-image selection from the file chooser
+  const server = makeServer();
+  await bootSignedIn(server, uploadRoutes());
+  const getsBefore = calls("GET", "/api/admin/photos").length;
+  const input = el("upload-file-input");
+  input.files = [new File(["t"], "notes.txt", { type: "text/plain" })];
+  input.value = "C:\\fakepath\\notes.txt";
+
+  // WHEN the file input fires change and settles
+  input.dispatch("change");
+  await settle();
+
+  // THEN zero uploads occurred, the modal stayed hidden, nothing refreshed and the input was reset
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.equal(calls("POST", S3_URL).length, 0);
+  assert.equal(el("upload-modal").hidden, true);
+  assert.equal(calls("GET", "/api/admin/photos").length, getsBefore);
+  assert.equal(input.value, "");
+});
+
 // ---------------------------------------------------------------------------
 // Photo metadata modal
 // ---------------------------------------------------------------------------
