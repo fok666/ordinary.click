@@ -50,6 +50,8 @@ const IDS = [
   "collection-desc", "collection-cancel", "drag-drop-overlay", "collection-cover-field", "collection-cover-picker",
   "tag-rename-modal", "tag-rename-title", "tag-rename-form", "tag-rename-old", "tag-rename-input",
   "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
+  "upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc",
+  "upload-lat", "upload-lng", "upload-meta-clear",
 ];
 
 let saved;
@@ -580,4 +582,96 @@ test("admin-cover-e2e #3: choosing Auto and saving clears the cover and falls ba
   assert.equal(c.coverPhotoId, null);
   assert.equal(c.cover, "/thumbs/mock_photo_1.jpg");
   assert.equal(c.coverFallback, "/images/mock_photo_1.jpg");
+});
+
+// --- Pre-upload metadata (admin-upload-meta-e2e) -------------------------------------------------
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+function pickFile(name, bytes) {
+  els["upload-file-input"].files = [new File([new Uint8Array(bytes)], name, { type: "" })];
+  els["upload-file-input"].dispatch("change");
+}
+
+function commitChip(tag) {
+  els["upload-tag-input"].value = tag;
+  els["upload-tag-input"].dispatch("keydown", { key: "Enter" });
+}
+
+test("admin-upload-meta-e2e #1: batch metadata lands on the new photo with no follow-up edits", async () => {
+  // GIVEN the dev server, a signed-in admin.js and every pre-upload field filled
+  await signIn();
+  commitChip("nature");
+  els["upload-collection"].value = "c_travel";
+  els["upload-desc"].value = "Dawn #mist";
+  els["upload-lat"].value = "46.5197";
+  els["upload-lng"].value = "7.9597";
+
+  // WHEN a new three-byte file is picked and its upload-ok line shows
+  const bytes = Buffer.from([0x01, 0x02, 0x03]);
+  const hash = sha256(bytes);
+  pickFile("meta.jpg", bytes);
+  await eventually(() => assert.match(els["upload-list"].innerHTML, /<p class="upload-ok">[^<]*meta\.jpg/), "upload-ok line");
+
+  // THEN the server holds the metadata on that photo and the collection count grew to 4
+  const photo = await adminPhoto(hash);
+  assert.ok(photo, "photo listed on the server");
+  assert.deepEqual(photo.categories, ["nature"]);
+  assert.ok(photo.tags.includes("nature") && photo.tags.includes("mist"), `tags ${JSON.stringify(photo.tags)}`);
+  assert.equal(photo.collectionId, "c_travel");
+  assert.equal(photo.description, "Dawn #mist");
+  assert.equal(photo.latitude, 46.5197);
+  assert.equal(photo.longitude, 7.9597);
+  assert.equal((await catalogCollection("c_travel")).count, 4);
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-upload-meta-e2e #2: an already-uploaded photo is left untouched and reported", async () => {
+  // GIVEN again.jpg uploaded once with every field blank and the dashboard refreshed
+  await signIn();
+  const bytes = Buffer.from([0x0a, 0x0b, 0x0c]);
+  const hash = sha256(bytes);
+  pickFile("again.jpg", bytes);
+  await eventually(() => {
+    assert.match(els["upload-list"].innerHTML, /<p class="upload-ok">✓ again\.jpg uploaded<\/p>/);
+    assert.ok(els["photos-grid"].innerHTML.includes(`data-id="${hash}"`), "photo-card after refresh");
+  }, "first upload and refresh");
+
+  // WHEN metadata is filled and the same bytes are picked again
+  commitChip("winter");
+  els["upload-desc"].value = "Second shoot";
+  els["upload-lat"].value = "47.3769";
+  els["upload-lng"].value = "8.5417";
+  pickFile("again.jpg", bytes);
+
+  // THEN the list reports metadata not applied and the server photo is unchanged
+  await eventually(() => {
+    assert.ok(
+      els["upload-list"].innerHTML.includes(
+        '<p class="upload-ok">✓ again.jpg already in gallery; pre-upload metadata not applied</p>',
+      ),
+      "already-in-gallery line",
+    );
+  }, "existing-photo report");
+  const photo = await adminPhoto(hash);
+  assert.deepEqual(photo.categories, []);
+  assert.equal(photo.description, "");
+  assert.ok(!("latitude" in photo) && !("longitude" in photo), "no coordinates");
+});
+
+test("admin-upload-meta-e2e #3: a partial GPS pair alerts and uploads nothing", async () => {
+  // GIVEN only a latitude entered
+  await signIn();
+  els["upload-lat"].value = "46.5197";
+  els["upload-lng"].value = "";
+
+  // WHEN a new file is picked
+  const bytes = Buffer.from([0x11, 0x22, 0x33]);
+  pickFile("gps.jpg", bytes);
+
+  // THEN the alert fires and, after a short settle, the server does not list the file
+  await eventually(() => assert.equal(alerts.length, 1), "alert");
+  assert.deepEqual(alerts, ["Enter both latitude and longitude as numbers (lat -90..90, lng -180..180), or leave both blank."]);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await adminPhoto(sha256(bytes)), undefined);
 });

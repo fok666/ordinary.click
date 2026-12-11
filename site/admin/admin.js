@@ -35,6 +35,7 @@ let collections = [];
 let catalogTags = []; // catalog tags from the last dashboard load
 let coverChoices = []; // ready member photos of the collection being edited
 let coverChoice = ""; // selected cover photo id; "" = Auto
+let uploadTags = new Set(); // pre-upload tags; page memory only
 let editingPhoto = null;
 let editingTags = new Set();
 let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
@@ -90,10 +91,40 @@ function renderTags(tags) {
     : mutedNote("No tags yet.");
 }
 
-function renderChips() {
-  $("meta-chips").innerHTML = [...editingTags]
-    .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="remove-tag" data-tag="${esc(t)}">×</button></span>`)
+function chipsHtml(tags, removeAction) {
+  return [...tags]
+    .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="${removeAction}" data-tag="${esc(t)}">×</button></span>`)
     .join("");
+}
+
+function renderChips() {
+  $("meta-chips").innerHTML = chipsHtml(editingTags, "remove-tag");
+}
+
+function renderUploadChips() {
+  $("upload-chips").innerHTML = chipsHtml(uploadTags, "remove-upload-tag");
+}
+
+function renderUploadCollections() {
+  const select = $("upload-collection");
+  const remembered = select.value;
+  select.innerHTML = `<option value="">(None)</option>` +
+    collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+  select.value = remembered;
+}
+
+function commitUploadTag() {
+  const input = $("upload-tag-input");
+  const tag = input.value.trim().replace(/^#/, "");
+  if (tag) uploadTags.add(tag);
+  input.value = "";
+  renderUploadChips();
+}
+
+function clearUploadMeta() {
+  uploadTags = new Set();
+  $("upload-chips").innerHTML = "";
+  for (const id of ["upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng"]) $(id).value = "";
 }
 
 // Renders pending AI suggestions into #meta-ai-tags-list and toggles #meta-ai-tags-section.
@@ -136,6 +167,7 @@ export async function loadAdminDashboard() {
   const loggedIn = isLoggedIn();
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
+    clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
     $("tags-list").innerHTML = "";
@@ -152,6 +184,7 @@ export async function loadAdminDashboard() {
     catalogTags = catalog.tags || [];
     renderPhotos();
     renderCollections();
+    renderUploadCollections();
     renderTags(catalogTags);
   } catch (err) {
     console.error("Failed to load dashboard", err);
@@ -161,17 +194,44 @@ export async function loadAdminDashboard() {
 // ---------------------------------------------------------------------------
 // Uploads
 // ---------------------------------------------------------------------------
+// Returns [] when both GPS fields are blank, [lat, lng] when valid, null when invalid.
+function readUploadGps() {
+  const fields = ["upload-lat", "upload-lng"].map((id) => $(id));
+  const filled = fields.map((f) => f.value !== "" || f.validity?.badInput === true);
+  if (!filled[0] && !filled[1]) return [];
+  if (!filled[0] || !filled[1] || fields.some((f) => f.validity?.badInput === true)) return null;
+  const [lat, lng] = fields.map((f) => Number(f.value));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return [lat, lng];
+}
+
 async function uploadFiles(files) {
   if (!isLoggedIn()) return;
   const accepted = Array.from(files || []).filter((f) => uploadContentType(f) !== null);
   if (!accepted.length) return;
+  const gps = readUploadGps();
+  if (!gps) {
+    alert("Enter both latitude and longitude as numbers (lat -90..90, lng -180..180), or leave both blank.");
+    $("upload-file-input").value = "";
+    return;
+  }
+  commitUploadTag();
+  const meta = {};
+  if (uploadTags.size) meta.categories = [...uploadTags];
+  if ($("upload-collection").value) meta.collectionId = $("upload-collection").value;
+  if ($("upload-desc").value.trim()) meta.description = $("upload-desc").value;
+  if (gps.length) [meta.latitude, meta.longitude] = gps;
+  const existing = new Set(photos.map((p) => p.id));
   $("upload-modal").hidden = false;
   const list = $("upload-list");
   list.innerHTML = "";
   for (const file of accepted) {
     try {
-      await uploadFile(file);
-      list.innerHTML += `<p class="upload-ok">✓ ${esc(file.name)} uploaded</p>`;
+      let known = false;
+      await uploadFile(file, (hash) => ((known = existing.has(hash)) ? {} : meta));
+      list.innerHTML += known
+        ? `<p class="upload-ok">✓ ${esc(file.name)} already in gallery; pre-upload metadata not applied</p>`
+        : `<p class="upload-ok">✓ ${esc(file.name)} uploaded</p>`;
     } catch (err) {
       list.innerHTML += `<p class="upload-fail">✗ ${esc(file.name)}: ${esc(err.message)}</p>`;
     }
@@ -369,6 +429,17 @@ async function deleteTag(name) {
 // ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
+// Commits a tag input's pending text on Enter, "," or blur.
+function onTagEntry(inputId, commit) {
+  $(inputId).addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      commit();
+    }
+  });
+  $(inputId).addEventListener("blur", commit);
+}
+
 // Delegated click: handlers[action](dataset) for the nearest [data-action] control.
 function delegate(id, handlers) {
   $(id).addEventListener("click", (e) => {
@@ -405,6 +476,15 @@ delegate("meta-chips", {
   },
 });
 
+delegate("upload-chips", {
+  "remove-upload-tag": (d) => {
+    uploadTags.delete(d.tag);
+    renderUploadChips();
+  },
+});
+onTagEntry("upload-tag-input", commitUploadTag);
+$("upload-meta-clear").addEventListener("click", clearUploadMeta);
+
 $("admin-dropzone").addEventListener("click", () => isLoggedIn() && $("upload-file-input").click());
 $("upload-file-input").addEventListener("change", () => {
   const input = $("upload-file-input");
@@ -414,13 +494,7 @@ $("upload-file-input").addEventListener("change", () => {
 });
 $("btn-new-collection").addEventListener("click", () => openCollectionModal());
 
-$("meta-tag-input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === ",") {
-    e.preventDefault();
-    commitTagInput();
-  }
-});
-$("meta-tag-input").addEventListener("blur", commitTagInput);
+onTagEntry("meta-tag-input", commitTagInput);
 $("meta-form").addEventListener("submit", saveMeta);
 $("collection-form").addEventListener("submit", saveCollection);
 $("meta-cancel").addEventListener("click", () => ($("meta-modal").hidden = true));

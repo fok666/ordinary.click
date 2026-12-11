@@ -644,5 +644,197 @@ class CollectionCoverParityTest(DevServerTestCase):
         self.assertEqual(_cover_view(_listed(listing, "collections", "c_travel")), TRAVEL_FIRST_MEMBER)
 
 
+HB, HC, HE = "b" * 64, "c" * 64, "e" * 64
+_MP_HEADERS = {"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"}
+
+
+class UploadMetadataParityTest(DevServerTestCase):
+    """Pre-upload metadata sent with POST /api/admin/uploads lands on the photo
+    when the mock upload receiver completes (mirrors production's upsert)."""
+
+    def setUp(self):
+        super().setUp()
+        dev_server.PENDING_UPLOADS.clear()
+        self.addCleanup(dev_server.PENDING_UPLOADS.clear)
+
+    def presign(self, photo_hash, **fields):
+        body = {"hash": photo_hash, "filename": "ridge.jpg", "contentType": "image/jpeg"}
+        body.update(fields)
+        r = send("POST", "/api/admin/uploads", body, host="localhost:8001")
+        self.assertEqual(r.status, 200)
+        return r
+
+    def receive(self, photo_hash):
+        r = send(
+            "POST",
+            f"/api/dev/mock-upload-receiver?id={photo_hash}",
+            raw_body=multipart(b"\xff\xd8\xff"),
+            headers=_MP_HEADERS,
+            host="localhost:8001",
+        )
+        self.assertEqual(r.status, 204)
+        return r
+
+    def listed(self, photo_hash):
+        r = send("GET", "/api/admin/photos", host="localhost:8001")
+        self.assertEqual(r.status, 200)
+        rows = [p for p in r.json()["photos"] if p["id"] == photo_hash]
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def seed_existing(self):
+        dev_server.MOCK_PHOTOS.append({
+            "id": HA,
+            "url": f"/images/{HA}.jpg",
+            "thumb": f"/thumbs/{HA}.jpg",
+            "categories": ["nature"],
+            "tags": ["nature", "mist"],
+            "description": "Dawn #mist",
+            "ready": True,
+            "width": 1200,
+            "height": 800,
+            "collectionId": "c_travel",
+            "latitude": 46.5197,
+            "longitude": 7.9597,
+            "createdAt": 1700000000,
+            "updatedAt": 1700000000,
+            "filename": "ridge.jpg",
+        })
+
+    def test_receiver_persists_supplied_metadata_on_new_photo(self):
+        self.presign(
+            HA,
+            categories=["nature", "alpine"],
+            collectionId="c_travel",
+            description="Dawn #mist",
+            latitude=46.5197,
+            longitude=7.9597,
+        )
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "alpine"])
+        self.assertTrue({"nature", "alpine", "mist"} <= set(photo.get("tags", [])))
+        self.assertEqual(photo.get("collectionId", _ABSENT), "c_travel")
+        self.assertEqual(photo.get("description", _ABSENT), "Dawn #mist")
+        self.assertEqual(photo.get("latitude", _ABSENT), 46.5197)
+        self.assertEqual(photo.get("longitude", _ABSENT), 7.9597)
+
+    def test_uploaded_metadata_feeds_collection_geo_and_catalog(self):
+        before = send("GET", "/api/catalog", host="localhost:8001").json()
+        self.assertEqual(next(c for c in before["collections"] if c["id"] == "c_travel")["count"], 3)
+        self.assertEqual(next(t for t in before["tags"] if t["name"] == "mist")["count"], 1)
+        self.presign(
+            HA,
+            categories=["nature", "alpine"],
+            collectionId="c_travel",
+            description="Dawn #mist",
+            latitude=46.5197,
+            longitude=7.9597,
+        )
+        self.receive(HA)
+        coll = send("GET", "/api/collections/c_travel", host="localhost:8001").json()
+        self.assertIn(HA, [p["id"] for p in coll["images"]])
+        geo = send("GET", "/api/geo", host="localhost:8001").json()
+        self.assertIn(HA, [p["id"] for p in geo["images"]])
+        after = send("GET", "/api/catalog", host="localhost:8001").json()
+        self.assertEqual(next(c for c in after["collections"] if c["id"] == "c_travel")["count"], 4)
+        self.assertEqual(next(t for t in after["tags"] if t["name"] == "mist")["count"], 2)
+
+    def test_reupload_appends_categories_and_keeps_omitted_fields(self):
+        self.seed_existing()
+        self.presign(HA, categories=["winter"])
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "winter"])
+        self.assertTrue({"nature", "winter", "mist"} <= set(photo.get("tags", [])))
+        self.assertEqual(photo.get("description", _ABSENT), "Dawn #mist")
+        self.assertEqual(photo.get("collectionId", _ABSENT), "c_travel")
+        self.assertEqual(photo.get("latitude", _ABSENT), 46.5197)
+        self.assertEqual(photo.get("longitude", _ABSENT), 7.9597)
+
+    def test_reupload_replaces_supplied_description_collection_and_gps(self):
+        self.seed_existing()
+        self.presign(
+            HA,
+            description="Second shoot #snow",
+            collectionId="c_water",
+            latitude=47.3769,
+            longitude=8.5417,
+        )
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature"])
+        self.assertIn("nature", photo.get("tags", []))
+        self.assertIn("snow", photo.get("tags", []))
+        self.assertNotIn("mist", photo.get("tags", []))
+        self.assertEqual(photo.get("description", _ABSENT), "Second shoot #snow")
+        self.assertEqual(photo.get("collectionId", _ABSENT), "c_water")
+        self.assertEqual(photo.get("latitude", _ABSENT), 47.3769)
+        self.assertEqual(photo.get("longitude", _ABSENT), 8.5417)
+
+    def test_zero_zero_coordinates_are_kept(self):
+        self.presign(HE, latitude=0, longitude=0)
+        self.receive(HE)
+        photo = self.listed(HE)
+        self.assertEqual(photo.get("latitude", _ABSENT), 0)
+        self.assertEqual(photo.get("longitude", _ABSENT), 0)
+        geo = send("GET", "/api/geo", host="localhost:8001").json()
+        self.assertIn(HE, [p["id"] for p in geo["images"]])
+
+    def test_out_of_range_latitude_pair_is_dropped(self):
+        self.presign(HB, latitude=95, longitude=7.9597)
+        self.receive(HB)
+        photo = self.listed(HB)
+        self.assertNotIn("latitude", photo)
+        self.assertNotIn("longitude", photo)
+
+    def test_partial_coordinate_pair_is_dropped(self):
+        self.presign(HC, latitude=46.5197)
+        self.receive(HC)
+        photo = self.listed(HC)
+        self.assertNotIn("latitude", photo)
+        self.assertNotIn("longitude", photo)
+
+    def test_coordinate_range_bounds_are_inclusive_and_enforced(self):
+        cases = [
+            (90, 180, True), (-90, -180, True),
+            (91, 0, False), (-91, 0, False),
+            (0, 181, False), (0, -181, False),
+        ]
+        for i, (lat, lng, kept) in enumerate(cases):
+            h = format(i + 1, "x") * 63 + "d"
+            with self.subTest(lat=lat, lng=lng):
+                self.presign(h, latitude=lat, longitude=lng)
+                self.receive(h)
+                photo = self.listed(h)
+                if kept:
+                    self.assertEqual(photo.get("latitude", _ABSENT), lat)
+                    self.assertEqual(photo.get("longitude", _ABSENT), lng)
+                else:
+                    self.assertNotIn("latitude", photo)
+                    self.assertNotIn("longitude", photo)
+
+    def test_duplicate_categories_are_case_folded_on_new_photo(self):
+        self.presign(HA, categories=["nature", "Nature", "nature", "alpine"])
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "alpine"])
+
+    def test_reupload_category_matching_stored_one_ignoring_case_is_not_added(self):
+        self.seed_existing()
+        self.presign(HA, categories=["Nature", "winter"])
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "winter"])
+
+    def test_reupload_with_invalid_pair_keeps_existing_coordinates(self):
+        self.seed_existing()
+        self.presign(HA, latitude=95, longitude=8.5417)
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("latitude", _ABSENT), 46.5197)
+        self.assertEqual(photo.get("longitude", _ABSENT), 7.9597)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -5,8 +5,10 @@ Lives in tests/, not in lambda/api/, so it stays out of the deploy zip.
 
 import json
 import os
+import re
 import sys
 import unittest
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 for _mod in ("boto3", "boto3.dynamodb", "boto3.dynamodb.conditions", "botocore", "botocore.config"):
@@ -474,6 +476,161 @@ class CollectionCoverTest(unittest.TestCase):
         self.assertEqual(json.loads(resp["body"]), {"error": "unauthorized"})
         self.assertEqual(resp["headers"]["cache-control"], "no-store")
         self.assertEqual(self.table.calls, [])
+
+
+def _split_top_level(text):
+    """Split on commas that sit outside parentheses."""
+    parts, depth, cur = [], 0, ""
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+class UploadFakeTable:
+    """In-memory DynamoDB item: update_item applies SET (with if_not_exists)
+    and ADD (set union), resolving ExpressionAttributeNames."""
+
+    def __init__(self, item=None):
+        self.item = dict(item or {})
+        self.calls = []
+
+    def update_item(self, **kw):
+        self.calls.append(kw)
+        expr = kw["UpdateExpression"]
+        names = kw.get("ExpressionAttributeNames", {})
+        vals = kw.get("ExpressionAttributeValues", {})
+
+        def attr(token):
+            token = token.strip()
+            return names.get(token, token)
+
+        m_add = re.search(r"\bADD (.*)$", expr)
+        set_part = expr[len("SET "):] if expr.startswith("SET ") else ""
+        if m_add:
+            set_part = set_part[: set_part.index(" ADD ")] if " ADD " in set_part else set_part
+        for clause in _split_top_level(set_part):
+            target, _, rhs = clause.partition(" = ")
+            name = attr(target)
+            m = re.match(r"if_not_exists\(([^,]+),\s*([^)]+)\)$", rhs.strip())
+            if m:
+                if name not in self.item:
+                    self.item[name] = vals[m.group(2).strip()]
+            else:
+                self.item[name] = vals[rhs.strip()]
+        if m_add:
+            for clause in _split_top_level(m_add.group(1)):
+                target, _, placeholder = clause.partition(" ")
+                name = attr(target)
+                self.item[name] = set(self.item.get(name) or set()) | set(vals[placeholder.strip()])
+        return {"Attributes": dict(self.item)}
+
+
+H_UP = "a" * 64
+CID1 = "0123456789abcdef0123456789abcdef"
+CID2 = "fedcba9876543210fedcba9876543210"
+
+
+class UploadMetadataTest(unittest.TestCase):
+    """Characterization: POST /api/admin/uploads persists supplied metadata
+    and re-uploads merge/replace it (the rules the dev server mirrors)."""
+
+    def setUp(self):
+        self._orig = (handler._ddb, handler._s3)
+        self.addCleanup(self._restore)
+        self.table = UploadFakeTable()
+        handler._ddb = self.table
+        handler._s3 = MagicMock()
+        handler._s3.generate_presigned_post.return_value = {
+            "url": "https://test-bucket.s3.amazonaws.com/",
+            "fields": {"key": f"originals/{H_UP}.jpg"},
+        }
+
+    def _restore(self):
+        handler._ddb, handler._s3 = self._orig
+
+    def upload(self, **fields):
+        body = {"hash": H_UP, "contentType": "image/jpeg"}
+        body.update(fields)
+        return handler._route("POST", "/api/admin/uploads", body, CLAIMS)
+
+    def stored(self):
+        return {
+            "description": "Dawn #mist",
+            "collectionId": CID1,
+            "latitude": Decimal("46.5197"),
+            "longitude": Decimal("7.9597"),
+            "categories": {"nature"},
+        }
+
+    def test_persists_supplied_metadata_and_keeps_response_shape(self):
+        resp = self.upload(
+            filename="dawn.jpg",
+            categories=["nature", "Nature", "alpine"],
+            collectionId=CID1,
+            description="Dawn #mist",
+            latitude=46.5197,
+            longitude=7.9597,
+        )
+        self.assertEqual(resp["statusCode"], 200, resp)
+        body = json.loads(resp["body"])
+        self.assertEqual(set(body), {"url", "fields", "key", "id"})
+        self.assertEqual(body["id"], H_UP)
+        item = self.table.item
+        self.assertEqual(item["categories"], {"nature", "alpine"})
+        self.assertEqual(item["collectionId"], CID1)
+        self.assertEqual(item["description"], "Dawn #mist")
+        self.assertEqual(item["latitude"], Decimal("46.5197"))
+        self.assertEqual(item["longitude"], Decimal("7.9597"))
+
+    def test_reupload_merges_categories_and_keeps_omitted_fields(self):
+        self.table.item = self.stored()
+        resp = self.upload(categories=["winter"])
+        self.assertEqual(resp["statusCode"], 200, resp)
+        item = self.table.item
+        self.assertEqual(item["categories"], {"nature", "winter"})
+        self.assertEqual(item["description"], "Dawn #mist")
+        self.assertEqual(item["collectionId"], CID1)
+        self.assertEqual(item["latitude"], Decimal("46.5197"))
+        self.assertEqual(item["longitude"], Decimal("7.9597"))
+
+    def test_reupload_replaces_supplied_description_collection_and_gps(self):
+        self.table.item = self.stored()
+        resp = self.upload(
+            categories=["winter"],
+            description="Second shoot",
+            collectionId=CID2,
+            latitude=47.3769,
+            longitude=8.5417,
+        )
+        self.assertEqual(resp["statusCode"], 200, resp)
+        item = self.table.item
+        self.assertEqual(item["categories"], {"nature", "winter"})
+        self.assertEqual(item["description"], "Second shoot")
+        self.assertEqual(item["collectionId"], CID2)
+        self.assertEqual(item["latitude"], Decimal("47.3769"))
+        self.assertEqual(item["longitude"], Decimal("8.5417"))
+
+    def test_zero_zero_coordinates_are_stored(self):
+        resp = self.upload(latitude=0, longitude=0)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(self.table.item["latitude"], Decimal("0"))
+        self.assertEqual(self.table.item["longitude"], Decimal("0"))
+
+    def test_out_of_range_latitude_pair_is_dropped(self):
+        resp = self.upload(latitude=95, longitude=7.9597)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertNotIn("latitude", self.table.item)
+        self.assertNotIn("longitude", self.table.item)
 
 
 class ConfigTest(unittest.TestCase):

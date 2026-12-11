@@ -181,6 +181,69 @@ class TestMarkReady(unittest.TestCase):
         self.assertIn("ADD categories :aitags", call_kwargs["UpdateExpression"])
 
 
+def _split_top_level(text):
+    """Split on commas that sit outside parentheses."""
+    parts, depth, cur = [], 0, ""
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+class _InMemoryTable:
+    """Item that applies SET (with if_not_exists) from update_item."""
+
+    def __init__(self, item):
+        self.item = dict(item)
+
+    def update_item(self, **kw):
+        import re
+        names = kw.get("ExpressionAttributeNames", {})
+        vals = kw.get("ExpressionAttributeValues", {})
+        expr = kw["UpdateExpression"]
+        body = expr[len("SET "):].split(" ADD ")[0]
+        for clause in _split_top_level(body):
+            target, _, rhs = clause.partition(" = ")
+            name = names.get(target.strip(), target.strip())
+            m = re.match(r"if_not_exists\(([^,]+),\s*([^)]+)\)$", rhs.strip())
+            if m:
+                if name not in self.item:
+                    self.item[name] = vals[m.group(2).strip()]
+            else:
+                self.item[name] = vals[rhs.strip()]
+        return {"Attributes": dict(self.item)}
+
+
+class TestMarkReadyKeepsPreUploadGps(unittest.TestCase):
+    """Pre-upload GPS on the item wins over the image's EXIF GPS."""
+
+    def test_mark_ready_keeps_existing_gps_over_exif(self):
+        photo_id = "a" * 64
+        table = _InMemoryTable({
+            "pk": "PHOTO",
+            "sk": photo_id,
+            "latitude": Decimal("46.5197"),
+            "longitude": Decimal("7.9597"),
+        })
+        exif_image = TestExtractGPS("test_extract_gps_valid")._create_image_with_gps(47.3769, 8.5417)
+        gps = handler._extract_gps(exif_image)
+        self.assertIsNotNone(gps)
+        with patch.object(handler, "_ddb", table):
+            handler._mark_ready(photo_id, "jpg", 100, 100, gps)
+        self.assertIs(table.item["ready"], True)
+        self.assertEqual(table.item["latitude"], Decimal("46.5197"))
+        self.assertEqual(table.item["longitude"], Decimal("7.9597"))
+
+
 class TestRekognition(unittest.TestCase):
     """Test AWS Rekognition auto-tagging functions."""
 

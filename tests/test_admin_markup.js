@@ -158,3 +158,75 @@ test("admin markup has a hidden cover field with an empty picker inside the coll
   assert.match(picker.tag, /\bclass="cover-picker"/);
   assert.equal(enclosed(body, "collection-cover-picker", "</div>"), "");
 });
+
+// Attribute map of an opening tag string.
+function tagAttrs(tag) {
+  const out = {};
+  for (const m of tag.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) out[m[1]] = m[2] ?? true;
+  return out;
+}
+
+test("admin markup has the pre-upload metadata panel above the dropzone", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the upload section body up to its </section> is inspected
+  const body = enclosed(html, "upload-section", "</section>");
+  assert.ok(body, "upload-section is closed by </section>");
+  const dropzone = openingTag(body, "admin-dropzone");
+  assert.ok(dropzone, "dropzone is inside upload-section");
+  const before = body.slice(0, dropzone.start);
+
+  // THEN the panel elements appear before the dropzone in the documented order
+  const ids = ["upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng", "upload-meta-clear"];
+  const tags = ids.map((id) => {
+    const t = openingTag(before, id);
+    assert.ok(t, `#${id} precedes the dropzone`);
+    return t;
+  });
+  for (let i = 1; i < tags.length; i++) assert.ok(tags[i].start > tags[i - 1].start, `#${ids[i]} follows #${ids[i - 1]}`);
+
+  // AND the tag editor encloses the chips span and the text input
+  const [categories, chips, tagInput, collection, desc, lat, lng, clear] = tags;
+  assert.equal(categories.name, "div");
+  assert.equal(tagAttrs(categories.tag).class, "chips-input");
+  const editor = divBody(before, "upload-categories");
+  assert.ok(editor, "upload-categories is closed by a balanced </div>");
+  assert.equal(openingTag(editor, "upload-chips")?.name, "span");
+  assert.equal(openingTag(editor, "upload-tag-input")?.name, "input");
+  assert.equal(chips.name, "span");
+  assert.equal(tagInput.name, "input");
+  assert.equal(tagAttrs(tagInput.tag).type, "text");
+  assert.equal(tagAttrs(tagInput.tag).placeholder, "Add tag…");
+
+  // AND the select, textarea, number inputs and Clear button carry their attributes
+  assert.equal(collection.name, "select");
+  assert.equal(desc.name, "textarea");
+  assert.deepEqual(
+    { rows: tagAttrs(desc.tag).rows, maxlength: tagAttrs(desc.tag).maxlength, placeholder: tagAttrs(desc.tag).placeholder },
+    { rows: "2", maxlength: "2000", placeholder: "Photo caption or story (#hashtags automatically become tags)" },
+  );
+  assert.equal(lat.name, "input");
+  assert.deepEqual(
+    { type: tagAttrs(lat.tag).type, step: tagAttrs(lat.tag).step, min: tagAttrs(lat.tag).min, max: tagAttrs(lat.tag).max, placeholder: tagAttrs(lat.tag).placeholder },
+    { type: "number", step: "any", min: "-90", max: "90", placeholder: "Latitude" },
+  );
+  assert.equal(lng.name, "input");
+  assert.deepEqual(
+    { type: tagAttrs(lng.tag).type, step: tagAttrs(lng.tag).step, min: tagAttrs(lng.tag).min, max: tagAttrs(lng.tag).max, placeholder: tagAttrs(lng.tag).placeholder },
+    { type: "number", step: "any", min: "-180", max: "180", placeholder: "Longitude" },
+  );
+  assert.equal(clear.name, "button");
+  assert.deepEqual(
+    { type: tagAttrs(clear.tag).type, class: tagAttrs(clear.tag).class },
+    { type: "button", class: "ghost sm" },
+  );
+  assert.equal(enclosed(before, "upload-meta-clear", "</button>").trim(), "Clear");
+
+  // AND the field labels are present
+  for (const label of ["Tags", "Collection", "Description", "Location (GPS)"]) assert.ok(before.includes(label), `label ${label}`);
+
+  // AND Slice 1 shape is intact: a <section> around the dropzone and the hidden file input, AI section hidden
+  assert.equal(openingTag(html, "upload-section").name, "section");
+  assert.match(openingTag(body, "upload-file-input").tag, /style="display: none;"/);
+  assert.match(openingTag(html, "meta-ai-tags-section").tag, /\shidden(?=[\s>=])/);
+});

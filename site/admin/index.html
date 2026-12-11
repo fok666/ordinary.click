@@ -27,6 +27,26 @@
     <!-- Upload Section -->
     <section class="admin-card" id="upload-section">
       <h2>📤 Upload Photos</h2>
+      <div class="upload-meta">
+        <div class="field">
+          <span class="field-label">Tags</span>
+          <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" placeholder="Add tag…" /></div>
+        </div>
+        <label class="field">Collection
+          <select id="upload-collection"></select>
+        </label>
+        <label class="field">Description
+          <textarea id="upload-desc" rows="2" maxlength="2000" placeholder="Photo caption or story (#hashtags automatically become tags)"></textarea>
+        </label>
+        <div class="field">
+          <span class="field-label">Location (GPS)</span>
+          <div class="upload-gps">
+            <input type="number" id="upload-lat" step="any" min="-90" max="90" placeholder="Latitude" />
+            <input type="number" id="upload-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+          </div>
+        </div>
+        <button type="button" id="upload-meta-clear" class="ghost sm">Clear</button>
+      </div>
       <div class="dropzone" id="admin-dropzone">
         <div class="icon">🖼️</div>
         <p><strong>Drag & drop images here</strong> or click to browse</p>

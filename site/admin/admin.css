@@ -425,3 +425,25 @@ main.admin-main {
   font-size: 0.85rem;
   margin: 0;
 }
+
+.upload-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.upload-meta #upload-meta-clear {
+  align-self: flex-start;
+}
+
+.upload-gps {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.upload-gps input {
+  flex: 1;
+  min-width: 0;
+}

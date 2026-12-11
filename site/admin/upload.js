@@ -11,12 +11,12 @@ async function sha256Hex(file) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function uploadFile(file) {
+export async function uploadFile(file, metaFor = () => ({})) {
   const hash = await sha256Hex(file);
   const presign = await fetchAuthed("/api/admin/uploads", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ hash, filename: file.name, contentType: uploadContentType(file) }),
+    body: JSON.stringify({ hash, filename: file.name, contentType: uploadContentType(file), ...metaFor(hash) }),
   });
   const form = new FormData();
   for (const [k, v] of Object.entries(presign.fields)) form.append(k, v);

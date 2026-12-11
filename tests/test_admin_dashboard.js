@@ -236,6 +236,14 @@ function buildDom(signedIn) {
   // Controls start in the state opposite to what the dashboard must set, so the test sees the toggle.
   for (const id of CONTROL_IDS) add(id, { hidden: signedIn });
   add("upload-status");
+  add("upload-categories");
+  add("upload-chips");
+  add("upload-tag-input");
+  add("upload-collection", { select: true });
+  add("upload-desc");
+  add("upload-lat");
+  add("upload-lng");
+  add("upload-meta-clear");
   add("collections-list", { html: "Loading collections…" });
   add("tags-list", { html: "Loading tags…" });
   add("photos-grid", { html: "Loading catalog…" });
@@ -1976,4 +1984,553 @@ test("admin-dashboard #72: picker tiles escape the photo description and thumb U
     el("collection-cover-picker").innerHTML,
     COVER_AUTO(true) + coverTile(ID_A, { thumb: "/thumbs/x&quot;y&lt;z&gt;.jpg", alt: "a&quot;b&lt;c&gt;&amp;&#39;d" }),
   );
+});
+
+// ---------------------------------------------------------------------------
+// Pre-upload metadata panel
+// ---------------------------------------------------------------------------
+const TRAVEL = { id: "c_travel", title: "Urban Exploration" };
+const GPS_MSG = "Enter both latitude and longitude as numbers (lat -90..90, lng -180..180), or leave both blank.";
+const UP_FIELDS = ["upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng"];
+
+// Exact markup of one pre-upload tag chip.
+const upChip = (t) => `<span class="chip">#${t} <button type="button" data-action="remove-upload-tag" data-tag="${t}">×</button></span>`;
+const jpg = (content, name) => new File([content], name, { type: "image/jpeg" });
+
+// Types `text` into #upload-tag-input and presses Enter; returns the keydown event.
+function commitUpChip(text) {
+  el("upload-tag-input").value = text;
+  return el("upload-tag-input").dispatch("keydown", { key: "Enter" });
+}
+
+// Chip "nature" committed plus every other pre-upload field filled; "ridge" is typed but not committed.
+function fillUploadMeta() {
+  commitUpChip("nature");
+  el("upload-tag-input").value = "ridge";
+  el("upload-collection").value = "c_travel";
+  el("upload-desc").value = "Dawn light #mist";
+  el("upload-lat").value = "46.5197";
+  el("upload-lng").value = "7.9597";
+}
+
+function assertUploadFieldsEmpty() {
+  assert.equal(el("upload-chips").innerHTML, "");
+  for (const id of UP_FIELDS) assert.equal(el(id).value, "", `#${id}.value`);
+}
+
+async function pickFiles(files, value = "C:\\fakepath\\x.jpg") {
+  const input = el("upload-file-input");
+  input.files = files;
+  input.value = value;
+  input.dispatch("change");
+  await settle();
+}
+
+async function dropFiles(files) {
+  env.window.dispatch("drop", { dataTransfer: { types: ["Files"], files } });
+  await settle();
+}
+
+const presignBodies = () => calls("POST", "/api/admin/uploads").map((c) => JSON.parse(c.init.body));
+const bodyOf = (name) => presignBodies().find((b) => b.filename === name);
+const metaOf = (b) => ({
+  categories: b.categories,
+  collectionId: b.collectionId,
+  description: b.description,
+  latitude: b.latitude,
+  longitude: b.longitude,
+});
+const META_KEYS = ["categories", "collectionId", "description", "latitude", "longitude"];
+
+function assertGpsRejected() {
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.deepEqual(env.alertCalls, [GPS_MSG]);
+  assert.equal(el("upload-modal").hidden, true);
+}
+
+test("admin-upload-meta-panel #2: signed out hides the upload section and leaves the pre-upload fields empty", async () => {
+  // GIVEN no tokens and #upload-section seeded visible
+  installFakes({ signedIn: false });
+  el("upload-section").hidden = false;
+
+  // WHEN admin.js is imported and ready is awaited
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN the section is hidden and every pre-upload field is empty
+  assert.equal(el("upload-section").hidden, true);
+  assertUploadFieldsEmpty();
+});
+
+test("admin-upload-meta-panel #3: signing in fills #upload-collection with (None) and the catalog collections", async () => {
+  // GIVEN a valid token and a catalog listing one collection
+  const server = makeServer({ collections: [TRAVEL] });
+
+  // WHEN admin.js is imported and ready is awaited
+  await bootSignedIn(server);
+
+  // THEN the section is shown and the select holds exactly (None) and the collection, none selected
+  assert.equal(el("upload-section").hidden, false);
+  assert.equal(
+    el("upload-collection").innerHTML,
+    `<option value="">(None)</option><option value="c_travel">Urban Exploration</option>`,
+  );
+  assert.equal(el("upload-collection").value, "");
+});
+
+test("admin-upload-meta-panel #4: a reload keeps the selected collection when it still exists", async () => {
+  // GIVEN a dashboard with c_travel selected and a catalog that now also lists c_alps
+  const server = makeServer({ collections: [TRAVEL] });
+  const mod = await bootSignedIn(server);
+  el("upload-collection").value = "c_travel";
+  server.collections = [TRAVEL, { id: "c_alps", title: "Alpine Passes" }];
+
+  // WHEN the dashboard reloads
+  await mod.loadAdminDashboard();
+
+  // THEN the options are rebuilt and c_travel is still selected
+  assert.equal(
+    el("upload-collection").innerHTML,
+    `<option value="">(None)</option><option value="c_travel">Urban Exploration</option><option value="c_alps">Alpine Passes</option>`,
+  );
+  assert.equal(el("upload-collection").value, "c_travel");
+});
+
+test("admin-upload-meta-panel #5: a reload drops a collection that vanished from the catalog", async () => {
+  // GIVEN a dashboard with c_travel selected and a catalog that now lists no collections
+  const server = makeServer({ collections: [TRAVEL] });
+  const mod = await bootSignedIn(server);
+  el("upload-collection").value = "c_travel";
+  server.collections = [];
+
+  // WHEN the dashboard reloads
+  await mod.loadAdminDashboard();
+
+  // THEN only (None) remains and the value is empty
+  assert.equal(el("upload-collection").innerHTML, `<option value="">(None)</option>`);
+  assert.equal(el("upload-collection").value, "");
+});
+
+test("admin-upload-meta-panel #6: Enter commits the typed tag as a chip, strips one leading # and prevents default", async () => {
+  // GIVEN a signed-in dashboard with #alpine typed
+  await bootSignedIn(makeServer());
+
+  // WHEN Enter is pressed in the tag input
+  const ev = commitUpChip("#alpine");
+
+  // THEN one chip renders, the input clears and the key press was prevented
+  assert.equal(el("upload-chips").innerHTML, upChip("alpine"));
+  assert.equal(el("upload-tag-input").value, "");
+  assert.equal(ev.defaultPrevented, true);
+});
+
+test("admin-upload-meta-panel #7: a comma commits the trimmed tag as a chip and prevents default", async () => {
+  // GIVEN a signed-in dashboard with " ridge " typed
+  await bootSignedIn(makeServer());
+  el("upload-tag-input").value = " ridge ";
+
+  // WHEN a comma is pressed in the tag input
+  const ev = el("upload-tag-input").dispatch("keydown", { key: "," });
+
+  // THEN one chip renders, the input clears and the key press was prevented
+  assert.equal(el("upload-chips").innerHTML, upChip("ridge"));
+  assert.equal(el("upload-tag-input").value, "");
+  assert.equal(ev.defaultPrevented, true);
+});
+
+test("admin-upload-meta-panel #8: blur commits pending tag text after the existing chips", async () => {
+  // GIVEN chip alpine committed and ridge typed
+  await bootSignedIn(makeServer());
+  commitUpChip("alpine");
+  el("upload-tag-input").value = "ridge";
+
+  // WHEN the tag input loses focus
+  el("upload-tag-input").dispatch("blur");
+
+  // THEN both chips render in order and the input is clear
+  assert.equal(el("upload-chips").innerHTML, upChip("alpine") + upChip("ridge"));
+  assert.equal(el("upload-tag-input").value, "");
+});
+
+test("admin-upload-meta-panel #9: clicking a chip's remove button drops that tag", async () => {
+  // GIVEN chips alpine and ridge
+  await bootSignedIn(makeServer());
+  commitUpChip("alpine");
+  commitUpChip("ridge");
+
+  // WHEN the remove control of alpine is clicked inside #upload-chips
+  el("upload-chips").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "remove-upload-tag", "data-tag": "alpine" }),
+  });
+
+  // THEN only ridge remains
+  assert.equal(el("upload-chips").innerHTML, upChip("ridge"));
+});
+
+test("admin-upload-meta-panel #10: collection titles and tag names are HTML-escaped", async () => {
+  // GIVEN a catalog collection with markup characters in its title and a markup tag typed
+  const server = makeServer({ collections: [{ id: "c_x", title: `<Alps & "Co">` }] });
+  await bootSignedIn(server);
+
+  // WHEN the tag is committed with Enter
+  commitUpChip("<b>");
+
+  // THEN the option and the chip carry escaped text
+  assert.ok(
+    el("upload-collection").innerHTML.includes(`<option value="c_x">&lt;Alps &amp; &quot;Co&quot;&gt;</option>`),
+    el("upload-collection").innerHTML,
+  );
+  assert.equal(el("upload-chips").innerHTML, upChip("&lt;b&gt;"));
+});
+
+test("admin-upload-meta-panel #11: Clear empties every pre-upload field and the chips", async () => {
+  // GIVEN every pre-upload field filled
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }));
+  fillUploadMeta();
+
+  // WHEN Clear is clicked
+  el("upload-meta-clear").dispatch("click");
+
+  // THEN everything is empty
+  assertUploadFieldsEmpty();
+});
+
+test("admin-upload-meta-panel #12: signing out clears the pre-upload fields and hides the section", async () => {
+  // GIVEN a signed-in dev-mode dashboard with every pre-upload field filled
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), {
+    "GET /api/config": jsonResponse({ devMode: true, cognito: { domain: "localhost:8000", clientId: "mock-local-client" } }),
+  });
+  fillUploadMeta();
+  el("upload-section").hidden = false;
+
+  // WHEN the logout control in #auth-nav is clicked
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+
+  // THEN the section is hidden and the fields are empty
+  assert.equal(el("upload-section").hidden, true);
+  assertUploadFieldsEmpty();
+});
+
+test("admin-upload-meta-panel #13: the pre-upload fields never touch localStorage or sessionStorage", async () => {
+  // GIVEN a signed-in dashboard whose storages record writes made after boot
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), uploadRoutes());
+  const writes = [];
+  for (const [name, store] of [["localStorage", env.local], ["sessionStorage", env.session]]) {
+    const orig = store.setItem;
+    store.setItem = (k, v) => {
+      writes.push(`${name}.${k}`);
+      orig(k, v);
+    };
+  }
+
+  // WHEN a tag and description are entered, Clear is clicked and a file is uploaded
+  commitUpChip("nature");
+  el("upload-desc").value = "Dawn light";
+  el("upload-meta-clear").dispatch("click");
+  await pickFiles([jpg("s", "sunset.jpg")]);
+
+  // THEN no storage write happened
+  assert.deepEqual(writes, []);
+});
+
+test("admin-upload-meta-panel #14: every file of a batch carries the metadata and the fields stay filled", async () => {
+  // GIVEN every pre-upload field filled and an empty photo list
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), uploadRoutes());
+  fillUploadMeta();
+
+  // WHEN two images are picked
+  await pickFiles([jpg("a", "a.jpg"), jpg("b", "b.jpg")]);
+
+  // THEN both presign bodies carry the metadata (the pending tag was committed first)
+  const bodies = presignBodies();
+  assert.equal(bodies.length, 2);
+  for (const b of bodies) {
+    assert.deepEqual(metaOf(b), {
+      categories: ["nature", "ridge"],
+      collectionId: "c_travel",
+      description: "Dawn light #mist",
+      latitude: 46.5197,
+      longitude: 7.9597,
+    });
+  }
+  // AND the fields stay populated
+  assert.equal(el("upload-chips").innerHTML, upChip("nature") + upChip("ridge"));
+  assert.equal(el("upload-tag-input").value, "");
+  assert.equal(el("upload-collection").value, "c_travel");
+  assert.equal(el("upload-desc").value, "Dawn light #mist");
+  assert.equal(el("upload-lat").value, "46.5197");
+  assert.equal(el("upload-lng").value, "7.9597");
+});
+
+test("admin-upload-meta-panel #15: coordinates 0 and 0 are sent as numbers", async () => {
+  // GIVEN latitude 0 and longitude 0 with every other field blank
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").value = "0";
+  el("upload-lng").value = "0";
+
+  // WHEN a file is dropped
+  await dropFiles([jpg("e", "equator.jpg")]);
+
+  // THEN the body carries the zeros
+  assert.deepEqual(presignBodies(), [
+    { hash: sha256Hex("e"), filename: "equator.jpg", contentType: "image/jpeg", latitude: 0, longitude: 0 },
+  ]);
+});
+
+test("admin-upload-meta-panel #16: blank fields send the plain Slice 1 body", async () => {
+  // GIVEN every pre-upload field blank
+  await bootSignedIn(makeServer(), uploadRoutes());
+
+  // WHEN one file is picked
+  await pickFiles([jpg("s", "sunset.jpg")]);
+
+  // THEN the body has only hash, filename and contentType
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("s"), filename: "sunset.jpg", contentType: "image/jpeg" }]);
+});
+
+test("admin-upload-meta-panel #17: a failing file does not stop the batch and the list refreshes once", async () => {
+  // GIVEN chip nature, S3 rejecting fail.jpg and accepting ok.jpg
+  const routes = {
+    ...uploadRoutes(),
+    [`POST ${S3_URL}`]: (init) =>
+      init.body.get("file").name === "fail.jpg"
+        ? { ok: false, status: 403, statusText: "Forbidden", json: async () => null }
+        : noContent(),
+  };
+  await bootSignedIn(makeServer(), routes);
+  commitUpChip("nature");
+
+  // WHEN both files are picked
+  await pickFiles([jpg("f", "fail.jpg"), jpg("o", "ok.jpg")]);
+
+  // THEN the list shows the failure then the success and ok.jpg carried the tag
+  const entries = uploadEntries(el("upload-list").innerHTML);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].cls, "upload-fail");
+  assert.ok(entries[0].text.includes("fail.jpg"), entries[0].text);
+  assert.deepEqual(entries[1], { cls: "upload-ok", text: "✓ ok.jpg uploaded" });
+  assert.deepEqual(bodyOf("ok.jpg").categories, ["nature"]);
+  // AND exactly one photos GET and one catalog GET followed the last S3 POST
+  const lastS3 = indexOfLast((c) => c.method === "POST" && c.url === S3_URL);
+  const after = env.calls.slice(lastS3 + 1);
+  assert.equal(after.filter((c) => c.method === "GET" && c.url === "/api/admin/photos").length, 1);
+  assert.equal(after.filter((c) => c.method === "GET" && c.url === CATALOG_URL).length, 1);
+});
+
+test("admin-upload-meta-panel #18: latitude without longitude alerts and blocks the batch", async () => {
+  // GIVEN latitude filled, longitude blank and the modal hidden
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").value = "46.5197";
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent, the user was alerted once and the input was reset
+  assertGpsRejected();
+  assert.equal(el("upload-file-input").value, "");
+});
+
+test("admin-upload-meta-panel #19: an out-of-range latitude blocks a dropped batch without committing the pending tag", async () => {
+  // GIVEN chip nature, ridge typed, latitude 95 and a stale file input value
+  await bootSignedIn(makeServer(), uploadRoutes());
+  commitUpChip("nature");
+  el("upload-tag-input").value = "ridge";
+  el("upload-lat").value = "95";
+  el("upload-lng").value = "7.9597";
+  el("upload-file-input").value = "C:\\fakepath\\a.jpg";
+
+  // WHEN a file is dropped
+  await dropFiles([jpg("a", "a.jpg")]);
+
+  // THEN the batch is rejected, the input reset and the typed tag left alone
+  assertGpsRejected();
+  assert.equal(el("upload-file-input").value, "");
+  assert.equal(el("upload-tag-input").value, "ridge");
+  assert.equal(el("upload-chips").innerHTML, upChip("nature"));
+});
+
+test("admin-upload-meta-panel #20: unparsable number input (badInput, empty value) blocks the batch", async () => {
+  // GIVEN both coordinate fields empty but flagged badInput, as Firefox reports "46.5197N"
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").validity = { badInput: true };
+  el("upload-lng").validity = { badInput: true };
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent and the user was alerted once
+  assertGpsRejected();
+});
+
+test("admin-upload-meta-panel #21: a longitude above 180 blocks the batch", async () => {
+  // GIVEN latitude 46.5197 and longitude 181
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").value = "46.5197";
+  el("upload-lng").value = "181";
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent and the user was alerted once
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.deepEqual(env.alertCalls, [GPS_MSG]);
+});
+
+test("admin-upload-meta-panel #25: longitude without latitude alerts and blocks the batch", async () => {
+  // GIVEN longitude filled, latitude blank
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lng").value = "7.9597";
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent (a blank latitude is not read as 0), the user was alerted once and the input was reset
+  assertGpsRejected();
+  assert.equal(el("upload-file-input").value, "");
+});
+
+test("admin-upload-meta-panel #26: the inclusive GPS limits are accepted and sent as typed", async () => {
+  for (const [lat, lng] of [["90", "180"], ["-90", "-180"]]) {
+    // GIVEN a coordinate pair exactly on the limits
+    await bootSignedIn(makeServer(), uploadRoutes());
+    el("upload-lat").value = lat;
+    el("upload-lng").value = lng;
+
+    // WHEN a file is picked
+    await pickFiles([jpg("a", "a.jpg")]);
+
+    // THEN no alert was shown and the body carries the coordinates
+    assert.deepEqual(env.alertCalls, [], `${lat},${lng}`);
+    assert.deepEqual(presignBodies(), [
+      { hash: sha256Hex("a"), filename: "a.jpg", contentType: "image/jpeg", latitude: Number(lat), longitude: Number(lng) },
+    ], `${lat},${lng}`);
+  }
+});
+
+test("admin-upload-meta-panel #27: negative out-of-range coordinates block the batch", async () => {
+  for (const [lat, lng] of [["-91", "7.9597"], ["46.5197", "-181"], ["91", "7.9597"], ["46.5197", "181"]]) {
+    // GIVEN one coordinate just beyond a limit
+    await bootSignedIn(makeServer(), uploadRoutes());
+    el("upload-lat").value = lat;
+    el("upload-lng").value = lng;
+
+    // WHEN a file is picked
+    await pickFiles([jpg("a", "a.jpg")]);
+
+    // THEN nothing was sent and the user was alerted once
+    assertGpsRejected();
+  }
+});
+
+test("admin-upload-meta-panel #28: after Clear a later upload carries only newly entered metadata", async () => {
+  // GIVEN every field filled and then cleared
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), uploadRoutes());
+  fillUploadMeta();
+  el("upload-meta-clear").dispatch("click");
+
+  // WHEN a file is uploaded with nothing entered
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN no stale tags were sent
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("a"), filename: "a.jpg", contentType: "image/jpeg" }]);
+
+  // WHEN a new chip is added and another file is uploaded
+  commitUpChip("fresh");
+  await pickFiles([jpg("b", "b.jpg")]);
+
+  // THEN only the new tag is sent and only its chip shows
+  assert.deepEqual(bodyOf("b.jpg").categories, ["fresh"]);
+  assert.equal(el("upload-chips").innerHTML, upChip("fresh"));
+});
+
+test("admin-upload-meta-panel #29: after signing out and back in no stale tags are sent or shown", async () => {
+  // GIVEN a signed-in dev-mode dashboard with every field filled, then signed out
+  const mod = await bootSignedIn(makeServer({ collections: [TRAVEL] }), {
+    ...uploadRoutes(),
+    "GET /api/config": jsonResponse({ devMode: true, cognito: { domain: "localhost:8000", clientId: "mock-local-client" } }),
+  });
+  fillUploadMeta();
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+
+  // WHEN the admin signs in again and uploads with nothing entered
+  env.local.setItem("oc.tokens", JSON.stringify({ id_token: TOKEN }));
+  await mod.loadAdminDashboard();
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN no stale tags were sent
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("a"), filename: "a.jpg", contentType: "image/jpeg" }]);
+
+  // WHEN a new chip is committed
+  commitUpChip("fresh");
+
+  // THEN only that chip shows
+  assert.equal(el("upload-chips").innerHTML, upChip("fresh"));
+});
+
+const SECOND_SHOOT = () => {
+  commitUpChip("nature");
+  el("upload-collection").value = "c_travel";
+  el("upload-desc").value = "Second shoot";
+  el("upload-lat").value = "47.3769";
+  el("upload-lng").value = "8.5417";
+};
+
+test("admin-upload-meta-panel #22: a file already in the gallery uploads without metadata and says so", async () => {
+  // GIVEN a gallery already holding the photo "old" and every pre-upload field filled
+  const server = makeServer({ photos: [photo(sha256Hex("old"))], collections: [TRAVEL] });
+  await bootSignedIn(server, uploadRoutes());
+  SECOND_SHOOT();
+
+  // WHEN old.jpg is picked
+  await pickFiles([jpg("old", "old.jpg")]);
+
+  // THEN the body is the plain Slice 1 body and the list explains why
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("old"), filename: "old.jpg", contentType: "image/jpeg" }]);
+  assert.ok(
+    el("upload-list").innerHTML.includes(`<p class="upload-ok">✓ old.jpg already in gallery; pre-upload metadata not applied</p>`),
+    el("upload-list").innerHTML,
+  );
+});
+
+test("admin-upload-meta-panel #23: in a mixed batch only the new file carries the metadata", async () => {
+  // GIVEN the photo "old" in the gallery and every pre-upload field filled
+  const server = makeServer({ photos: [photo(sha256Hex("old"))], collections: [TRAVEL] });
+  await bootSignedIn(server, uploadRoutes());
+  SECOND_SHOOT();
+
+  // WHEN old.jpg and new.jpg are dropped
+  await dropFiles([jpg("old", "old.jpg"), jpg("new", "new.jpg")]);
+
+  // THEN old.jpg has no metadata keys, new.jpg has them all
+  const old = bodyOf("old.jpg");
+  assert.ok(old, "old.jpg was presigned");
+  for (const k of META_KEYS) assert.equal(k in old, false, `old.jpg body has no ${k}`);
+  assert.deepEqual(metaOf(bodyOf("new.jpg")), {
+    categories: ["nature"],
+    collectionId: "c_travel",
+    description: "Second shoot",
+    latitude: 47.3769,
+    longitude: 8.5417,
+  });
+  // AND the new file is reported as uploaded
+  assert.ok(el("upload-list").innerHTML.includes(`<p class="upload-ok">✓ new.jpg uploaded</p>`), el("upload-list").innerHTML);
+});
+
+test("admin-upload-meta-panel #24: the already-in-gallery line escapes the filename", async () => {
+  // GIVEN the photo "dup" in the gallery and chip nature
+  await bootSignedIn(makeServer({ photos: [photo(sha256Hex("dup"))] }), uploadRoutes());
+  commitUpChip("nature");
+
+  // WHEN a file with markup characters in its name and that content is picked
+  await pickFiles([jpg("dup", "<i>&'.jpg")]);
+
+  // THEN the filename is escaped in the list
+  const html = el("upload-list").innerHTML;
+  assert.ok(
+    html.includes(`<p class="upload-ok">✓ &lt;i&gt;&amp;&#39;.jpg already in gallery; pre-upload metadata not applied</p>`),
+    html,
+  );
+  assert.equal(html.includes("<i>"), false);
 });
