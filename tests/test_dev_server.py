@@ -258,5 +258,83 @@ class PhotoAndCollectionMutationTest(DevServerTestCase):
                 self.assertNotIn("collectionOrder", p)
 
 
+class AiTagsParityTest(DevServerTestCase):
+    def _photo(self, listing, pid):
+        return next(p for p in listing.json()["photos"] if p["id"] == pid)
+
+    def test_listing_carries_sorted_ai_tags_and_omits_when_absent(self):
+        r = send("GET", "/api/admin/photos")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(self._photo(r, "mock_photo_2")["ai_tags"], ["facade", "monochrome", "urban"])
+        self.assertEqual(self._photo(r, "mock_photo_1")["ai_tags"], ["conifer", "pine", "wilderness"])
+        self.assertNotIn("ai_tags", self._photo(r, "mock_photo_3"))
+
+    def test_put_stores_ai_tags_sorted_and_recomputes_tags(self):
+        r = send(
+            "PUT",
+            "/api/admin/photos/mock_photo_1",
+            {"categories": ["nature", "forest", "pine"], "ai_tags": ["wilderness", "conifer"]},
+        )
+        self.assertEqual(r.status, 200)
+        data = r.json()
+        self.assertEqual(data["ai_tags"], ["conifer", "wilderness"])
+        self.assertIn("pine", data["tags"])
+        self.assertIn("sunlight", data["tags"])
+        photo = self._photo(send("GET", "/api/admin/photos"), "mock_photo_1")
+        self.assertEqual(photo["categories"], ["nature", "forest", "pine"])
+        self.assertEqual(photo["ai_tags"], ["conifer", "wilderness"])
+
+    def test_put_empty_ai_tags_removes_key(self):
+        r = send(
+            "PUT",
+            "/api/admin/photos/mock_photo_1",
+            {"categories": ["nature", "forest", "pine"], "ai_tags": []},
+        )
+        self.assertEqual(r.status, 200)
+        self.assertNotIn("ai_tags", r.json())
+        photo = self._photo(send("GET", "/api/admin/photos"), "mock_photo_1")
+        self.assertNotIn("ai_tags", photo)
+
+    def test_put_only_blank_ai_tags_removes_key(self):
+        r = send(
+            "PUT",
+            "/api/admin/photos/mock_photo_1",
+            {"categories": ["nature", "forest"], "ai_tags": ["", "   "]},
+        )
+        self.assertEqual(r.status, 200)
+        self.assertNotIn("ai_tags", r.json())
+        photo = self._photo(send("GET", "/api/admin/photos"), "mock_photo_1")
+        self.assertNotIn("ai_tags", photo)
+
+    def test_put_partially_blank_ai_tags_keeps_nonblank_sorted(self):
+        r = send(
+            "PUT",
+            "/api/admin/photos/mock_photo_1",
+            {"categories": ["nature", "forest"], "ai_tags": ["pine", "  ", "conifer", ""]},
+        )
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json()["ai_tags"], ["conifer", "pine"])
+
+    def test_put_non_string_ai_tags_entries_are_dropped(self):
+        r = send(
+            "PUT",
+            "/api/admin/photos/mock_photo_1",
+            {"categories": ["nature", "forest"], "ai_tags": ["pine", None, 5, "conifer"]},
+        )
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json()["ai_tags"], ["conifer", "pine"])
+
+    def test_put_without_ai_tags_key_leaves_them_untouched(self):
+        r = send(
+            "PUT",
+            "/api/admin/photos/mock_photo_1",
+            {"description": "New", "categories": ["nature"]},
+        )
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json()["ai_tags"], ["conifer", "pine", "wilderness"])
+        photo = self._photo(send("GET", "/api/admin/photos"), "mock_photo_1")
+        self.assertEqual(photo["ai_tags"], ["conifer", "pine", "wilderness"])
+
+
 if __name__ == "__main__":
     unittest.main()

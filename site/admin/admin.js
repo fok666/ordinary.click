@@ -31,6 +31,8 @@ let photos = [];
 let collections = [];
 let editingPhoto = null;
 let editingTags = new Set();
+let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
+let aiTouched = false; // true once any AI suggestion control was used in the open modal
 
 // ---------------------------------------------------------------------------
 // Rendering
@@ -83,6 +85,38 @@ function renderChips() {
   $("meta-chips").innerHTML = [...editingTags]
     .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="remove-tag" data-tag="${esc(t)}">×</button></span>`)
     .join("");
+}
+
+// Renders pending AI suggestions into #meta-ai-tags-list and toggles #meta-ai-tags-section.
+function renderAiTags() {
+  $("meta-ai-tags-list").innerHTML = pendingAiTags
+    .map((t) => `<button type="button" class="ai-tag-chip" data-action="approve-ai-tag" data-tag="${esc(t)}">＋ ${esc(t)}</button>`)
+    .join("");
+  $("meta-ai-tags-section").hidden = pendingAiTags.length === 0;
+}
+
+function approveAiTag(tag) {
+  const lower = tag.toLowerCase();
+  if (![...editingTags].some((t) => t.toLowerCase() === lower)) editingTags.add(tag);
+  pendingAiTags = pendingAiTags.filter((t) => t !== tag);
+}
+
+// Handles approve / add-all / dismiss clicks delegated from #meta-ai-tags-section.
+function onAiTagsClick(e) {
+  const control = e.target.closest("button");
+  if (!control) return;
+  if (control.id === "meta-ai-add-all") {
+    for (const t of [...pendingAiTags]) approveAiTag(t);
+  } else if (control.id === "meta-ai-dismiss") {
+    pendingAiTags = [];
+  } else if (control.dataset.action === "approve-ai-tag") {
+    approveAiTag(control.dataset.tag);
+  } else {
+    return;
+  }
+  aiTouched = true;
+  renderChips();
+  renderAiTags();
 }
 
 // ---------------------------------------------------------------------------
@@ -144,12 +178,15 @@ function openMetaModal(id) {
   if (!photo) return;
   editingPhoto = photo;
   editingTags = new Set(photo.categories || []);
+  pendingAiTags = [...(photo.ai_tags || [])];
+  aiTouched = false;
   $("meta-desc").value = photo.description || "";
   $("meta-lat").value = photo.latitude ?? "";
   $("meta-lng").value = photo.longitude ?? "";
   $("meta-collection").innerHTML = `<option value="">(None)</option>` +
     collections.map((c) => `<option value="${esc(c.id)}"${c.id === photo.collectionId ? " selected" : ""}>${esc(c.title)}</option>`).join("");
   renderChips();
+  renderAiTags();
   $("meta-modal").hidden = false;
 }
 
@@ -174,6 +211,7 @@ async function saveMeta(e) {
       collectionId: $("meta-collection").value || null,
       latitude: lat ? parseFloat(lat) : null,
       longitude: lng ? parseFloat(lng) : null,
+      ...(aiTouched && { ai_tags: [...pendingAiTags] }),
     }));
     $("meta-modal").hidden = true;
     await loadAdminDashboard();
@@ -257,6 +295,7 @@ delegate("collections-list", {
   "edit-collection": (d) => openCollectionModal(d.id),
   "delete-collection": (d) => deleteCollection(d.id),
 });
+$("meta-ai-tags-section").addEventListener("click", onAiTagsClick);
 delegate("meta-chips", {
   "remove-tag": (d) => {
     editingTags.delete(d.tag);

@@ -347,6 +347,7 @@ main.admin-main {
 
 .ai-tag-chip {
   background: rgba(255, 255, 255, 0.08);
+  color: var(--fg);
   padding: 0.2rem 0.5rem;
   border-radius: 3px;
   font-size: 0.8rem;
