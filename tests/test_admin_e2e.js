@@ -47,7 +47,7 @@ const IDS = [
   "meta-tag-input", "meta-ai-tags-section", "meta-ai-tags-list", "meta-ai-add-all", "meta-ai-dismiss",
   "meta-collection", "meta-lat", "meta-lng", "meta-cancel",
   "collection-modal", "collection-modal-title", "collection-form", "collection-id", "collection-title",
-  "collection-desc", "collection-cancel", "drag-drop-overlay",
+  "collection-desc", "collection-cancel", "drag-drop-overlay", "collection-cover-field", "collection-cover-picker",
   "tag-rename-modal", "tag-rename-title", "tag-rename-form", "tag-rename-old", "tag-rename-input",
   "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
 ];
@@ -502,4 +502,82 @@ test("admin-tags-e2e #5: a tag with accents and a space renames and deletes thro
   await tagsListEventually((html) => assert.ok(!html.includes("Café Crème"), "tag gone"), "refreshed tags list");
   assert.deepEqual((await adminPhoto("mock_photo_6")).categories, ["still-life"]);
   assert.deepEqual(alerts, []);
+});
+
+// --- Collection cover picker (admin-cover-e2e) ---------------------------------------------------
+
+function clickEditCollection(id) {
+  els["collections-list"].dispatch("click", { target: control({ dataset: { action: "edit-collection", id } }) });
+}
+
+// A control that answers closest() for the picker's [data-action="select-cover"] selector.
+function clickCover(id) {
+  const c = { dataset: { action: "select-cover", id }, closest: (sel) => (sel === '[data-action="select-cover"]' || sel === "[data-action]" || sel === "button" ? c : null) };
+  els["collection-cover-picker"].dispatch("click", { target: c });
+}
+
+async function catalogCollection(id) {
+  const res = await fetch(`${origin}/api/catalog`);
+  assert.equal(res.status, 200);
+  return (await res.json()).collections.find((c) => c.id === id);
+}
+
+async function openTravelModal() {
+  await signIn();
+  await eventually(() => assert.ok(els["collections-list"].innerHTML.includes('data-id="c_travel"'), "c_travel listed"), "collections list");
+  clickEditCollection("c_travel");
+}
+
+async function submitCollection() {
+  els["collection-form"].dispatch("submit");
+  await eventually(() => assert.equal(els["collection-modal"].hidden, true), "collection modal closed after save");
+}
+
+test("admin-cover-e2e #1: editing c_travel shows the picker with Auto and the three ready members, mock_photo_2 selected", async () => {
+  // GIVEN the dev server with seeded data and admin.js signed in via the dev login
+  // WHEN the Edit button for c_travel is clicked in #collections-list
+  await openTravelModal();
+
+  // THEN the cover field is visible and the picker holds Auto, mock_photo_5, mock_photo_2 (selected), mock_photo_1
+  assert.equal(els["collection-cover-field"].hidden, false);
+  const html = els["collection-cover-picker"].innerHTML;
+  const tiles = [...html.matchAll(/<button type="button" class="(cover-option(?: is-selected)?)" data-action="select-cover" data-id="([^"]*)" aria-pressed="(true|false)">(.*?)<\/button>/g)];
+  assert.deepEqual(tiles.map((m) => m[2]), ["", "mock_photo_5", "mock_photo_2", "mock_photo_1"]);
+  assert.deepEqual(tiles.map((m) => m[1]), ["cover-option", "cover-option", "cover-option is-selected", "cover-option"]);
+  assert.deepEqual(tiles.map((m) => m[3]), ["false", "false", "true", "false"]);
+  for (const m of tiles.slice(1)) assert.ok(m[4].includes(`src="/thumbs/${m[2]}.jpg"`), `thumb src for ${m[2]}`);
+  for (const n of [3, 4, 6]) assert.ok(!html.includes(`mock_photo_${n}`), `no mock_photo_${n}`);
+});
+
+test("admin-cover-e2e #2: choosing mock_photo_5 and saving updates the catalog cover", async () => {
+  // GIVEN the edit modal open on c_travel
+  await openTravelModal();
+
+  // WHEN the mock_photo_5 tile is clicked and #collection-form is submitted
+  clickCover("mock_photo_5");
+  assert.match(els["collection-cover-picker"].innerHTML, /class="cover-option is-selected" data-action="select-cover" data-id="mock_photo_5"/);
+  await submitCollection();
+
+  // THEN no alert was raised and the uncached catalog reflects the new cover
+  assert.deepEqual(alerts, []);
+  const c = await catalogCollection("c_travel");
+  assert.equal(c.coverPhotoId, "mock_photo_5");
+  assert.equal(c.cover, "/thumbs/mock_photo_5.jpg");
+  assert.equal(c.coverFallback, "/images/mock_photo_5.jpg");
+});
+
+test("admin-cover-e2e #3: choosing Auto and saving clears the cover and falls back to the first member", async () => {
+  // GIVEN the edit modal open on c_travel
+  await openTravelModal();
+
+  // WHEN the Auto tile is clicked and #collection-form is submitted
+  clickCover("");
+  await submitCollection();
+
+  // THEN no alert was raised and the catalog shows no explicit cover, falling back to mock_photo_1
+  assert.deepEqual(alerts, []);
+  const c = await catalogCollection("c_travel");
+  assert.equal(c.coverPhotoId, null);
+  assert.equal(c.cover, "/thumbs/mock_photo_1.jpg");
+  assert.equal(c.coverFallback, "/images/mock_photo_1.jpg");
 });

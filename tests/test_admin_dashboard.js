@@ -263,6 +263,8 @@ function buildDom(signedIn) {
   add("collection-id");
   add("collection-title");
   add("collection-desc");
+  add("collection-cover-field", { hidden: true });
+  add("collection-cover-picker");
   add("collection-cancel");
   add("drag-drop-overlay", { hidden: true });
   add("tag-rename-modal", { hidden: true });
@@ -1744,4 +1746,234 @@ test("admin-dashboard #60: a catalog tag is editable when its stored match diffe
   assert.ok(hasNamedControl(html, "rename-tag", "münchen"), html);
   assert.ok(hasNamedControl(html, "delete-tag", "münchen"), html);
   assert.ok(!html.includes("data-hashtag-only"), html);
+});
+
+// ---------------------------------------------------------------------------
+// Collection cover picker
+// ---------------------------------------------------------------------------
+const COVER_MSG = "Add photos to this collection to choose a cover.";
+const SUMMER = { id: "aabbccdd", title: "Summer Alps", description: "Ridge hikes", coverPhotoId: ID_B, count: 2 };
+const EMPTY_SET = { id: "11223344", title: "Empty Set", description: "", coverPhotoId: null, count: 0 };
+const PHOTO_B = photo(ID_B, { thumb: `/thumbs/${ID_B}.png`, description: "Peak", createdAt: 1710100000, collectionId: SUMMER.id });
+const PHOTO_A = photo(ID_A, { thumb: `/thumbs/${ID_A}.jpg`, description: "Ridge", createdAt: 1710000000, collectionId: SUMMER.id });
+const PHOTO_C = photo(ID_C, { ready: false, collectionId: SUMMER.id });
+const PHOTO_D = photo(ID_D, { collectionId: null });
+
+const coverTile = (id, { selected = false, thumb = "", alt = "" } = {}) =>
+  `<button type="button" class="cover-option${selected ? " is-selected" : ""}" data-action="select-cover" data-id="${id}" aria-pressed="${selected}">` +
+  (id === "" ? "Auto" : `<img src="${thumb}" alt="${alt}" loading="lazy" />`) +
+  "</button>";
+const COVER_AUTO = (selected) => coverTile("", { selected });
+const COVER_B = (selected) => coverTile(ID_B, { selected, thumb: `/thumbs/${ID_B}.png`, alt: "Peak" });
+const COVER_A = (selected) => coverTile(ID_A, { selected, thumb: `/thumbs/${ID_A}.jpg`, alt: "Ridge" });
+
+async function openCollectionEdit(id) {
+  el("collections-list").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "edit-collection", "data-id": id }),
+  });
+  await settle();
+}
+
+async function clickCover(id) {
+  el("collection-cover-picker").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "select-cover", "data-id": id }),
+  });
+  await settle();
+}
+
+async function bootSummer(photos, collection = SUMMER, extra = {}) {
+  const server = makeServer({ photos, collections: [collection] });
+  await bootSignedIn(server, extra);
+  await openCollectionEdit(collection.id);
+}
+
+const COLLECTION_PUT_OK = (id) => ({ [`PUT /api/admin/collections/${id}`]: () => jsonResponse({ ok: true }) });
+
+test("admin-dashboard #61: the new-collection button hides the cover field", async () => {
+  // GIVEN a signed-in dashboard whose cover field was left visible by an earlier edit
+  await bootSignedIn(makeServer({ collections: [SUMMER] }));
+  el("collection-cover-field").hidden = false;
+
+  // WHEN the new-collection button is clicked
+  el("btn-new-collection").dispatch("click");
+  await settle();
+
+  // THEN the modal shows as "New Collection" with the cover field hidden
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-modal-title").textContent, "New Collection");
+  assert.equal(el("collection-cover-field").hidden, true);
+});
+
+test("admin-dashboard #62: editing a collection without ready members shows only the empty-state note", async () => {
+  // GIVEN a collection whose only member photo is not ready, with the cover field hidden
+  const server = makeServer({ photos: [photo(ID_C, { ready: false, collectionId: EMPTY_SET.id })], collections: [EMPTY_SET] });
+  await bootSignedIn(server);
+  el("collection-cover-field").hidden = true;
+
+  // WHEN its edit control is clicked
+  await openCollectionEdit(EMPTY_SET.id);
+
+  // THEN the field is visible and the picker holds exactly the note, with no buttons or images
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-cover-field").hidden, false);
+  assert.equal(el("collection-cover-picker").innerHTML, `<p class="cover-picker-empty">${COVER_MSG}</p>`);
+});
+
+test("admin-dashboard #63: editing renders Auto plus the ready members in photo-list order with the current cover selected", async () => {
+  // GIVEN collection aabbccdd with cover B and photos B, A, a not-ready member C and a non-member D
+  const server = makeServer({ photos: [PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D], collections: [SUMMER] });
+  await bootSignedIn(server);
+  el("collection-cover-field").hidden = true;
+
+  // WHEN its edit control is clicked
+  await openCollectionEdit(SUMMER.id);
+
+  // THEN the picker lists Auto, B (selected) and A only
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-cover-field").hidden, false);
+  assert.equal(el("collection-cover-picker").innerHTML, COVER_AUTO(false) + COVER_B(true) + COVER_A(false));
+});
+
+test("admin-dashboard #64: a collection without a cover selects Auto and falls back to the id as alt text", async () => {
+  // GIVEN collection aabbccdd without a cover and one ready member with an empty description
+  const bare = photo(ID_A, { thumb: `/thumbs/${ID_A}.jpg`, description: "", collectionId: SUMMER.id });
+  await bootSummer([bare], { ...SUMMER, coverPhotoId: null });
+
+  // WHEN the edit control was clicked (GIVEN step above) THEN Auto is selected and the tile alt is the id
+  assert.equal(el("collection-cover-field").hidden, false);
+  assert.equal(
+    el("collection-cover-picker").innerHTML,
+    COVER_AUTO(true) + coverTile(ID_A, { thumb: `/thumbs/${ID_A}.jpg`, alt: ID_A }),
+  );
+});
+
+test("admin-dashboard #65: clicking a cover tile selects it and deselects the others", async () => {
+  // GIVEN the modal open for aabbccdd with the B tile selected
+  await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D]);
+
+  // WHEN the A tile is clicked
+  await clickCover(ID_A);
+
+  // THEN only A renders as selected
+  assert.equal(el("collection-cover-picker").innerHTML, COVER_AUTO(false) + COVER_B(false) + COVER_A(true));
+});
+
+test("admin-dashboard #66: saving after picking a tile PUTs its id as coverPhotoId and refreshes", async () => {
+  // GIVEN the modal open for aabbccdd with the A tile selected by a click
+  await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D], SUMMER, COLLECTION_PUT_OK(SUMMER.id));
+  await clickCover(ID_A);
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN one PUT carries title, description and the chosen cover, the modal closes and the lists refresh after it
+  const puts = calls("PUT", `/api/admin/collections/${SUMMER.id}`);
+  assert.equal(puts.length, 1);
+  assert.equal(header(puts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { title: "Summer Alps", description: "Ridge hikes", coverPhotoId: ID_A });
+  assert.equal(el("collection-modal").hidden, true);
+  assertRefreshedAfter(puts[0]);
+});
+
+test("admin-dashboard #67: saving after picking Auto PUTs coverPhotoId null and refreshes", async () => {
+  // GIVEN the modal open for aabbccdd (cover B) with the Auto tile selected by a click
+  await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D], SUMMER, COLLECTION_PUT_OK(SUMMER.id));
+  await clickCover("");
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT body clears the cover with null, the modal closes and the lists refresh after it
+  const puts = calls("PUT", `/api/admin/collections/${SUMMER.id}`);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { title: "Summer Alps", description: "Ridge hikes", coverPhotoId: null });
+  assert.equal(el("collection-modal").hidden, true);
+  assertRefreshedAfter(puts[0]);
+});
+
+test("admin-dashboard #68: creating a collection POSTs title and description without coverPhotoId", async () => {
+  // GIVEN the modal open in create mode with a title and description
+  const server = makeServer({ collections: [SUMMER] });
+  await bootSignedIn(server, { "POST /api/admin/collections": () => jsonResponse({ id: "c_new" }, 201, "Created") });
+  el("btn-new-collection").dispatch("click");
+  await settle();
+  el("collection-title").value = "Summer Alps";
+  el("collection-desc").value = "Ridge hikes";
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN one POST has exactly the two fields, the modal closes and the lists refresh after it
+  const posts = calls("POST", "/api/admin/collections");
+  assert.equal(posts.length, 1);
+  assert.equal(header(posts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.equal(posts[0].init.body, JSON.stringify({ title: "Summer Alps", description: "Ridge hikes" }));
+  assert.equal(el("collection-modal").hidden, true);
+  assertRefreshedAfter(posts[0]);
+});
+
+test("admin-dashboard #69: saving a collection with an empty picker omits coverPhotoId from the PUT", async () => {
+  // GIVEN the modal open for a collection with zero ready members and a changed title
+  await bootSummer([photo(ID_C, { ready: false, collectionId: EMPTY_SET.id })], EMPTY_SET, COLLECTION_PUT_OK(EMPTY_SET.id));
+  el("collection-title").value = "Empty Set 2";
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT body is exactly title and description, and the modal closes
+  const puts = calls("PUT", `/api/admin/collections/${EMPTY_SET.id}`);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].init.body, JSON.stringify({ title: "Empty Set 2", description: "" }));
+  assert.equal(el("collection-modal").hidden, true);
+});
+
+test("admin-dashboard #70: a failed collection save alerts and keeps the modal open", async () => {
+  // GIVEN the modal open for aabbccdd and a server answering the PUT with 500
+  await bootSummer([PHOTO_B, PHOTO_A], SUMMER, {
+    [`PUT /api/admin/collections/${SUMMER.id}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
+  });
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN one alert names the failure and the modal stays open
+  assert.deepEqual(env.alertCalls, ["Failed to save collection: 500 Internal Server Error"]);
+  assert.equal(el("collection-modal").hidden, false);
+});
+
+test("admin-dashboard #71: a cover that is not a ready member (unready or unknown id) selects Auto and saves null", async () => {
+  const unknownId = "e".repeat(64);
+  for (const staleCover of [ID_C, unknownId]) {
+    // GIVEN collection aabbccdd whose coverPhotoId is stale: an unready member, then an id absent from the photo list
+    await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C], { ...SUMMER, coverPhotoId: staleCover }, COLLECTION_PUT_OK(SUMMER.id));
+
+    // THEN the Auto tile is the selected one and no photo tile is
+    assert.equal(el("collection-cover-picker").innerHTML, COVER_AUTO(true) + COVER_B(false) + COVER_A(false), `cover ${staleCover}`);
+
+    // WHEN the form is submitted without touching the picker
+    el("collection-form").dispatch("submit");
+    await settle();
+
+    // THEN the PUT clears the stale cover with null
+    const puts = calls("PUT", `/api/admin/collections/${SUMMER.id}`);
+    assert.equal(puts.length, 1, `cover ${staleCover}`);
+    assert.deepEqual(JSON.parse(puts[0].init.body), { title: "Summer Alps", description: "Ridge hikes", coverPhotoId: null }, `cover ${staleCover}`);
+  }
+});
+
+test("admin-dashboard #72: picker tiles escape the photo description and thumb URL", async () => {
+  // GIVEN a ready member whose description and thumb carry quotes and angle brackets
+  const nasty = photo(ID_A, { thumb: `/thumbs/x"y<z>.jpg`, description: `a"b<c>&'d`, collectionId: SUMMER.id });
+  await bootSummer([nasty], { ...SUMMER, coverPhotoId: null });
+
+  // THEN the tile markup holds the escaped values and no raw quote or bracket from them
+  assert.equal(
+    el("collection-cover-picker").innerHTML,
+    COVER_AUTO(true) + coverTile(ID_A, { thumb: "/thumbs/x&quot;y&lt;z&gt;.jpg", alt: "a&quot;b&lt;c&gt;&amp;&#39;d" }),
+  );
 });

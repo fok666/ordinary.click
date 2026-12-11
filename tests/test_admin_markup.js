@@ -132,3 +132,29 @@ test("admin markup has a hidden tag rename modal with its form, input, warning a
   assert.match(save.tag, /class="primary"/);
   assert.equal(enclosed(body, "tag-rename-save", "</button>").trim(), "Save");
 });
+
+test("admin markup has a hidden cover field with an empty picker inside the collection form", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the element with id collection-cover-field is located
+  const field = openingTag(html, "collection-cover-field");
+  // THEN it is a <div class="field"> carrying the hidden attribute
+  assert.ok(field, 'element id="collection-cover-field" exists');
+  assert.equal(field.name, "div");
+  assert.match(field.tag, /\bclass="field"/);
+  assert.match(field.tag, /\shidden(?=[\s>=])/);
+
+  // AND it sits inside #collection-form
+  const form = enclosed(html, "collection-form", "</form>");
+  assert.ok(form, "collection-form is closed by </form>");
+  assert.ok(openingTag(form, "collection-cover-field"), "cover field is inside collection-form");
+
+  // AND it encloses the label span and an empty picker div
+  const body = divBody(html, "collection-cover-field");
+  assert.ok(body, "collection-cover-field is closed by a balanced </div>");
+  assert.match(body, /<span class="field-label">Cover Photo<\/span>/);
+  const picker = openingTag(body, "collection-cover-picker");
+  assert.equal(picker?.name, "div");
+  assert.match(picker.tag, /\bclass="cover-picker"/);
+  assert.equal(enclosed(body, "collection-cover-picker", "</div>"), "");
+});

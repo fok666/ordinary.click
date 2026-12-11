@@ -33,6 +33,8 @@ const foldTag = (s) => s.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "")
 let photos = [];
 let collections = [];
 let catalogTags = []; // catalog tags from the last dashboard load
+let coverChoices = []; // ready member photos of the collection being edited
+let coverChoice = ""; // selected cover photo id; "" = Auto
 let editingPhoto = null;
 let editingTags = new Set();
 let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
@@ -248,16 +250,44 @@ function openCollectionModal(id = "") {
   $("collection-title").value = c?.title || "";
   $("collection-desc").value = c?.description || "";
   $("collection-modal-title").textContent = id ? "Edit Collection" : "New Collection";
+  $("collection-cover-field").hidden = !id;
+  if (id) {
+    coverChoices = photos.filter((p) => p.ready && p.collectionId === id);
+    coverChoice = coverChoices.some((p) => p.id === c?.coverPhotoId) ? c.coverPhotoId : "";
+    renderCoverPicker();
+  } else {
+    coverChoices = [];
+  }
   $("collection-modal").hidden = false;
+}
+
+function renderCoverPicker() {
+  const option = (id, selected, inner) =>
+    `<button type="button" class="cover-option${selected ? " is-selected" : ""}" data-action="select-cover" data-id="${esc(id)}" aria-pressed="${selected}">${inner}</button>`;
+  $("collection-cover-picker").innerHTML = coverChoices.length
+    ? option("", coverChoice === "", "Auto") +
+      coverChoices
+        .map((p) => option(p.id, coverChoice === p.id, `<img src="${esc(p.thumb)}" alt="${esc(p.description || p.id)}" loading="lazy" />`))
+        .join("")
+    : `<p class="cover-picker-empty">Add photos to this collection to choose a cover.</p>`;
+}
+
+function onCoverPickerClick(e) {
+  const control = e.target.closest('[data-action="select-cover"]');
+  if (!control) return;
+  coverChoice = control.dataset.id;
+  renderCoverPicker();
 }
 
 async function saveCollection(e) {
   e.preventDefault();
   const id = $("collection-id").value;
+  const body = { title: $("collection-title").value.trim(), description: $("collection-desc").value.trim() };
+  if (id && coverChoices.length) body.coverPhotoId = coverChoice || null;
   try {
     await fetchAuthed(
       id ? `/api/admin/collections/${encodeURIComponent(id)}` : "/api/admin/collections",
-      jsonRequest(id ? "PUT" : "POST", { title: $("collection-title").value.trim(), description: $("collection-desc").value.trim() }),
+      jsonRequest(id ? "PUT" : "POST", body),
     );
     $("collection-modal").hidden = true;
     await loadAdminDashboard();
@@ -397,6 +427,7 @@ $("meta-cancel").addEventListener("click", () => ($("meta-modal").hidden = true)
 $("collection-cancel").addEventListener("click", () => ($("collection-modal").hidden = true));
 $("upload-close").addEventListener("click", () => ($("upload-modal").hidden = true));
 // Optional chaining: the e2e fake DOM may lack the tag-rename ids.
+$("collection-cover-picker")?.addEventListener("click", onCoverPickerClick);
 $("tag-rename-form")?.addEventListener("submit", submitTagRename);
 $("tag-rename-input")?.addEventListener("input", updateTagRenameMerge);
 $("tag-rename-cancel")?.addEventListener("click", () => ($("tag-rename-modal").hidden = true));
