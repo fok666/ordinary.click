@@ -15,6 +15,9 @@ const S3_URL = "https://bucket.s3.amazonaws.com/";
 const NO_PHOTOS_MSG = "Please sign in above to manage photos, uploads, and collections.";
 
 const ID_A = "a".repeat(64);
+const ID_B = "b".repeat(64);
+const ID_C = "c".repeat(64);
+const ID_D = "d".repeat(64);
 const ID_1 = "1".repeat(64);
 const ID_2 = "2".repeat(64);
 const ID_3 = "3".repeat(64);
@@ -382,7 +385,7 @@ function photo(id, extra = {}) {
 const PINE = {
   categories: ["nature"],
   tags: ["nature", "sunlight"],
-  ai_tags: ["forest"],
+  ai_tags: ["conifer", "pine", "wilderness"],
   description: "Pine #sunlight",
   collectionId: "c_alps",
 };
@@ -395,6 +398,59 @@ async function openEdit(id = ID_A) {
     target: controlFromTag("button", { "data-action": "edit-photo", "data-id": id }),
   });
   await settle();
+}
+
+// A click target inside #meta-ai-tags-section: closest("button") resolves to the control itself.
+function aiControl({ id = "", attrs = {} } = {}) {
+  const control = controlFromTag("button", attrs);
+  control.id = id;
+  control.closest = (sel) => (/^button\b/.test(sel) ? control : null);
+  return control;
+}
+
+// <button> chips rendered in #meta-ai-tags-list: { tag, cls, type, action, label } in document order.
+function aiChips() {
+  return [...el("meta-ai-tags-list").innerHTML.matchAll(/<button\b([^>]*)>(.*?)<\/button>/gs)].map((m) => {
+    const attrs = {};
+    for (const a of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = unescapeHtml(a[2]);
+    return { attrs, label: unescapeHtml(m[2]) };
+  });
+}
+
+const aiChipTags = () => aiChips().map((c) => c.attrs["data-tag"]);
+
+// Clicks the AI chip for `tag` on #meta-ai-tags-section.
+async function clickAiChip(tag) {
+  // The target is built from the documented chip attributes, so a missing render never fails here, only the THEN does.
+  const attrs = { type: "button", class: "ai-tag-chip", "data-action": "approve-ai-tag", "data-tag": tag };
+  el("meta-ai-tags-section").dispatch("click", { target: aiControl({ attrs }) });
+  await settle();
+}
+
+async function clickAiControl(id) {
+  el("meta-ai-tags-section").dispatch("click", { target: aiControl({ id }) });
+  await settle();
+}
+
+// Tag labels of the stored-tag chips rendered in #meta-chips, in order.
+const chipLabels = () =>
+  [...el("meta-chips").innerHTML.matchAll(/<span class="chip">#(.*?) <button/g)].map((m) => unescapeHtml(m[1]));
+
+const photoPuts = () => env.calls.filter((c) => c.method === "PUT");
+
+async function openAiModal(aiTags, categories = ["nature"], routes = {}) {
+  const server = makeServer({ photos: [photo(ID_A, { ...PINE, categories, ai_tags: aiTags })], collections: [ALPS] });
+  await bootSignedIn(server, routes);
+  await openEdit();
+}
+
+const PUT_OK = { [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ ok: true }) };
+
+function assertRefreshedAfterPut() {
+  const puts = calls("PUT", `/api/admin/photos/${ID_A}`);
+  const putIdx = env.calls.indexOf(puts[0]);
+  assert.ok(env.calls.findIndex((c, i) => i > putIdx && c.method === "GET" && c.url === "/api/admin/photos") > putIdx);
+  assert.ok(env.calls.findIndex((c, i) => i > putIdx && c.method === "GET" && c.url === CATALOG_URL) > putIdx);
 }
 
 beforeEach(() => {
@@ -746,7 +802,7 @@ test("admin-dashboard #24: file-input pick of only non-images sends nothing, kee
 // ---------------------------------------------------------------------------
 // Photo metadata modal
 // ---------------------------------------------------------------------------
-test("admin-dashboard #11: edit opens the modal with stored categories only and no AI section", async () => {
+test("admin-dashboard #11: edit opens the modal with stored categories and the AI suggestions as approve chips", async () => {
   // GIVEN a photo with categories, effective tags, AI tags and a hashtag description
   const server = makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] });
   await bootSignedIn(server);
@@ -754,11 +810,277 @@ test("admin-dashboard #11: edit opens the modal with stored categories only and 
   // WHEN its [data-action="edit-photo"] button is clicked in #photos-grid
   await openEdit();
 
-  // THEN the modal is shown with only the stored category as a chip and the AI section stays hidden
+  // THEN the modal is shown with only the stored category as a chip
   assert.equal(el("meta-modal").hidden, false);
-  assert.ok(el("meta-chips").innerHTML.includes("nature"));
+  assert.deepEqual(chipLabels(), ["nature"]);
   assert.ok(!el("meta-chips").innerHTML.includes("sunlight"));
+  // AND the AI section is visible with one approve button per suggestion, in received order
+  assert.equal(el("meta-ai-tags-section").hidden, false);
+  const chips = aiChips();
+  assert.equal(chips.length, 3);
+  assert.deepEqual(chips.map((c) => c.attrs["data-tag"]), ["conifer", "pine", "wilderness"]);
+  assert.deepEqual(chips.map((c) => c.label), ["＋ conifer", "＋ pine", "＋ wilderness"]);
+  for (const c of chips) {
+    assert.equal(c.attrs.type, "button");
+    assert.equal(c.attrs.class, "ai-tag-chip");
+    assert.equal(c.attrs["data-action"], "approve-ai-tag");
+  }
+  assert.equal([...el("meta-ai-tags-list").innerHTML.matchAll(/<button\b/g)].length, 3);
+});
+
+test("admin-dashboard #25: reopening for a photo without ai_tags hides the AI section and clears its list", async () => {
+  // GIVEN the modal was opened for a photo with ai_tags and closed with #meta-cancel
+  const server = makeServer({
+    photos: [photo(ID_A, { ...PINE, ai_tags: ["conifer"] }), photo(ID_B, { categories: ["street"] })],
+    collections: [ALPS],
+  });
+  await bootSignedIn(server);
+  await openEdit(ID_A);
+  el("meta-cancel").dispatch("click");
+
+  // WHEN Edit is clicked on a photo with no ai_tags key
+  await openEdit(ID_B);
+
+  // THEN the AI section is hidden and its list is empty
   assert.equal(el("meta-ai-tags-section").hidden, true);
+  assert.equal(el("meta-ai-tags-list").innerHTML, "");
+});
+
+test("admin-dashboard #26: a photo with empty ai_tags keeps the AI section hidden and its list empty", async () => {
+  // GIVEN a photo with ai_tags []
+  const server = makeServer({ photos: [photo(ID_C, { categories: ["street"], ai_tags: [] })] });
+  await bootSignedIn(server);
+
+  // WHEN Edit is clicked on it
+  await openEdit(ID_C);
+
+  // THEN the AI section is hidden and its list is empty
+  assert.equal(el("meta-ai-tags-section").hidden, true);
+  assert.equal(el("meta-ai-tags-list").innerHTML, "");
+});
+
+test("admin-dashboard #27: AI tag names are escaped in the suggestion chips", async () => {
+  // GIVEN a photo whose only AI tag is an HTML payload
+  const server = makeServer({ photos: [photo(ID_D, { ai_tags: ["<img src=x onerror=alert(1)>"] })] });
+  await bootSignedIn(server);
+
+  // WHEN Edit is clicked on it
+  await openEdit(ID_D);
+
+  // THEN the list holds the escaped text and no raw tag
+  const html = el("meta-ai-tags-list").innerHTML;
+  assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
+  assert.ok(!html.includes("<img"));
+});
+
+test("admin-dashboard #28: approving one AI chip adds it to the tags and leaves the rest pending", async () => {
+  // GIVEN the modal is open with ai_tags conifer and pine
+  await openAiModal(["conifer", "pine"]);
+
+  // WHEN the "pine" chip is clicked
+  await clickAiChip("pine");
+
+  // THEN pine joins the stored chips, only conifer stays suggested and nothing was sent
+  assert.deepEqual(chipLabels(), ["nature", "pine"]);
+  assert.deepEqual(aiChipTags(), ["conifer"]);
+  assert.equal(el("meta-ai-tags-section").hidden, false);
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-dashboard #29: approving an AI chip matching a stored tag case-insensitively adds no duplicate", async () => {
+  // GIVEN the modal is open with stored "Nature" and ai_tags nature and pine
+  await openAiModal(["nature", "pine"], ["Nature"]);
+
+  // WHEN the "nature" chip is clicked
+  await clickAiChip("nature");
+
+  // THEN the stored spelling stays the only nature chip, only pine stays suggested and nothing was sent
+  assert.deepEqual(chipLabels(), ["Nature"]);
+  assert.deepEqual(aiChipTags(), ["pine"]);
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-dashboard #30: approving the last AI chip hides the AI section", async () => {
+  // GIVEN the modal is open with the single ai_tag pine
+  await openAiModal(["pine"]);
+
+  // WHEN the "pine" chip is clicked
+  await clickAiChip("pine");
+
+  // THEN pine is a stored chip and the AI section is empty and hidden
+  assert.deepEqual(chipLabels(), ["nature", "pine"]);
+  assert.equal(el("meta-ai-tags-list").innerHTML, "");
+  assert.equal(el("meta-ai-tags-section").hidden, true);
+});
+
+test("admin-dashboard #31: add-all approves every suggestion once, skipping existing tags, and hides the section", async () => {
+  // GIVEN the modal is open with ai_tags conifer, nature and pine over stored "nature"
+  await openAiModal(["conifer", "nature", "pine"]);
+
+  // WHEN #meta-ai-add-all is clicked
+  await clickAiControl("meta-ai-add-all");
+
+  // THEN the chips are nature, conifer, pine with one nature, and the AI section is empty and hidden
+  assert.deepEqual(chipLabels(), ["nature", "conifer", "pine"]);
+  assert.equal(el("meta-ai-tags-list").innerHTML, "");
+  assert.equal(el("meta-ai-tags-section").hidden, true);
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-dashboard #32: dismiss clears every suggestion without adding tags and hides the section", async () => {
+  // GIVEN the modal is open with ai_tags conifer and pine, both suggestions showing
+  await openAiModal(["conifer", "pine"]);
+  assert.equal(el("meta-ai-tags-section").hidden, false);
+  assert.deepEqual(aiChipTags(), ["conifer", "pine"]);
+
+  // WHEN #meta-ai-dismiss is clicked
+  await clickAiControl("meta-ai-dismiss");
+
+  // THEN only the stored chip remains, the AI section is empty and hidden, and nothing was sent
+  assert.deepEqual(chipLabels(), ["nature"]);
+  assert.equal(el("meta-ai-tags-list").innerHTML, "");
+  assert.equal(el("meta-ai-tags-section").hidden, true);
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-dashboard #33: cancelling discards approvals and dismissals so reopening shows every suggestion", async () => {
+  // GIVEN the modal is open with ai_tags conifer and pine, "pine" approved, dismiss clicked and Cancel clicked
+  await openAiModal(["conifer", "pine"]);
+  await clickAiChip("pine");
+  await clickAiControl("meta-ai-dismiss");
+  el("meta-cancel").dispatch("click");
+
+  // WHEN Edit is clicked on the same photo again
+  await openEdit(ID_A);
+
+  // THEN the stored chips are unchanged and both suggestions are back, with no PUT at any point
+  assert.equal(el("meta-modal").hidden, false);
+  assert.deepEqual(chipLabels(), ["nature"]);
+  assert.equal(el("meta-ai-tags-section").hidden, false);
+  assert.deepEqual(aiChipTags(), ["conifer", "pine"]);
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-dashboard #34: saving after approving one chip PUTs the new categories and the remaining ai_tags", async () => {
+  // GIVEN the modal is open with ai_tags conifer, pine and wilderness, and "pine" approved
+  await openAiModal(["conifer", "pine", "wilderness"], ["nature"], PUT_OK);
+  await clickAiChip("pine");
+
+  // WHEN the form is submitted
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN exactly one authorized PUT carries categories, the remaining ai_tags and the other fields
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, `/api/admin/photos/${ID_A}`);
+  assert.equal(header(puts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(puts[0].init.body), {
+    description: "Pine #sunlight",
+    categories: ["nature", "pine"],
+    ai_tags: ["conifer", "wilderness"],
+    collectionId: "c_alps",
+    latitude: null,
+    longitude: null,
+  });
+  // AND the modal closed and both lists were refreshed after the PUT
+  assert.equal(el("meta-modal").hidden, true);
+  assertRefreshedAfterPut();
+});
+
+test("admin-dashboard #35: saving after add-all PUTs the merged categories and an empty ai_tags", async () => {
+  // GIVEN the modal is open with ai_tags conifer and pine, and add-all clicked
+  await openAiModal(["conifer", "pine"], ["nature"], PUT_OK);
+  await clickAiControl("meta-ai-add-all");
+
+  // WHEN the form is submitted
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT has the merged categories and ai_tags []
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.deepEqual(body.categories, ["nature", "conifer", "pine"]);
+  assert.deepEqual(body.ai_tags, []);
+  // AND the modal closed and both lists were refreshed after the PUT
+  assert.equal(el("meta-modal").hidden, true);
+  assertRefreshedAfterPut();
+});
+
+test("admin-dashboard #36: saving after dismiss PUTs the unchanged categories and an empty ai_tags", async () => {
+  // GIVEN the modal is open with ai_tags conifer and pine, and dismiss clicked
+  await openAiModal(["conifer", "pine"], ["nature"], PUT_OK);
+  await clickAiControl("meta-ai-dismiss");
+
+  // WHEN the form is submitted
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT has the stored categories and ai_tags []
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.deepEqual(body.categories, ["nature"]);
+  assert.deepEqual(body.ai_tags, []);
+  // AND the modal closed and both lists were refreshed after the PUT
+  assert.equal(el("meta-modal").hidden, true);
+  assertRefreshedAfterPut();
+});
+
+test("admin-dashboard #37: saving without touching any AI control omits ai_tags from the PUT", async () => {
+  // GIVEN the modal is open with ai_tags conifer and pine, and the description edited to "New"
+  await openAiModal(["conifer", "pine"], ["nature"], PUT_OK);
+  el("meta-desc").value = "New";
+
+  // WHEN the form is submitted
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT has the new description, the stored categories and no ai_tags key
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.description, "New");
+  assert.deepEqual(body.categories, ["nature"]);
+  assert.ok(!("ai_tags" in body));
+});
+
+test("admin-dashboard #39: saving after cancelling and reopening without touching an AI control omits ai_tags", async () => {
+  // GIVEN the modal was opened, "pine" approved, and Cancel clicked, then reopened on the same photo
+  await openAiModal(["conifer", "pine"], ["nature"], PUT_OK);
+  await clickAiChip("pine");
+  el("meta-cancel").dispatch("click");
+  await openEdit(ID_A);
+
+  // WHEN the form is submitted without clicking any AI control in the reopened modal
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT carries the stored categories and no ai_tags key
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.deepEqual(body.categories, ["nature"]);
+  assert.ok(!("ai_tags" in body));
+});
+
+test("admin-dashboard #38: a failed save alerts, keeps the modal open and keeps the staged AI state", async () => {
+  // GIVEN the modal is open with ai_tags conifer and pine, "pine" approved, and the PUT answering 500
+  await openAiModal(["conifer", "pine"], ["nature"], {
+    [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
+  });
+  await clickAiChip("pine");
+
+  // WHEN the form is submitted
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN one alert names the failure and the modal stays open with its staged state
+  assert.deepEqual(env.alertCalls, ["Failed to save metadata: 500 Internal Server Error"]);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.deepEqual(chipLabels(), ["nature", "pine"]);
+  assert.deepEqual(aiChipTags(), ["conifer"]);
 });
 
 test("admin-dashboard #12: blurring the tag input commits its text as a chip", async () => {

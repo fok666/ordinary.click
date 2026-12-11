@@ -70,3 +70,13 @@ test("admin markup has the upload section, stable tag-editor ids and a hidden AI
   assert.ok(aiSection, 'element id="meta-ai-tags-section" exists');
   assert.match(aiSection.tag, /\shidden(?=[\s>=])/);
 });
+
+test("admin.css gives .ai-tag-chip a readable foreground color", () => {
+  // GIVEN the admin stylesheet
+  const css = read("admin.css");
+  // WHEN the .ai-tag-chip rule without :hover is located
+  const rule = /(^|[\s,}])\.ai-tag-chip\s*\{([^}]*)\}/.exec(css);
+  // THEN it declares color: var(--fg)
+  assert.ok(rule, ".ai-tag-chip rule exists");
+  assert.match(rule[2], /(^|[;\s])color:\s*var\(--fg\)\s*;?/);
+});

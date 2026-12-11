@@ -85,7 +85,7 @@ MOCK_PHOTOS = [
         "thumb": "/thumbs/mock_photo_2.jpg",
         "categories": ["architecture", "street"],
         "tags": ["architecture", "street", "brutalist"],
-        "ai_tags": ["monochrome", "urban", "facade"],
+        "ai_tags": ["facade", "monochrome", "urban"],
         "description": "Geometric facade on a cloudy afternoon. #brutalist",
         "ready": True,
         "width": 1200,
@@ -476,9 +476,10 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 photo["categories"] = sorted(existing)
                 photo.pop("ai_tags", None)
             elif "ai_tags" in body:
-                raw_ai = body["ai_tags"]
-                if raw_ai:
-                    photo["ai_tags"] = list(raw_ai)
+                raw_ai = body["ai_tags"] if isinstance(body["ai_tags"], list) else []
+                clean_ai = sorted(t for t in raw_ai if isinstance(t, str) and t.strip())
+                if clean_ai:
+                    photo["ai_tags"] = clean_ai
                 else:
                     photo.pop("ai_tags", None)
             if "description" in body:

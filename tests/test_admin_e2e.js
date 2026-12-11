@@ -44,7 +44,8 @@ const IDS = [
   "auth-nav", "upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection",
   "upload-status", "collections-list", "tags-list", "photos-grid", "upload-modal", "upload-list",
   "upload-close", "meta-modal", "meta-form", "meta-id", "meta-desc", "meta-categories", "meta-chips",
-  "meta-tag-input", "meta-ai-tags-section", "meta-collection", "meta-lat", "meta-lng", "meta-cancel",
+  "meta-tag-input", "meta-ai-tags-section", "meta-ai-tags-list", "meta-ai-add-all", "meta-ai-dismiss",
+  "meta-collection", "meta-lat", "meta-lng", "meta-cancel",
   "collection-modal", "collection-modal-title", "collection-form", "collection-id", "collection-title",
   "collection-desc", "collection-cancel", "drag-drop-overlay",
 ];
@@ -270,4 +271,99 @@ test("admin-e2e #3: uploading a file hashes, presigns, posts and shows the new p
     assert.ok(els["photos-grid"].innerHTML.includes(`<div class="photo-card" data-id="${hash}">`), "uploaded photo-card");
   }, "upload and refresh");
   assert.doesNotMatch(els["upload-list"].innerHTML, /upload-fail/);
+});
+
+// --- AI tag curation (admin-ai-tags) -------------------------------------------------------------
+
+// A fake control whose closest(sel) resolves to itself for the selectors admin.js delegates on.
+function control(props) {
+  const c = { dataset: {}, ...props, closest: (sel) => (sel === "button" || sel === "[data-action]" ? c : null) };
+  return c;
+}
+
+async function signIn() {
+  const mod = await boot();
+  await mod.ready;
+  els["auth-nav"].dispatch("click", { target: loginControl() });
+  await eventually(() => {
+    assert.ok(els["photos-grid"].innerHTML.includes('data-id="mock_photo_1"'), "photo-card for mock_photo_1");
+  }, "signed-in dashboard");
+}
+
+function clickEdit(id) {
+  els["photos-grid"].dispatch("click", { target: control({ dataset: { action: "edit-photo", id } }) });
+}
+
+function clickAi(c) {
+  els["meta-ai-tags-section"].dispatch("click", { target: control(c) });
+}
+
+async function adminPhoto(id) {
+  const res = await fetch(`${origin}/api/admin/photos`);
+  assert.equal(res.status, 200);
+  return (await res.json()).photos.find((p) => p.id === id);
+}
+
+// Submits #meta-form and waits for the save's dashboard refresh to settle (modal closed).
+async function submitMeta() {
+  els["meta-form"].dispatch("submit");
+  await eventually(() => assert.equal(els["meta-modal"].hidden, true), "modal closed after save");
+}
+
+test("admin-ai-tags-e2e #1: approving one suggestion and saving persists categories and remaining ai_tags", async () => {
+  // GIVEN the dev server and a signed-in admin.js with the edit modal open on mock_photo_1
+  await signIn();
+  clickEdit("mock_photo_1");
+  assert.equal(els["meta-ai-tags-section"].hidden, false);
+
+  // WHEN the "pine" chip is clicked and #meta-form is submitted
+  clickAi({ dataset: { action: "approve-ai-tag", tag: "pine" }, className: "ai-tag-chip" });
+  await submitMeta();
+
+  // THEN the server (a reload) holds the new categories and the remaining ai_tags
+  const photo = await adminPhoto("mock_photo_1");
+  assert.deepEqual(photo.categories, ["nature", "forest", "pine"]);
+  assert.deepEqual(photo.ai_tags, ["conifer", "wilderness"]);
+
+  // AND reopening Edit shows conifer and wilderness chips but no pine chip
+  clickEdit("mock_photo_1");
+  const html = els["meta-ai-tags-list"].innerHTML;
+  assert.match(html, /conifer/);
+  assert.match(html, /wilderness/);
+  assert.doesNotMatch(html, /pine/);
+  assert.equal(els["meta-ai-tags-section"].hidden, false);
+});
+
+test("admin-ai-tags-e2e #2: dismissing suggestions and saving removes ai_tags on the server", async () => {
+  // GIVEN the edit modal open on mock_photo_1
+  await signIn();
+  clickEdit("mock_photo_1");
+
+  // WHEN #meta-ai-dismiss is clicked and #meta-form is submitted
+  clickAi({ id: "meta-ai-dismiss" });
+  await submitMeta();
+
+  // THEN ai_tags is gone and categories are unchanged
+  const photo = await adminPhoto("mock_photo_1");
+  assert.ok(!("ai_tags" in photo), "no ai_tags key");
+  assert.deepEqual(photo.categories, ["nature", "forest"]);
+
+  // AND reopening Edit leaves the AI section hidden
+  clickEdit("mock_photo_1");
+  assert.equal(els["meta-ai-tags-section"].hidden, true);
+});
+
+test("admin-ai-tags-e2e #3: saving without AI interaction leaves ai_tags untouched", async () => {
+  // GIVEN the edit modal open on mock_photo_1
+  await signIn();
+  clickEdit("mock_photo_1");
+
+  // WHEN only the description is changed and #meta-form is submitted
+  els["meta-desc"].value = "New";
+  await submitMeta();
+
+  // THEN the description is saved and ai_tags is unchanged
+  const photo = await adminPhoto("mock_photo_1");
+  assert.equal(photo.description, "New");
+  assert.deepEqual(photo.ai_tags, ["conifer", "pine", "wilderness"]);
 });
