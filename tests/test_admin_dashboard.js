@@ -1,0 +1,1041 @@
+// Unit tests for site/admin/admin.js (the /admin/ dashboard controller on top of auth.js and upload.js).
+// Browser globals are replaced per test: a hand-rolled fake DOM (getElementById registry of fake
+// elements), a window event target, a recording fetch fake, Map-backed storage, and recorded
+// alert/confirm. crypto.subtle, File and FormData stay real; auth.js and upload.js are real.
+// Run: node --test tests/test_admin_dashboard.js
+
+import test, { beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+
+const NOW_MS = 1700000000000;
+const NOW_S = NOW_MS / 1000;
+const CATALOG_URL = `/api/catalog?t=${NOW_MS}`;
+const S3_URL = "https://bucket.s3.amazonaws.com/";
+const NO_PHOTOS_MSG = "Please sign in above to manage photos, uploads, and collections.";
+
+const ID_A = "a".repeat(64);
+const ID_1 = "1".repeat(64);
+const ID_2 = "2".repeat(64);
+const ID_3 = "3".repeat(64);
+
+const GLOBAL_NAMES = [
+  "fetch",
+  "localStorage",
+  "sessionStorage",
+  "location",
+  "history",
+  "alert",
+  "confirm",
+  "document",
+  "window",
+];
+
+const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection"];
+
+let saved;
+let env;
+let caseNo = 0;
+
+// ---------------------------------------------------------------------------
+// Helpers: globals, tokens, responses
+// ---------------------------------------------------------------------------
+function setGlobal(name, value) {
+  Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+}
+
+function b64urlJson(obj) {
+  return Buffer.from(JSON.stringify(obj)).toString("base64url");
+}
+
+function makeJwt(payload) {
+  return `${b64urlJson({ alg: "none" })}.${b64urlJson(payload)}.sig`;
+}
+
+const TOKEN = makeJwt({ email: "owner@example.com", exp: NOW_S + 3600 });
+
+function fakeStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => void map.set(k, String(v)),
+    removeItem: (k) => void map.delete(k),
+  };
+}
+
+function jsonResponse(body, status = 200, statusText = "OK") {
+  return { ok: status >= 200 && status < 300, status, statusText, json: async () => body };
+}
+
+const noContent = () => ({ ok: true, status: 204, statusText: "No Content", json: async () => null });
+
+const sha256Hex = (text) => createHash("sha256").update(text).digest("hex");
+
+function header(init, name) {
+  const h = init.headers || {};
+  const key = Object.keys(h).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : h[key];
+}
+
+const unescapeHtml = (s) =>
+  s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+// ---------------------------------------------------------------------------
+// Fake DOM
+// ---------------------------------------------------------------------------
+function makeEvent(type, target, extra) {
+  return {
+    type,
+    target,
+    defaultPrevented: false,
+    preventDefault() {
+      this.defaultPrevented = true;
+    },
+    stopPropagation() {},
+    ...extra,
+  };
+}
+
+class FakeEl {
+  constructor(id, { hidden = false, value = "", html = "", select = false } = {}) {
+    this.id = id;
+    this.hidden = hidden;
+    this._value = value;
+    this._html = html;
+    this._explicit = null;
+    this.isSelect = select;
+    this.textContent = "";
+    this.files = [];
+    this.style = {};
+    this.dataset = {};
+    this.listeners = {};
+    this.clickCalls = 0;
+  }
+
+  get innerHTML() {
+    return this._html;
+  }
+
+  set innerHTML(v) {
+    this._html = String(v);
+    this._explicit = null;
+  }
+
+  _options() {
+    const out = [];
+    for (const m of this._html.matchAll(/<option\b([^>]*)>/g)) {
+      const v = /\bvalue="([^"]*)"/.exec(m[1]);
+      out.push({ value: v ? unescapeHtml(v[1]) : "", selected: /\sselected(?=[\s>=]|$)/.test(m[1]) });
+    }
+    return out;
+  }
+
+  get value() {
+    if (!this.isSelect) return this._value;
+    const opts = this._options();
+    if (this._explicit !== null) return opts.some((o) => o.value === this._explicit) ? this._explicit : "";
+    const sel = opts.find((o) => o.selected) ?? opts[0];
+    return sel ? sel.value : "";
+  }
+
+  set value(v) {
+    this._value = String(v);
+    this._explicit = String(v);
+  }
+
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+
+  removeEventListener(type, fn) {
+    this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn);
+  }
+
+  // Fires every listener synchronously with a synthetic event; the caller awaits settle().
+  dispatch(type, extra = {}) {
+    const ev = makeEvent(type, extra.target ?? this, extra);
+    for (const fn of (this.listeners[type] || []).slice()) fn.call(this, ev);
+    return ev;
+  }
+
+  click() {
+    this.clickCalls += 1;
+  }
+
+  focus() {}
+  setAttribute() {}
+  removeAttribute() {}
+  reset() {}
+  closest() {
+    return null;
+  }
+
+  get classList() {
+    return { add() {}, remove() {}, toggle() {}, contains: () => false };
+  }
+}
+
+// A control found in rendered HTML, shaped like the DOM element a click would target.
+function controlFromTag(tagName, attrs) {
+  const dataset = {};
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k.startsWith("data-")) dataset[k.slice(5).replace(/-(\w)/g, (_, c) => c.toUpperCase())] = v;
+  }
+  const control = {
+    tagName: tagName.toUpperCase(),
+    dataset,
+    getAttribute: (n) => (n in attrs ? attrs[n] : null),
+    closest: (sel) => (/^\[data-action/.test(sel) ? control : null),
+    parentElement: null,
+  };
+  return control;
+}
+
+// First tag in `html` whose data-action is `action` (and data-id is `id` when given).
+function findControl(html, action, id) {
+  for (const m of html.matchAll(/<(\w+)\b([^>]*)>/g)) {
+    const attrs = {};
+    for (const a of m[2].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[a[1]] = unescapeHtml(a[2]);
+    if (attrs["data-action"] === action && (id === undefined || attrs["data-id"] === id)) {
+      return controlFromTag(m[1], attrs);
+    }
+  }
+  return null;
+}
+
+function mustFind(html, action, id) {
+  const control = findControl(html, action, id);
+  assert.ok(control, `a [data-action="${action}"]${id ? `[data-id="${id.slice(0, 8)}…"]` : ""} control is rendered`);
+  return control;
+}
+
+// Cards in #photos-grid: { id, html } in document order.
+function photoCards(html) {
+  const re = /<div class="photo-card" data-id="([^"]*)">/g;
+  const hits = [...html.matchAll(re)];
+  return hits.map((m, i) => ({
+    id: unescapeHtml(m[1]),
+    html: html.slice(m.index, i + 1 < hits.length ? hits[i + 1].index : html.length),
+  }));
+}
+
+function uploadEntries(html) {
+  return [...html.matchAll(/<p class="(upload-ok|upload-fail)">(.*?)<\/p>/gs)].map((m) => ({
+    cls: m[1],
+    text: unescapeHtml(m[2]),
+  }));
+}
+
+function buildDom(signedIn) {
+  const els = {};
+  const add = (id, opts) => (els[id] = new FakeEl(id, opts));
+  add("auth-nav");
+  // Controls start in the state opposite to what the dashboard must set, so the test sees the toggle.
+  for (const id of CONTROL_IDS) add(id, { hidden: signedIn });
+  add("upload-status");
+  add("collections-list", { html: "Loading collections…" });
+  add("tags-list", { html: "Loading tags…" });
+  add("photos-grid", { html: "Loading catalog…" });
+  add("upload-modal", { hidden: true });
+  add("upload-list");
+  add("upload-close");
+  add("meta-modal", { hidden: true });
+  add("meta-form");
+  add("meta-id");
+  add("meta-desc");
+  add("meta-categories");
+  add("meta-chips");
+  add("meta-tag-input");
+  add("meta-ai-tags-section", { hidden: true });
+  add("meta-ai-add-all");
+  add("meta-ai-dismiss");
+  add("meta-ai-tags-list");
+  add("meta-collection", { select: true });
+  add("meta-lat");
+  add("meta-lng");
+  add("meta-cancel");
+  add("collection-modal", { hidden: true });
+  add("collection-modal-title");
+  add("collection-form");
+  add("collection-id");
+  add("collection-title");
+  add("collection-desc");
+  add("collection-cancel");
+  add("drag-drop-overlay", { hidden: true });
+  return els;
+}
+
+// ---------------------------------------------------------------------------
+// Fake server and environment
+// ---------------------------------------------------------------------------
+function makeServer({ photos = [], tags = [], collections = [] } = {}) {
+  const s = { photos, tags, collections };
+  s.routes = {
+    "GET /api/admin/photos": () => jsonResponse({ photos: s.photos }),
+    [`GET ${CATALOG_URL}`]: () => jsonResponse({ tags: s.tags, collections: s.collections }),
+  };
+  return s;
+}
+
+// opts: signedIn, href, routes (extra / overriding "<METHOD> <url>" -> response | fn(init)), confirmAnswer.
+function installFakes({ signedIn = true, href = "https://ordinary.click/admin/", routes = {}, confirmAnswer = true } = {}) {
+  env = {
+    calls: [],
+    pending: 0,
+    routes,
+    local: fakeStorage(),
+    session: fakeStorage(),
+    alertCalls: [],
+    confirmCalls: [],
+    assignCalls: [],
+    els: buildDom(signedIn),
+    windowListeners: {},
+  };
+  const doc = { readyState: "complete", getElementById: (id) => env.els[id] ?? null };
+  const win = {
+    addEventListener: (type, fn) => (env.windowListeners[type] ||= []).push(fn),
+    removeEventListener() {},
+    dispatch(type, extra = {}) {
+      const ev = makeEvent(type, win, extra);
+      for (const fn of (env.windowListeners[type] || []).slice()) fn.call(win, ev);
+      return ev;
+    },
+  };
+  env.window = win;
+
+  setGlobal("fetch", async (url, init = {}) => {
+    const method = (init.method || "GET").toUpperCase();
+    env.calls.push({ method, url: String(url), init });
+    env.pending += 1;
+    try {
+      const route = env.routes[`${method} ${url}`];
+      if (route === undefined) return jsonResponse({ error: "unrouted" }, 404, "Not Found");
+      return typeof route === "function" ? await route(init) : route;
+    } finally {
+      env.pending -= 1;
+    }
+  });
+  setGlobal("localStorage", env.local);
+  setGlobal("sessionStorage", env.session);
+  setGlobal("location", { href, pathname: new URL(href).pathname, assign: (u) => env.assignCalls.push(u) });
+  setGlobal("history", { replaceState() {} });
+  setGlobal("alert", (m) => env.alertCalls.push(m));
+  setGlobal("confirm", (m) => {
+    env.confirmCalls.push(m);
+    return confirmAnswer;
+  });
+  setGlobal("document", doc);
+  setGlobal("window", win);
+  if (signedIn) env.local.setItem("oc.tokens", JSON.stringify({ id_token: TOKEN }));
+}
+
+async function settle() {
+  let idle = 0;
+  let last = -1;
+  while (idle < 4) {
+    await new Promise((r) => setTimeout(r, 8));
+    idle = env.pending === 0 && env.calls.length === last ? idle + 1 : 0;
+    last = env.calls.length;
+  }
+}
+
+// Imports a fresh admin.js instance (unique query) against the installed fakes.
+async function boot() {
+  caseNo += 1;
+  return import(`../site/admin/admin.js?case=${caseNo}`);
+}
+
+// Signed-in boot against a fake server; `extra` routes override the server's.
+async function bootSignedIn(server, extra = {}, opts = {}) {
+  installFakes({ signedIn: true, routes: { ...server.routes, ...extra }, ...opts });
+  const mod = await boot();
+  await mod.ready;
+  return mod;
+}
+
+const el = (id) => env.els[id];
+const calls = (method, url) => env.calls.filter((c) => c.method === method && c.url === url);
+const indexOfLast = (pred) => env.calls.map(pred).lastIndexOf(true);
+
+// Seeds the four upload/collection controls directly, so a GIVEN never depends on dashboard behavior.
+function seedControlsHidden(hidden) {
+  for (const id of CONTROL_IDS) el(id).hidden = hidden;
+}
+
+function assertControlsHidden(expected) {
+  for (const id of CONTROL_IDS) assert.equal(el(id).hidden, expected, `#${id}.hidden`);
+}
+
+function photo(id, extra = {}) {
+  return {
+    id,
+    ready: true,
+    thumb: `/thumbs/${id.slice(0, 1)}.jpg`,
+    url: `/images/${id.slice(0, 1)}.jpg`,
+    description: "",
+    categories: [],
+    tags: [],
+    ...extra,
+  };
+}
+
+const PINE = {
+  categories: ["nature"],
+  tags: ["nature", "sunlight"],
+  ai_tags: ["forest"],
+  description: "Pine #sunlight",
+  collectionId: "c_alps",
+};
+
+const ALPS = { id: "c_alps", title: "Summer Alps", count: 1 };
+
+async function openEdit(id = ID_A) {
+  // The click target is built from attributes alone, so opening never depends on rendered HTML.
+  el("photos-grid").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "edit-photo", "data-id": id }),
+  });
+  await settle();
+}
+
+beforeEach(() => {
+  saved = {};
+  for (const name of GLOBAL_NAMES) saved[name] = Object.getOwnPropertyDescriptor(globalThis, name);
+  saved.dateNow = Date.now;
+  Date.now = () => NOW_MS;
+});
+
+afterEach(() => {
+  Date.now = saved.dateNow;
+  for (const name of GLOBAL_NAMES) {
+    if (saved[name]) Object.defineProperty(globalThis, name, saved[name]);
+    else delete globalThis[name];
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Sign-in state
+// ---------------------------------------------------------------------------
+test("admin-dashboard #1: signed out hides the upload controls, prompts to sign in and loads nothing", async () => {
+  // GIVEN no tokens at /admin/
+  installFakes({ signedIn: false });
+
+  // WHEN admin.js is imported and ready is awaited
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN a sign-in prompt shows, controls are hidden, lists are cleared and no data was requested
+  assert.match(el("auth-nav").innerHTML, /Sign in/);
+  assertControlsHidden(true);
+  assert.equal(el("drag-drop-overlay").hidden, true);
+  assert.ok(el("photos-grid").innerHTML.includes(NO_PHOTOS_MSG));
+  assert.equal(el("collections-list").innerHTML, "");
+  assert.equal(el("tags-list").innerHTML, "");
+  const data = env.calls.filter((c) => c.url.startsWith("/api/admin/photos") || c.url.startsWith("/api/catalog"));
+  assert.deepEqual(data, []);
+});
+
+test("admin-dashboard #2: signed-out drag and drop is ignored", async () => {
+  // GIVEN the dashboard is signed out
+  installFakes({ signedIn: false });
+  const mod = await boot();
+  await mod.ready;
+
+  // WHEN a window dragenter and then a drop with an image file fire
+  const file = new File(["x"], "a.jpg", { type: "image/jpeg" });
+  env.window.dispatch("dragenter", { dataTransfer: { types: ["Files"], files: [file] } });
+  env.window.dispatch("drop", { dataTransfer: { types: ["Files"], files: [file] } });
+  await settle();
+
+  // THEN no overlay or modal opens, nobody is alerted and nothing is uploaded
+  assert.equal(el("drag-drop-overlay").hidden, true);
+  assert.equal(el("upload-modal").hidden, true);
+  assert.deepEqual(env.alertCalls, []);
+  assert.deepEqual(calls("POST", "/api/admin/uploads"), []);
+});
+
+test("admin-dashboard #3: a Cognito redirect with a code signs in and loads the photos", async () => {
+  // GIVEN a pending PKCE login and a redirect URL carrying a matching code and state
+  const server = makeServer();
+  installFakes({
+    signedIn: false,
+    href: "https://ordinary.click/admin/?code=code456&state=state123",
+    routes: {
+      ...server.routes,
+      "GET /api/config": jsonResponse({
+        cognito: { domain: "auth.ordinary.click", clientId: "cid", redirectUri: "https://ordinary.click/admin/" },
+      }),
+      "POST https://auth.ordinary.click/oauth2/token": jsonResponse({ id_token: TOKEN, access_token: "acc" }),
+    },
+  });
+  env.session.setItem("oc.pkce", "verifier1");
+  env.session.setItem("oc.state", "state123");
+  seedControlsHidden(true);
+
+  // WHEN admin.js is imported and ready is awaited
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN the controls are unhidden, the nav offers Sign out and the photos were requested
+  assertControlsHidden(false);
+  assert.match(el("auth-nav").innerHTML, /Sign out/);
+  assert.equal(calls("GET", "/api/admin/photos").length >= 1, true);
+});
+
+test("admin-dashboard #4: clicking the login control signs in through the dev endpoint", async () => {
+  // GIVEN a signed-out dashboard on a dev-mode server
+  const server = makeServer();
+  installFakes({
+    signedIn: false,
+    routes: {
+      ...server.routes,
+      "GET /api/config": jsonResponse({ devMode: true, cognito: { domain: "localhost:8000", clientId: "mock-local-client" } }),
+      "GET /api/dev/auth": jsonResponse({ id_token: TOKEN, access_token: "dev" }),
+    },
+  });
+  const mod = await boot();
+  await mod.ready;
+  seedControlsHidden(true);
+
+  // WHEN the [data-action="login"] control inside #auth-nav is clicked
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "login" }) });
+  await settle();
+
+  // THEN the dev endpoint was called, tokens are stored and the signed-in UI shows
+  assert.equal(calls("GET", "/api/dev/auth").length, 1);
+  assert.ok(env.local.getItem("oc.tokens"), "oc.tokens is set");
+  assert.match(el("auth-nav").innerHTML, /Sign out/);
+  assertControlsHidden(false);
+  assert.equal(calls("GET", "/api/admin/photos").length >= 1, true);
+});
+
+test("admin-dashboard #5: clicking the logout control signs out in place in dev mode", async () => {
+  // GIVEN a signed-in dashboard on a dev-mode server with a collection listed
+  const server = makeServer({ collections: [ALPS] });
+  const mod = await bootSignedIn(server, {
+    "GET /api/config": jsonResponse({ devMode: true, cognito: { domain: "localhost:8000", clientId: "mock-local-client" } }),
+  });
+  assert.ok(mod, "module loaded");
+  seedControlsHidden(false);
+  el("drag-drop-overlay").hidden = false;
+  el("collections-list").innerHTML = "<li>Summer Alps</li>";
+  el("tags-list").innerHTML = '<span class="tag-badge">#sunset (1)</span>';
+
+  // WHEN the [data-action="logout"] control inside #auth-nav is clicked
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+
+  // THEN tokens are gone, nothing navigated and the page is back to its signed-out state
+  assert.equal(env.local.getItem("oc.tokens"), null);
+  assert.deepEqual(env.assignCalls, []);
+  assert.match(el("auth-nav").innerHTML, /Sign in/);
+  assertControlsHidden(true);
+  assert.equal(el("drag-drop-overlay").hidden, true);
+  assert.equal(el("collections-list").innerHTML, "");
+  assert.equal(el("tags-list").innerHTML, "");
+  assert.ok(el("photos-grid").innerHTML.includes(NO_PHOTOS_MSG));
+});
+
+// ---------------------------------------------------------------------------
+// Loading and rendering
+// ---------------------------------------------------------------------------
+test("admin-dashboard #6: signed in loads admin photos and the uncached catalog", async () => {
+  // GIVEN a valid token, an empty photo list and a catalog with one collection
+  const server = makeServer({ collections: [{ id: "c_alps", title: "Summer Alps", count: 0 }] });
+
+  // WHEN admin.js is imported and ready is awaited
+  await bootSignedIn(server);
+
+  // THEN the photo request carried the bearer token and the catalog URL has the cache-buster
+  const photosCalls = calls("GET", "/api/admin/photos");
+  assert.ok(photosCalls.length >= 1, "GET /api/admin/photos was requested");
+  assert.equal(header(photosCalls[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.equal(calls("GET", CATALOG_URL).length >= 1, true);
+  assertControlsHidden(false);
+  assert.match(el("auth-nav").innerHTML, /Sign out/);
+  assert.ok(el("collections-list").innerHTML.includes("Summer Alps"));
+});
+
+test("admin-dashboard #7: ready:false cards have no image, a status line and a delete button", async () => {
+  // GIVEN two unprocessed photos (pending, failed) and one processed photo
+  const server = makeServer({
+    photos: [
+      photo(ID_2, { ready: false, thumb: "/thumbs/2.jpg", url: "/images/2.jpg" }),
+      photo(ID_3, { ready: false, processingError: "cannot identify image file", thumb: "/thumbs/3.jpg", url: "/images/3.jpg" }),
+      photo(ID_1, { ready: true, thumb: "/thumbs/1.jpg" }),
+    ],
+  });
+
+  // WHEN ready is awaited
+  await bootSignedIn(server);
+
+  // THEN the grid holds the cards in API order
+  const cards = photoCards(el("photos-grid").innerHTML);
+  assert.deepEqual(cards.map((c) => c.id), [ID_2, ID_3, ID_1]);
+  // AND the unprocessed cards show no derivative, a status line and a delete control
+  for (const card of cards.slice(0, 2)) {
+    assert.ok(!card.html.includes("<img"), `card ${card.id.slice(0, 1)} has no <img>`);
+    assert.ok(!card.html.includes("/thumbs/") && !card.html.includes("/images/"), "no derivative URL");
+    const del = mustFind(card.html, "delete-photo", card.id);
+    assert.equal(del.tagName, "BUTTON");
+  }
+  assert.match(cards[0].html, /<p class="photo-status">[^<]*Pending processing/);
+  assert.match(cards[1].html, /<p class="photo-status">[^<]*cannot identify image file/);
+  // AND the processed card shows its thumbnail
+  assert.match(cards[2].html, /<img[^>]*\bsrc="\/thumbs\/1\.jpg"/);
+});
+
+test("admin-dashboard #8: tags render as read-only badges without controls", async () => {
+  // GIVEN a catalog with a visible and a hidden tag
+  const server = makeServer({
+    tags: [
+      { name: "sunset", count: 2 },
+      { name: "solo", count: 1, hidden: true },
+    ],
+  });
+
+  // WHEN ready is awaited
+  await bootSignedIn(server);
+
+  // THEN both appear as tag-badge spans with their counts and no rename or button controls
+  const html = el("tags-list").innerHTML;
+  assert.ok(html.includes('<span class="tag-badge">#sunset (2)</span>'), html);
+  assert.ok(html.includes('<span class="tag-badge">#solo (1)</span>'), html);
+  assert.ok(!html.includes("btn-rename-tag"));
+  assert.ok(!html.includes("<button"));
+});
+
+// ---------------------------------------------------------------------------
+// Uploads
+// ---------------------------------------------------------------------------
+function uploadRoutes() {
+  return {
+    "POST /api/admin/uploads": (init) => {
+      const { hash } = JSON.parse(init.body);
+      return jsonResponse({
+        url: S3_URL,
+        fields: { key: `originals/${hash}.jpg`, policy: "p" },
+        key: `originals/${hash}.jpg`,
+        id: hash,
+      });
+    },
+    [`POST ${S3_URL}`]: (init) =>
+      init.body.get("file").name === "bad.jpg"
+        ? { ok: false, status: 403, statusText: "Forbidden", json: async () => null }
+        : noContent(),
+  };
+}
+
+test("admin-dashboard #9: selected files upload one by one, report per-file status and refresh", async () => {
+  // GIVEN a signed-in dashboard where bad.jpg is rejected by S3 and sunset.jpg is accepted
+  const server = makeServer();
+  await bootSignedIn(server, uploadRoutes());
+  const bad = new File(["b"], "bad.jpg", { type: "image/jpeg" });
+  const sunset = new File(["s"], "sunset.jpg", { type: "image/jpeg" });
+  const input = el("upload-file-input");
+  input.files = [bad, sunset];
+  input.value = "C:\\fakepath\\bad.jpg";
+
+  // WHEN the file input fires change and the uploads settle
+  input.dispatch("change");
+  await settle();
+
+  // THEN both files were presigned with bearer auth and sunset.jpg's request is exact
+  const presigns = calls("POST", "/api/admin/uploads");
+  assert.equal(presigns.length, 2);
+  for (const c of presigns) assert.equal(header(c.init, "authorization"), `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(presigns[1].init.body), {
+    hash: sha256Hex("s"),
+    filename: "sunset.jpg",
+    contentType: "image/jpeg",
+  });
+  // AND the progress modal lists the failure then the success
+  assert.equal(el("upload-modal").hidden, false);
+  const entries = uploadEntries(el("upload-list").innerHTML);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].cls, "upload-fail");
+  assert.ok(entries[0].text.includes("bad.jpg") && entries[0].text.includes("403"), entries[0].text);
+  assert.equal(entries[1].cls, "upload-ok");
+  assert.ok(entries[1].text.includes("sunset.jpg"), entries[1].text);
+  // AND the input is reset and the photos were fetched again after the last S3 POST
+  assert.equal(input.value, "");
+  const lastS3 = indexOfLast((c) => c.method === "POST" && c.url === S3_URL);
+  assert.ok(lastS3 >= 0, "S3 was posted to");
+  const refreshed = env.calls.findIndex((c, i) => i > lastS3 && c.method === "GET" && c.url === "/api/admin/photos");
+  assert.ok(refreshed > lastS3, "GET /api/admin/photos after the uploads");
+});
+
+test("admin-dashboard #10: a drop uploads image files, treating an empty MIME as image/jpeg", async () => {
+  // GIVEN a signed-in dashboard whose overlay was shown by a dragenter
+  const server = makeServer();
+  await bootSignedIn(server, uploadRoutes());
+  el("drag-drop-overlay").hidden = false;
+  const camera = new File(["c"], "camera-raw.jpg", { type: "" });
+  const notes = new File(["t"], "notes.txt", { type: "text/plain" });
+
+  // WHEN a drop carrying both files fires and the upload settles
+  env.window.dispatch("drop", { dataTransfer: { types: ["Files"], files: [camera, notes] } });
+  await settle();
+
+  // THEN the overlay is hidden and only the image was presigned and posted to S3
+  assert.equal(el("drag-drop-overlay").hidden, true);
+  const presigns = calls("POST", "/api/admin/uploads");
+  assert.equal(presigns.length, 1);
+  assert.deepEqual(JSON.parse(presigns[0].init.body), {
+    hash: sha256Hex("c"),
+    filename: "camera-raw.jpg",
+    contentType: "image/jpeg",
+  });
+  const s3 = calls("POST", S3_URL);
+  assert.equal(s3.length, 1);
+  assert.ok(s3[0].init.body instanceof FormData);
+  const entries = uploadEntries(el("upload-list").innerHTML);
+  assert.ok(entries.some((e) => e.cls === "upload-ok" && e.text.includes("camera-raw.jpg")), JSON.stringify(entries));
+});
+
+test("admin-dashboard #23: file-input pick filters non-images client-side and treats empty MIME as image/jpeg", async () => {
+  // GIVEN a signed-in dashboard and a mixed selection from the file chooser
+  const server = makeServer();
+  await bootSignedIn(server, uploadRoutes());
+  const camera = new File(["c"], "camera-raw.jpg", { type: "" });
+  const notes = new File(["t"], "notes.txt", { type: "text/plain" });
+  const input = el("upload-file-input");
+  input.files = [camera, notes];
+  input.value = "C:\\fakepath\\camera-raw.jpg";
+
+  // WHEN the file input fires change and the upload settles
+  input.dispatch("change");
+  await settle();
+
+  // THEN only the image was presigned and posted to S3, notes.txt was skipped and the input was reset
+  const presigns = calls("POST", "/api/admin/uploads");
+  assert.equal(presigns.length, 1);
+  assert.deepEqual(JSON.parse(presigns[0].init.body), {
+    hash: sha256Hex("c"),
+    filename: "camera-raw.jpg",
+    contentType: "image/jpeg",
+  });
+  assert.equal(calls("POST", S3_URL).length, 1);
+  const entries = uploadEntries(el("upload-list").innerHTML);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].cls, "upload-ok");
+  assert.ok(entries[0].text.includes("camera-raw.jpg"), entries[0].text);
+  assert.equal(input.value, "");
+});
+
+test("admin-dashboard #24: file-input pick of only non-images sends nothing, keeps modal hidden and resets input", async () => {
+  // GIVEN a signed-in dashboard and a non-image selection from the file chooser
+  const server = makeServer();
+  await bootSignedIn(server, uploadRoutes());
+  const getsBefore = calls("GET", "/api/admin/photos").length;
+  const input = el("upload-file-input");
+  input.files = [new File(["t"], "notes.txt", { type: "text/plain" })];
+  input.value = "C:\\fakepath\\notes.txt";
+
+  // WHEN the file input fires change and settles
+  input.dispatch("change");
+  await settle();
+
+  // THEN zero uploads occurred, the modal stayed hidden, nothing refreshed and the input was reset
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.equal(calls("POST", S3_URL).length, 0);
+  assert.equal(el("upload-modal").hidden, true);
+  assert.equal(calls("GET", "/api/admin/photos").length, getsBefore);
+  assert.equal(input.value, "");
+});
+
+// ---------------------------------------------------------------------------
+// Photo metadata modal
+// ---------------------------------------------------------------------------
+test("admin-dashboard #11: edit opens the modal with stored categories only and no AI section", async () => {
+  // GIVEN a photo with categories, effective tags, AI tags and a hashtag description
+  const server = makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] });
+  await bootSignedIn(server);
+
+  // WHEN its [data-action="edit-photo"] button is clicked in #photos-grid
+  await openEdit();
+
+  // THEN the modal is shown with only the stored category as a chip and the AI section stays hidden
+  assert.equal(el("meta-modal").hidden, false);
+  assert.ok(el("meta-chips").innerHTML.includes("nature"));
+  assert.ok(!el("meta-chips").innerHTML.includes("sunlight"));
+  assert.equal(el("meta-ai-tags-section").hidden, true);
+});
+
+test("admin-dashboard #12: blurring the tag input commits its text as a chip", async () => {
+  // GIVEN the meta modal is open with the tag input holding 'meadow'
+  const server = makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] });
+  await bootSignedIn(server);
+  await openEdit();
+  el("meta-tag-input").value = "meadow";
+
+  // WHEN the input fires blur
+  el("meta-tag-input").dispatch("blur");
+
+  // THEN 'meadow' is a chip and the input is empty
+  assert.ok(el("meta-chips").innerHTML.includes("meadow"));
+  assert.equal(el("meta-tag-input").value, "");
+});
+
+test("admin-dashboard #13: saving commits pending tag text and PUTs the edited metadata", async () => {
+  // GIVEN the modal is open for a photo in a collection, 'alpine' committed with Enter and 'ridge' pending
+  const server = makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] });
+  await bootSignedIn(server, { [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ ok: true }) });
+  await openEdit();
+  el("meta-tag-input").value = "alpine";
+  el("meta-tag-input").dispatch("keydown", { key: "Enter" });
+  el("meta-tag-input").value = "ridge";
+  el("meta-lat").value = "";
+  el("meta-lng").value = "";
+
+  // WHEN the form is submitted
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN the pending text became a chip and one PUT carried exactly the editable fields
+  assert.ok(el("meta-chips").innerHTML.includes("ridge"));
+  assert.equal(el("meta-tag-input").value, "");
+  const puts = calls("PUT", `/api/admin/photos/${ID_A}`);
+  assert.equal(puts.length, 1);
+  assert.equal(header(puts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  const body = JSON.parse(puts[0].init.body);
+  assert.deepEqual(body, {
+    description: "Pine #sunlight",
+    categories: ["nature", "alpine", "ridge"],
+    collectionId: "c_alps",
+    latitude: null,
+    longitude: null,
+  });
+  assert.ok(!("ai_tags" in body));
+  // AND the modal closed and both lists were refreshed after the PUT
+  assert.equal(el("meta-modal").hidden, true);
+  const putIdx = env.calls.indexOf(puts[0]);
+  assert.ok(env.calls.findIndex((c, i) => i > putIdx && c.method === "GET" && c.url === "/api/admin/photos") > putIdx);
+  assert.ok(env.calls.findIndex((c, i) => i > putIdx && c.method === "GET" && c.url === CATALOG_URL) > putIdx);
+});
+
+test("admin-dashboard #19: saving sends edited fields, null collection and GPS as numbers", async () => {
+  // GIVEN the modal is open for a photo, then description, collection and GPS are edited
+  const server = makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] });
+  await bootSignedIn(server, { [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ ok: true }) });
+  await openEdit();
+  el("meta-desc").value = "Ridge walk #dawn";
+  el("meta-collection").value = "";
+  el("meta-lat").value = "46.5";
+  el("meta-lng").value = "7.25";
+
+  // WHEN the form is submitted
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT has the new values, JSON numbers for GPS and no ai_tags
+  const puts = calls("PUT", `/api/admin/photos/${ID_A}`);
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.description, "Ridge walk #dawn");
+  assert.deepEqual(body.categories, ["nature"]);
+  assert.equal(body.collectionId, null);
+  assert.equal(typeof body.latitude, "number");
+  assert.equal(typeof body.longitude, "number");
+  assert.equal(body.latitude, 46.5);
+  assert.equal(body.longitude, 7.25);
+  assert.ok(!("ai_tags" in body));
+});
+
+test("admin-dashboard #20: removing a chip drops that stored category from the saved PUT", async () => {
+  // GIVEN the modal is open for a photo with stored category 'nature' and 'alpine' added as a chip
+  const server = makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] });
+  await bootSignedIn(server, { [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ ok: true }) });
+  await openEdit();
+  el("meta-tag-input").value = "alpine";
+  el("meta-tag-input").dispatch("keydown", { key: "Enter" });
+
+  // WHEN the [data-action="remove-tag"] control of 'nature' is clicked and the form is submitted
+  el("meta-chips").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "remove-tag", "data-tag": "nature" }),
+  });
+  const chipsAfterRemove = el("meta-chips").innerHTML;
+  el("meta-form").dispatch("submit");
+  await settle();
+
+  // THEN the chip is gone and the PUT categories hold only 'alpine'
+  assert.ok(!chipsAfterRemove.includes("nature"));
+  assert.ok(chipsAfterRemove.includes("alpine"));
+  const puts = calls("PUT", `/api/admin/photos/${ID_A}`);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(JSON.parse(puts[0].init.body).categories, ["alpine"]);
+});
+
+// ---------------------------------------------------------------------------
+// Deleting photos
+// ---------------------------------------------------------------------------
+test("admin-dashboard #14: deleting a failed photo sends DELETE and refreshes the grid", async () => {
+  // GIVEN a failed (ready:false) photo in the grid and a confirm that accepts
+  const server = makeServer({
+    photos: [photo(ID_A, { ready: false, processingError: "cannot identify image file" })],
+  });
+  await bootSignedIn(server, {
+    [`DELETE /api/admin/photos/${ID_A}`]: () => {
+      server.photos = [];
+      return noContent();
+    },
+  });
+
+  // WHEN its [data-action="delete-photo"] button is clicked
+  el("photos-grid").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "delete-photo", "data-id": ID_A }),
+  });
+  await settle();
+
+  // THEN one authorized DELETE went out and the card is gone after the refresh
+  const dels = calls("DELETE", `/api/admin/photos/${ID_A}`);
+  assert.equal(dels.length, 1);
+  assert.equal(env.confirmCalls.length, 1, "the user was asked to confirm first");
+  assert.equal(header(dels[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.ok(!el("photos-grid").innerHTML.includes(ID_A));
+});
+
+test("admin-dashboard #21: declining the delete-photo confirmation sends no DELETE", async () => {
+  // GIVEN a failed photo in the grid and a confirm that declines
+  const server = makeServer({
+    photos: [photo(ID_A, { ready: false, processingError: "cannot identify image file" })],
+  });
+  await bootSignedIn(server, { [`DELETE /api/admin/photos/${ID_A}`]: () => noContent() }, { confirmAnswer: false });
+  const getsBefore = calls("GET", "/api/admin/photos").length;
+
+  // WHEN its [data-action="delete-photo"] button is clicked
+  el("photos-grid").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "delete-photo", "data-id": ID_A }),
+  });
+  await settle();
+
+  // THEN the user was asked once, no DELETE went out, nothing was refreshed and the card stays
+  assert.equal(env.confirmCalls.length, 1);
+  assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 0);
+  assert.equal(calls("GET", "/api/admin/photos").length, getsBefore);
+  assert.ok(el("photos-grid").innerHTML.includes(ID_A));
+});
+
+// ---------------------------------------------------------------------------
+// Collections
+// ---------------------------------------------------------------------------
+test("admin-dashboard #15: creating a collection POSTs the title and description", async () => {
+  // GIVEN a signed-in dashboard with no collections whose server accepts a new one
+  const server = makeServer();
+  await bootSignedIn(server, {
+    "POST /api/admin/collections": (init) => {
+      const { title } = JSON.parse(init.body);
+      server.collections = [{ id: "c_new", title, count: 0 }];
+      return jsonResponse({ id: "c_new", title }, 201, "Created");
+    },
+  });
+
+  // WHEN the new-collection button is clicked, the fields are filled and the form is submitted
+  el("btn-new-collection").dispatch("click");
+  await settle();
+  const shownAfterClick = el("collection-modal").hidden === false;
+  el("collection-title").value = "Summer Alps";
+  el("collection-desc").value = "Ridge hikes";
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN one POST carried the fields, the modal closed and the refreshed list shows the collection
+  assert.equal(shownAfterClick, true, "#collection-modal was shown after the click");
+  const posts = calls("POST", "/api/admin/collections");
+  assert.equal(posts.length, 1);
+  assert.deepEqual(JSON.parse(posts[0].init.body), { title: "Summer Alps", description: "Ridge hikes" });
+  assert.equal(el("collection-modal").hidden, true);
+  assert.ok(el("collections-list").innerHTML.includes("Summer Alps"));
+});
+
+test("admin-dashboard #16: editing a collection seeds the title and PUTs the new one", async () => {
+  // GIVEN a listed collection whose server applies the rename
+  const server = makeServer({ collections: [ALPS] });
+  await bootSignedIn(server, {
+    "PUT /api/admin/collections/c_alps": (init) => {
+      server.collections = [{ ...ALPS, title: JSON.parse(init.body).title }];
+      return jsonResponse({ ok: true });
+    },
+  });
+
+  // WHEN its [data-action="edit-collection"] control is clicked, the title is changed and the form submitted
+  el("collections-list").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "edit-collection", "data-id": "c_alps" }),
+  });
+  await settle();
+  const seeded = el("collection-title").value;
+  el("collection-title").value = "Winter Alps";
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN the modal opened seeded, one PUT carried the new title and the list shows it
+  assert.equal(seeded, "Summer Alps");
+  const puts = calls("PUT", "/api/admin/collections/c_alps");
+  assert.equal(puts.length, 1);
+  assert.equal(JSON.parse(puts[0].init.body).title, "Winter Alps");
+  assert.equal(el("collection-modal").hidden, true);
+  assert.ok(el("collections-list").innerHTML.includes("Winter Alps"));
+});
+
+test("admin-dashboard #17: deleting a collection refreshes photos, which stay listed unlinked", async () => {
+  // GIVEN a collection with a member photo; the server unlinks members on delete
+  const server = makeServer({ photos: [photo(ID_A, { collectionId: "c_alps" })], collections: [ALPS] });
+  await bootSignedIn(server, {
+    "DELETE /api/admin/collections/c_alps": () => {
+      server.collections = [];
+      server.photos = server.photos.map(({ collectionId, ...rest }) => rest);
+      return noContent();
+    },
+  });
+
+  // WHEN its [data-action="delete-collection"] control is clicked
+  el("collections-list").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "delete-collection", "data-id": "c_alps" }),
+  });
+  await settle();
+
+  // THEN one DELETE went out, the collection is gone and the photos were re-requested
+  const dels = calls("DELETE", "/api/admin/collections/c_alps");
+  assert.equal(dels.length, 1);
+  assert.equal(env.confirmCalls.length, 1, "the user was asked to confirm first");
+  assert.ok(!el("collections-list").innerHTML.includes("c_alps"));
+  const delIdx = env.calls.indexOf(dels[0]);
+  assert.ok(env.calls.findIndex((c, i) => i > delIdx && c.method === "GET" && c.url === "/api/admin/photos") > delIdx);
+  assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_A));
+});
+
+test("admin-dashboard #22: declining the delete-collection confirmation sends no DELETE", async () => {
+  // GIVEN a listed collection with a member photo and a confirm that declines
+  const server = makeServer({ photos: [photo(ID_A, { collectionId: "c_alps" })], collections: [ALPS] });
+  await bootSignedIn(server, { "DELETE /api/admin/collections/c_alps": () => noContent() }, { confirmAnswer: false });
+  const getsBefore = calls("GET", "/api/admin/photos").length;
+
+  // WHEN its [data-action="delete-collection"] control is clicked
+  el("collections-list").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "delete-collection", "data-id": "c_alps" }),
+  });
+  await settle();
+
+  // THEN the user was asked once, no DELETE went out, nothing was refreshed and the collection stays listed
+  assert.equal(env.confirmCalls.length, 1);
+  assert.equal(calls("DELETE", "/api/admin/collections/c_alps").length, 0);
+  assert.equal(calls("GET", "/api/admin/photos").length, getsBefore);
+  assert.ok(el("collections-list").innerHTML.includes("Summer Alps"));
+});
+
+test("admin-dashboard #18: signed-out dropzone and new-collection clicks do nothing", async () => {
+  // GIVEN a signed-out dashboard with the file input's click replaced by a spy
+  installFakes({ signedIn: false });
+  const mod = await boot();
+  await mod.ready;
+  let clicks = 0;
+  el("upload-file-input").click = () => void (clicks += 1);
+
+  // WHEN the dropzone and then the new-collection button are clicked
+  el("admin-dropzone").dispatch("click");
+  el("btn-new-collection").dispatch("click");
+  await settle();
+
+  // THEN the file chooser never opened and the collection modal stayed hidden
+  assert.equal(clicks, 0);
+  assert.equal(el("collection-modal").hidden, true);
+});

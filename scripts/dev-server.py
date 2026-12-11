@@ -41,6 +41,18 @@ import time
 import urllib.parse
 from typing import Any
 
+CONTENT_TYPE_EXT = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+    "image/gif": "gif",
+    "image/avif": "avif",
+}
+_HASH_RE = re.compile(r"^[a-f0-9]{64}$")
+_HASHTAG_RE = re.compile(r"(?<![&\w])#([^\W_](?:[\w.-]*[^\W_])?)")
+# hash -> (ext, filename) remembered from the presign for the receiver.
+PENDING_UPLOADS: dict[str, tuple[str, str]] = {}
+
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE_DIR = os.path.join(REPO_ROOT, "site")
 
@@ -192,6 +204,14 @@ def _make_mock_jwt(email: str = "dev@ordinary.click") -> str:
     return f"{header}.{payload_b64}."
 
 
+def _tag_counts() -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for p in MOCK_PHOTOS:
+        for t in p.get("tags") or p.get("categories") or []:
+            counts[t] = counts.get(t, 0) + 1
+    return counts
+
+
 def _generate_svg_placeholder(photo_id: str, is_thumb: bool = False) -> bytes:
     """Generate an attractive SVG image placeholder."""
     hue = (hash(photo_id) % 360 + 360) % 360
@@ -223,22 +243,37 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         super().end_headers()
 
+    def _host(self) -> str:
+        return self.headers.get("Host") or f"localhost:{self.server.server_address[1]}"
+
+    def _raw_body(self) -> bytes:
+        """Read the request body once; later calls return the same bytes."""
+        if not hasattr(self, "_body_bytes"):
+            length = int(self.headers.get("Content-Length", "0"))
+            self._body_bytes = self.rfile.read(length) if length > 0 else b""
+        return self._body_bytes
+
+    def _json_body(self) -> dict[str, Any]:
+        raw = self._raw_body()
+        return json.loads(raw.decode("utf-8")) if raw else {}
+
+    def _send_cors_headers(self) -> None:
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+
     def _send_json(self, data: Any, code: int = 200) -> None:
         body = json.dumps(data, indent=2).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self._send_cors_headers()
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self) -> None:
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+        self._send_cors_headers()
         self.end_headers()
 
     def do_GET(self) -> None:
@@ -249,10 +284,10 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/config":
             return self._send_json({
                 "cognito": {
-                    "domain": "localhost:8000",
+                    "domain": self._host(),
                     "clientId": "mock-local-client",
-                    "redirectUri": "http://localhost:8000/admin/",
-                    "logoutUri": "http://localhost:8000/admin/",
+                    "redirectUri": f"http://{self._host()}/admin/",
+                    "logoutUri": f"http://{self._host()}/admin/",
                 },
                 "devMode": True,
             })
@@ -280,14 +315,9 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
 
         # 4. API: Catalog
         if path == "/api/catalog":
-            tag_counts: dict[str, int] = {}
-            for p in MOCK_PHOTOS:
-                for t in p.get("tags") or p.get("categories") or []:
-                    tag_counts[t] = tag_counts.get(t, 0) + 1
-
             tags = [
                 {"name": name, "count": count, "cover": f"/thumbs/{name}_cover.jpg"}
-                for name, count in sorted(tag_counts.items(), key=lambda x: (-x[1], x[0]))
+                for name, count in sorted(_tag_counts().items(), key=lambda x: (-x[1], x[0]))
             ]
             return self._send_json({
                 "tags": tags,
@@ -299,19 +329,19 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 },
             })
 
-        # 4b. API: All photos
-        if path == "/api/photos":
-            sorted_photos = sorted(MOCK_PHOTOS, key=lambda x: x.get("createdAt", 0), reverse=True)
-            return self._send_json({"photos": sorted_photos})
+        # 4b. API: Photos (admin sees all, public only ready ones)
+        if path in ("/api/photos", "/api/admin/photos"):
+            photos = [
+                p for p in MOCK_PHOTOS
+                if path == "/api/admin/photos" or p.get("ready")
+            ]
+            photos.sort(key=lambda x: (-x.get("createdAt", 0), x["id"]))
+            return self._send_json({"photos": photos})
 
         # 5. API: Tags list
         if path == "/api/tags" or path == "/api/categories":
-            tag_counts = {}
-            for p in MOCK_PHOTOS:
-                for t in p.get("tags") or p.get("categories") or []:
-                    tag_counts[t] = tag_counts.get(t, 0) + 1
             return self._send_json({
-                "tags": [{"name": k, "count": v} for k, v in tag_counts.items()]
+                "tags": [{"name": k, "count": v} for k, v in _tag_counts().items()]
             })
 
         # 6. API: Single tag photos
@@ -369,34 +399,52 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        length = int(self.headers.get("Content-Length", "0"))
-        body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+
+        # Dev: upload receiver (multipart body is consumed, not parsed)
+        if path == "/api/dev/mock-upload-receiver":
+            self._raw_body()
+            photo_id = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]
+            if not _HASH_RE.match(photo_id):
+                return self._send_json({"error": "invalid or missing content hash"}, 400)
+            ext, filename = PENDING_UPLOADS.pop(photo_id, ("jpg", f"{photo_id}.jpg"))
+            if not any(p["id"] == photo_id for p in MOCK_PHOTOS):
+                now = int(time.time())
+                MOCK_PHOTOS.append({
+                    "id": photo_id,
+                    "url": f"/images/{photo_id}.{ext}",
+                    "thumb": f"/thumbs/{photo_id}.{ext}",
+                    "categories": [],
+                    "tags": [],
+                    "description": "",
+                    "ready": True,
+                    "width": 1200,
+                    "height": 800,
+                    "createdAt": now,
+                    "updatedAt": now,
+                    "filename": filename,
+                })
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            return
+
+        body = self._json_body()
 
         # Admin: Presigned upload mock
         if path == "/api/admin/uploads":
-            photo_hash = body.get("hash", f"mock_{int(time.time())}")
-            ext = body.get("ext", "jpg")
-            new_id = f"mock_{photo_hash[:12]}"
-            MOCK_PHOTOS.append({
-                "id": new_id,
-                "url": f"/images/{new_id}.{ext}",
-                "thumb": f"/thumbs/{new_id}.{ext}",
-                "categories": body.get("categories", []),
-                "tags": body.get("categories", []),
-                "ai_tags": ["photo", "outdoor", "scenery"],
-                "description": body.get("description", "Uploaded in dev mode"),
-                "ready": True,
-                "width": 1200,
-                "height": 800,
-                "collectionId": body.get("collectionId", ""),
-                "createdAt": int(time.time()),
-                "updatedAt": int(time.time()),
-                "filename": body.get("filename", f"{new_id}.{ext}"),
-            })
+            photo_hash = str(body.get("hash", ""))
+            if not _HASH_RE.match(photo_hash):
+                return self._send_json({"error": "invalid or missing content hash"}, 400)
+            content_type = str(body.get("contentType", "")).lower()
+            if content_type not in CONTENT_TYPE_EXT:
+                return self._send_json({"error": "unsupported content type"}, 400)
+            ext = CONTENT_TYPE_EXT[content_type]
+            PENDING_UPLOADS[photo_hash] = (ext, str(body.get("filename") or f"{photo_hash}.{ext}"))
             return self._send_json({
-                "url": f"http://localhost:8000/api/dev/mock-upload-receiver?id={new_id}",
-                "photoId": new_id,
+                "id": photo_hash,
+                "key": f"originals/{photo_hash}.{ext}",
                 "fields": {},
+                "url": f"http://{self._host()}/api/dev/mock-upload-receiver?id={photo_hash}",
             })
 
         # Admin: Create collection
@@ -426,7 +474,6 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 existing = set(photo.get("categories") or [])
                 existing.update(ai)
                 photo["categories"] = sorted(existing)
-                photo["tags"] = sorted(existing)
                 photo.pop("ai_tags", None)
             elif "ai_tags" in body:
                 raw_ai = body["ai_tags"]
@@ -438,7 +485,14 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 photo["description"] = body["description"]
             if "categories" in body:
                 photo["categories"] = list(body["categories"])
-                photo["tags"] = list(body["categories"])
+            # tags = stored categories plus description #hashtags
+            tags = list(photo.get("categories") or [])
+            seen = {t.lower() for t in tags}
+            for t in _HASHTAG_RE.findall(str(photo.get("description") or "")):
+                if t.lower() not in seen:
+                    seen.add(t.lower())
+                    tags.append(t)
+            photo["tags"] = tags
             if "collectionId" in body:
                 photo["collectionId"] = body["collectionId"]
             if "latitude" in body:
@@ -453,8 +507,7 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     def do_PUT(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        length = int(self.headers.get("Content-Length", "0"))
-        body = json.loads(self.rfile.read(length).decode("utf-8")) if length > 0 else {}
+        body = self._json_body()
 
         # Admin: Edit collection
         m_coll = re.match(r"^/api/admin/collections/([^/]+)$", path)
@@ -493,6 +546,10 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             idx = next((i for i, c in enumerate(MOCK_COLLECTIONS) if c["id"] == coll_id), None)
             if idx is not None:
                 MOCK_COLLECTIONS.pop(idx)
+                for p in MOCK_PHOTOS:
+                    if p.get("collectionId") == coll_id:
+                        p.pop("collectionId", None)
+                        p.pop("collectionOrder", None)
                 return self._send_json({"deleted": coll_id})
             return self._send_json({"error": "Collection not found"}, 404)
 

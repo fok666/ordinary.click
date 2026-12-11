@@ -336,6 +336,14 @@ resource "aws_apigatewayv2_route" "api_public" {
 }
 
 # Admin routes — JWT-protected. More specific than the catch-all so they win.
+resource "aws_apigatewayv2_route" "api_admin_get" {
+  api_id             = aws_apigatewayv2_api.api.id
+  route_key          = "GET /api/admin/{proxy+}"
+  target             = "integrations/${aws_apigatewayv2_integration.api.id}"
+  authorization_type = "JWT"
+  authorizer_id      = aws_apigatewayv2_authorizer.cognito.id
+}
+
 resource "aws_apigatewayv2_route" "api_admin_post" {
   api_id             = aws_apigatewayv2_api.api.id
   route_key          = "POST /api/admin/{proxy+}"

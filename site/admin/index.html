@@ -25,7 +25,7 @@
 
   <main class="admin-main" id="admin-app">
     <!-- Upload Section -->
-    <section class="admin-card">
+    <section class="admin-card" id="upload-section">
       <h2>📤 Upload Photos</h2>
       <div class="dropzone" id="admin-dropzone">
         <div class="icon">🖼️</div>
@@ -80,7 +80,7 @@
         </label>
         <div class="field">
           <span class="field-label">Tags</span>
-          <div class="chips-input" id="meta-categories"></div>
+          <div class="chips-input" id="meta-categories"><span id="meta-chips"></span><input type="text" id="meta-tag-input" placeholder="Add tag…" /></div>
         </div>
         <div class="field ai-tags-field" id="meta-ai-tags-section" hidden>
           <div class="ai-tags-header">

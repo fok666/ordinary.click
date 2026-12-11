@@ -9,6 +9,7 @@ export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-eu-west-1}"
 
 echo "=== 1. API Handler Tests (lambda/api) ==="
 python3 tests/test_api_handler.py
+python3 tests/test_api_admin.py
 
 echo ""
 echo "=== 2. Processor Lambda Tests (lambda/processor) ==="
@@ -19,10 +20,17 @@ fi
 python3 tests/test_processor.py
 
 echo ""
-echo "=== 3. Frontend SPA Tests (site/) ==="
-node --test tests/test_site.js
+echo "=== 3. Infrastructure & Dev Server Tests ==="
+python3 tests/test_infra.py
+python3 tests/test_dev_server.py
+
+echo ""
+echo "=== 4. Frontend SPA & Admin Tests (site/) ==="
+node --test tests/test_site.js tests/test_admin_auth.js tests/test_admin_upload.js \
+    tests/test_admin_dashboard.js tests/test_admin_markup.js tests/test_admin_rewrite.js \
+    tests/test_admin_e2e.js
 
 echo ""
 echo "=========================================="
-echo "All test suites passed successfully! (3/3)"
+echo "All test suites passed successfully! (4/4)"
 echo "=========================================="
