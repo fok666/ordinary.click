@@ -117,9 +117,20 @@
         </label>
         <div class="field">
           <span class="field-label">Location (GPS)</span>
-          <div style="display: flex; gap: 0.5rem; align-items: center;">
-            <input type="number" id="meta-lat" step="any" min="-90" max="90" placeholder="Latitude" style="flex: 1;" />
-            <input type="number" id="meta-lng" step="any" min="-180" max="180" placeholder="Longitude" style="flex: 1;" />
+          <div class="location-picker" id="meta-location-picker">
+            <div class="location-search-wrap">
+              <input type="text" id="meta-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
+              <button type="button" id="meta-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
+              <ul id="meta-location-results" class="location-results"></ul>
+            </div>
+            <small id="meta-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
+            <div class="location-coords">
+              <input type="number" id="meta-lat" step="any" min="-90" max="90" placeholder="Latitude" />
+              <input type="number" id="meta-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+              <button type="button" id="meta-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
+            </div>
+            <div id="meta-location-map" class="location-picker-map" hidden></div>
+            <div id="meta-location-recent" class="recent-locations"></div>
           </div>
         </div>
         <div class="modal-actions">

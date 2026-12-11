@@ -32,6 +32,7 @@ const GLOBAL_NAMES = [
   "confirm",
   "document",
   "window",
+  "L",
 ];
 
 const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection"];
@@ -264,6 +265,14 @@ function buildDom(signedIn) {
   add("meta-collection", { select: true });
   add("meta-lat");
   add("meta-lng");
+  add("meta-location-picker");
+  add("meta-location-search");
+  add("meta-location-search-btn");
+  add("meta-location-attribution");
+  add("meta-location-results");
+  add("meta-location-map", { hidden: true });
+  add("meta-location-map-btn");
+  add("meta-location-recent");
   add("meta-cancel");
   add("collection-modal", { hidden: true });
   add("collection-modal-title");
@@ -2533,4 +2542,357 @@ test("admin-upload-meta-panel #24: the already-in-gallery line escapes the filen
     html,
   );
   assert.equal(html.includes("<i>"), false);
+});
+
+// ---------------------------------------------------------------------------
+// Location picker in #meta-modal (admin-location-modal #4-#13)
+// ---------------------------------------------------------------------------
+const NOMINATIM_HOST = "nominatim.openstreetmap.org";
+const nominatim = (q) => `https://${NOMINATIM_HOST}/search?format=json&q=${q}&limit=5&addressdetails=0`;
+const nominatimCalls = () => env.calls.filter((c) => c.url.includes(NOMINATIM_HOST));
+const RECENTS_KEY = "oc.recent-locations";
+const ZURICH = { latitude: 47.3769, longitude: 8.5417 };
+const GENEVA = { latitude: 46.2044, longitude: 6.1432 };
+
+// Recording fake Leaflet, installed as globalThis.L (restored by afterEach through GLOBAL_NAMES).
+function installFakeL() {
+  const maps = [];
+  const fake = {
+    map(container) {
+      if (maps.some((m) => m.container === container && !m.removed)) throw new Error("Map container is already initialized.");
+      const map = {
+        container,
+        removed: false,
+        removeCount: 0,
+        calls: [],
+        zoom: 2,
+        handlers: {},
+        markers: [],
+        setView(c, z) {
+          this.calls.push(["setView", c, z]);
+          this.zoom = z;
+          return this;
+        },
+        panTo(c) {
+          this.calls.push(["panTo", c]);
+          return this;
+        },
+        invalidateSize() {
+          return this;
+        },
+        getZoom() {
+          return this.zoom;
+        },
+        on(type, fn) {
+          this.handlers[type] = fn;
+          return this;
+        },
+        remove() {
+          this.removeCount += 1;
+          this.removed = true;
+        },
+      };
+      maps.push(map);
+      return map;
+    },
+    tileLayer() {
+      return { addTo: () => ({}) };
+    },
+    marker(latlng) {
+      return {
+        latlng,
+        map: null,
+        addTo(map) {
+          this.map = map;
+          map.markers.push(this);
+          return this;
+        },
+        setLatLng(ll) {
+          this.latlng = ll;
+          return this;
+        },
+        remove() {
+          if (this.map) this.map.markers = this.map.markers.filter((m) => m !== this);
+        },
+      };
+    },
+  };
+  setGlobal("L", fake);
+  return maps;
+}
+
+function mapClick(map, lat, lng) {
+  map.handlers.click({ latlng: { lat, lng, wrap: () => ({ lat, lng }) } });
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+// Lets already-resolved promise chains run without waiting for env.pending to reach 0.
+async function flush(n = 20) {
+  for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
+}
+
+const enter = (target = "meta-location-search") => el(target).dispatch("keydown", { key: "Enter" });
+
+function typeInto(id, value) {
+  el(id).value = value;
+  el(id).dispatch("input");
+}
+
+const recentChip = (name, lat, lng) =>
+  controlFromTag("button", { "data-action": "pick-recent", "data-name": name, "data-lat": String(lat), "data-lng": String(lng) });
+
+// Boots signed in with `photos`, seeds recents (raw string) and opens the edit modal for `id`.
+async function openLocationModal({ photos, routes = {}, recents, id = ID_A }) {
+  await bootSignedIn(makeServer({ photos, collections: [ALPS] }), routes);
+  if (recents !== undefined) env.local.setItem(RECENTS_KEY, recents);
+  await openEdit(id);
+}
+
+const submitMeta = async () => {
+  el("meta-form").dispatch("submit");
+  await settle();
+};
+
+const storedRecents = () => JSON.parse(env.local.getItem(RECENTS_KEY));
+
+test("admin-location-modal #4: opening the edit modal renders escaped recent chips and keeps the map collapsed and idle", async () => {
+  // GIVEN photo A with coordinates, a fake L and one stored recent location with markup in its name
+  const maps = [];
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], collections: [ALPS] }));
+  maps.push(...installFakeL());
+  env.local.setItem(RECENTS_KEY, JSON.stringify([{ name: "Zürich <City>", lat: 47.3769, lng: 8.5417 }]));
+
+  // WHEN the edit modal is opened for photo A
+  await openEdit();
+
+  // THEN the map is collapsed and uncreated, nothing was sent to Nominatim and the chip is rendered escaped
+  assert.equal(el("meta-location-map").hidden, true);
+  assert.equal(maps.length, 0);
+  assert.equal(nominatimCalls().length, 0);
+  assert.equal(
+    el("meta-location-recent").innerHTML,
+    '<span class="recent-label">Recent:</span><button type="button" class="recent-loc-chip" data-action="pick-recent" data-name="Zürich &lt;City&gt;" data-lat="47.3769" data-lng="8.5417">Zürich &lt;City&gt;</button>',
+  );
+});
+
+test("admin-location-modal #5: Enter in the search box searches Nominatim once and lists five results without saving", async () => {
+  // GIVEN the edit modal open for photo A, "Zurich" typed and a Nominatim route with 7 results
+  const items = Array.from({ length: 7 }, (_, i) => ({ display_name: `Zürich ${i}`, lat: `47.${i}`, lon: `8.${i}` }));
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH })],
+    routes: { [`GET ${nominatim("Zurich")}`]: () => jsonResponse(items) },
+  });
+  el("meta-location-search").value = "Zurich";
+
+  // WHEN Enter is pressed in the search box and the request settles
+  const ev = enter();
+  await settle();
+
+  // THEN the key press was consumed, one plain request went out, no save happened and five results show
+  assert.equal(ev.defaultPrevented, true);
+  const sent = nominatimCalls();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, nominatim("Zurich"));
+  assert.equal(header(sent[0].init, "accept"), "application/json");
+  assert.equal(header(sent[0].init, "authorization"), undefined);
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal([...el("meta-location-results").innerHTML.matchAll(/<li data-action="pick-place"/g)].length, 5);
+});
+
+test("admin-location-modal #6: cancelling mid-search discards the late result and the next open starts clean", async () => {
+  // GIVEN the modal open for photo A with the map expanded, "Zurich" searched and the request still in flight
+  const pending = deferred();
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH }), photo(ID_B, { ...PINE, ...GENEVA })],
+    routes: { [`GET ${nominatim("Zurich")}`]: () => pending.promise },
+  });
+  const maps = installFakeL();
+  el("meta-location-map-btn").dispatch("click");
+  el("meta-location-search").value = "Zurich";
+  enter();
+  await flush();
+
+  // WHEN #meta-cancel is clicked, the request then resolves with one result, and the modal reopens for photo B
+  el("meta-cancel").dispatch("click");
+  pending.resolve(jsonResponse([{ display_name: "Zürich, Switzerland", lat: "47.3744489", lon: "8.5410422" }]));
+  await settle();
+
+  // THEN one request was made, the closed modal shows no results
+  assert.equal(nominatimCalls().length, 1);
+  assert.equal(nominatimCalls()[0].url, nominatim("Zurich"));
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-location-results").innerHTML, "");
+
+  // AND after the reopen the picker is reset and the first map was destroyed once
+  await openEdit(ID_B);
+  assert.equal(el("meta-location-map").hidden, true);
+  assert.equal(el("meta-location-search").value, "");
+  assert.equal(el("meta-location-results").innerHTML, "");
+  assert.equal(maps.length, 1);
+  assert.equal(maps[0].removeCount, 1);
+
+  // AND expanding again builds a second map centred on photo B with a single marker
+  el("meta-location-map-btn").dispatch("click");
+  assert.equal(maps.length, 2);
+  assert.deepEqual(maps[1].markers.map((m) => m.latlng), [[46.2044, 6.1432]]);
+  assert.deepEqual(maps[1].calls.filter((c) => c[0] === "setView"), [["setView", [46.2044, 6.1432], 13]]);
+});
+
+test("admin-location-modal #7: saving edited coordinates records one deduplicated recent location at the front", async () => {
+  // GIVEN ten stored recents (Old Zurich at index 4 shares the 5-decimal key) and the modal open for photo A
+  const stored = Array.from({ length: 10 }, (_, i) => ({ name: `Place ${i}`, lat: 10 + i, lng: 20 + i }));
+  stored[4] = { name: "Old Zurich", lat: 47.376901, lng: 8.541702 };
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK, recents: JSON.stringify(stored) });
+
+  // WHEN the coordinates are typed, a place name is in the search box and the form is submitted
+  typeInto("meta-lat", "47.376904");
+  typeInto("meta-lng", "8.541701");
+  el("meta-location-search").value = "Zürich Center";
+  await submitMeta();
+
+  // THEN the PUT carries the typed numbers and the recents list has the new entry first, still ten long, without duplicates
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 47.376904);
+  assert.equal(body.longitude, 8.541701);
+  const recents = storedRecents();
+  assert.equal(recents.length, 10);
+  assert.deepEqual(recents[0], { name: "Zürich Center", lat: 47.376904, lng: 8.541701 });
+  assert.equal(recents.filter((e) => e.lat.toFixed(5) === "47.37690" && e.lng.toFixed(5) === "8.54170").length, 1);
+});
+
+test("admin-location-modal #8: a map click fills the coordinates and saving records a coordinate-named recent", async () => {
+  // GIVEN a photo without coordinates, empty recents, a fake L and the map expanded
+  await openLocationModal({ photos: [photo(ID_A, PINE)], routes: PUT_OK, recents: "[]" });
+  const maps = installFakeL();
+  el("meta-location-map-btn").dispatch("click");
+  el("meta-location-search").value = "";
+
+  // WHEN the map is clicked and the form is submitted
+  assert.equal(maps.length, 1);
+  mapClick(maps[0], 46.519653, 6.632273);
+  await submitMeta();
+
+  // THEN the PUT has the clicked coordinates and the recent location is named after them
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 46.519653);
+  assert.equal(body.longitude, 6.632273);
+  assert.deepEqual(storedRecents(), [{ name: "46.5197, 6.6323", lat: 46.519653, lng: 6.632273 }]);
+});
+
+test("admin-location-modal #9: saving without touching the location keeps the coordinates and the recents untouched", async () => {
+  // GIVEN stored recents and the modal open for photo A with coordinates
+  const recents = '[{"name":"Geneva","lat":46.2044,"lng":6.1432}]';
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK, recents });
+
+  // WHEN only the description changes and the form is submitted
+  el("meta-desc").value = "Only the caption";
+  await submitMeta();
+
+  // THEN the PUT keeps the coordinates and the recents string is byte-identical
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 47.3769);
+  assert.equal(body.longitude, 8.5417);
+  assert.equal(env.local.getItem(RECENTS_KEY), recents);
+});
+
+test("admin-location-modal #10: a rejected save alerts, keeps the modal open and records no recent location", async () => {
+  // GIVEN empty recents, the modal open for a photo without coordinates and the PUT answering 500
+  await openLocationModal({
+    photos: [photo(ID_A, PINE)],
+    routes: { [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error") },
+    recents: "[]",
+  });
+
+  // WHEN coordinates are typed and the form is submitted
+  typeInto("meta-lat", "47.3769");
+  typeInto("meta-lng", "8.5417");
+  await submitMeta();
+
+  // THEN one alert was raised, the modal stays open and the recents are still empty
+  assert.equal(env.alertCalls.length, 1);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(env.local.getItem(RECENTS_KEY), "[]");
+});
+
+test("admin-location-modal #11: a half-typed location saves per field, keeps ai_tags out and records nothing", async () => {
+  // GIVEN photo A with ai_tags open in the modal, no AI control used, and no stored recents
+  await openLocationModal({
+    photos: [photo(ID_A, { categories: ["nature"], ai_tags: ["forest"] })],
+    routes: PUT_OK,
+  });
+
+  // WHEN only the latitude is typed and the form is submitted
+  typeInto("meta-lat", "47.37");
+  await submitMeta();
+
+  // THEN the PUT has the latitude, a null longitude and no ai_tags, and the recents key was never written
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, `/api/admin/photos/${ID_A}`);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 47.37);
+  assert.equal(body.longitude, null);
+  assert.equal("ai_tags" in body, false);
+  assert.equal(env.local.getItem(RECENTS_KEY), null);
+});
+
+test("admin-location-modal #12: without Leaflet the map button says so while a recent chip still fills and saves", async () => {
+  // GIVEN no global L, one stored recent and the modal open for photo A
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH })],
+    routes: PUT_OK,
+    recents: '[{"name":"Geneva","lat":46.2044,"lng":6.1432}]',
+  });
+  assert.equal(typeof globalThis.L, "undefined");
+
+  // WHEN the map button and the Geneva chip are clicked and the form is submitted
+  el("meta-location-map-btn").dispatch("click");
+  el("meta-location-recent").dispatch("click", { target: recentChip("Geneva", "46.2044", "6.1432") });
+  assert.equal(el("meta-location-map").hidden, false);
+  assert.equal(el("meta-location-map").textContent, "Map unavailable.");
+  await submitMeta();
+
+  // THEN the PUT carries Geneva's coordinates and Geneva is the recorded recent location
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 46.2044);
+  assert.equal(body.longitude, 6.1432);
+  assert.deepEqual(storedRecents(), [{ name: "Geneva", lat: 46.2044, lng: 6.1432 }]);
+});
+
+test("admin-location-modal #13: a search still in flight when the save closes the modal never shows its results", async () => {
+  // GIVEN the modal open for photo A, "Zurich" searched and the Nominatim request still pending
+  const pending = deferred();
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH })],
+    routes: { ...PUT_OK, [`GET ${nominatim("Zurich")}`]: () => pending.promise },
+  });
+  el("meta-location-search").value = "Zurich";
+  enter();
+  await flush();
+
+  // WHEN the form is submitted and its PUT resolves, then the search resolves with one result
+  el("meta-form").dispatch("submit");
+  await flush(40);
+  pending.resolve(jsonResponse([{ display_name: "Zürich, Switzerland", lat: "47.3744489", lon: "8.5410422" }]));
+  await settle();
+
+  // THEN one search and one PUT were made, the modal is closed and no results are shown
+  assert.equal(nominatimCalls().length, 1);
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_A}`).length, 1);
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-location-results").innerHTML, "");
 });
