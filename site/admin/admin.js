@@ -27,8 +27,12 @@ const jsonRequest = (method, body) => ({
   body: JSON.stringify(body),
 });
 
+// Fold key: lowercase, NFKD, combining marks stripped (mirrors site/app.js and the API).
+const foldTag = (s) => s.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "");
+
 let photos = [];
 let collections = [];
+let catalogTags = []; // catalog tags from the last dashboard load
 let editingPhoto = null;
 let editingTags = new Set();
 let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
@@ -76,8 +80,11 @@ function renderCollections() {
 }
 
 function renderTags(tags) {
+  const stored = new Set(photos.flatMap((p) => (p.categories || []).map(foldTag)));
   $("tags-list").innerHTML = tags.length
-    ? tags.map((t) => `<span class="tag-badge">#${esc(t.name)} (${t.count})</span>`).join("")
+    ? tags.map((t) => stored.has(foldTag(t.name))
+      ? `<span class="tag-item"><span class="tag-badge">#${esc(t.name)} (${t.count})</span><button type="button" class="ghost sm" data-action="rename-tag" data-name="${esc(t.name)}">Rename</button><button type="button" class="danger sm" data-action="delete-tag" data-name="${esc(t.name)}">Delete</button></span>`
+      : `<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#${esc(t.name)} (${t.count})</span>`).join("")
     : mutedNote("No tags yet.");
 }
 
@@ -140,9 +147,10 @@ export async function loadAdminDashboard() {
     ]);
     photos = adminPhotos.photos || [];
     collections = catalog.collections || [];
+    catalogTags = catalog.tags || [];
     renderPhotos();
     renderCollections();
-    renderTags(catalog.tags || []);
+    renderTags(catalogTags);
   } catch (err) {
     console.error("Failed to load dashboard", err);
   }
@@ -269,6 +277,66 @@ async function deleteCollection(id) {
 }
 
 // ---------------------------------------------------------------------------
+// Bulk tag rename / merge / delete
+// ---------------------------------------------------------------------------
+// Input value without surrounding whitespace and leading #.
+const normTagInput = (v) => v.trim().replace(/^#+/, "").trim();
+
+// Merge target for the modal input: the catalog tag fold-equal to it and different from the old tag, or null.
+function tagMergeTarget(old, norm) {
+  const key = foldTag(norm);
+  return key === foldTag(old) ? null : catalogTags.find((t) => foldTag(t.name) === key) || null;
+}
+
+function openTagRename(name) {
+  if (!isLoggedIn()) return;
+  $("tag-rename-title").textContent = `Rename tag "${name}"`;
+  $("tag-rename-old").value = name;
+  $("tag-rename-input").value = name;
+  updateTagRenameMerge();
+  $("tag-rename-modal").hidden = false;
+}
+
+function updateTagRenameMerge() {
+  const old = $("tag-rename-old").value;
+  const target = tagMergeTarget(old, normTagInput($("tag-rename-input").value));
+  $("tag-rename-merge-warning").hidden = !target;
+  $("tag-rename-merge-warning").textContent = target
+    ? `"${target.name}" already exists \u2014 saving will merge "${old}" into "${target.name}".`
+    : "";
+  $("tag-rename-save").textContent = target ? "Merge" : "Save";
+}
+
+async function submitTagRename(e) {
+  e.preventDefault();
+  const old = $("tag-rename-old").value;
+  const norm = normTagInput($("tag-rename-input").value);
+  if (!norm || norm === old) {
+    $("tag-rename-modal").hidden = true;
+    return;
+  }
+  const target = tagMergeTarget(old, norm);
+  try {
+    await fetchAuthed(`/api/admin/tags/${encodeURIComponent(old)}`, jsonRequest("PUT", { newName: target ? target.name : norm }));
+    $("tag-rename-modal").hidden = true;
+    await loadAdminDashboard();
+  } catch (err) {
+    alert(`Failed to rename tag: ${err.message}`);
+  }
+}
+
+async function deleteTag(name) {
+  if (!isLoggedIn()) return;
+  if (!confirm(`Remove tag "${name}" from all photos? (Photos are kept; #hashtags in descriptions stay.)`)) return;
+  try {
+    await fetchAuthed(`/api/admin/tags/${encodeURIComponent(name)}`, { method: "DELETE" });
+    await loadAdminDashboard();
+  } catch (err) {
+    alert(`Failed to delete tag: ${err.message}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
 // Delegated click: handlers[action](dataset) for the nearest [data-action] control.
@@ -294,6 +362,10 @@ delegate("photos-grid", {
 delegate("collections-list", {
   "edit-collection": (d) => openCollectionModal(d.id),
   "delete-collection": (d) => deleteCollection(d.id),
+});
+delegate("tags-list", {
+  "rename-tag": (d) => openTagRename(d.name),
+  "delete-tag": (d) => deleteTag(d.name),
 });
 $("meta-ai-tags-section").addEventListener("click", onAiTagsClick);
 delegate("meta-chips", {
@@ -324,6 +396,10 @@ $("collection-form").addEventListener("submit", saveCollection);
 $("meta-cancel").addEventListener("click", () => ($("meta-modal").hidden = true));
 $("collection-cancel").addEventListener("click", () => ($("collection-modal").hidden = true));
 $("upload-close").addEventListener("click", () => ($("upload-modal").hidden = true));
+// Optional chaining: the e2e fake DOM may lack the tag-rename ids.
+$("tag-rename-form")?.addEventListener("submit", submitTagRename);
+$("tag-rename-input")?.addEventListener("input", updateTagRenameMerge);
+$("tag-rename-cancel")?.addEventListener("click", () => ($("tag-rename-modal").hidden = true));
 
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => {

@@ -100,14 +100,14 @@ function makeEvent(type, target, extra) {
 }
 
 class FakeEl {
-  constructor(id, { hidden = false, value = "", html = "", select = false } = {}) {
+  constructor(id, { hidden = false, value = "", html = "", select = false, text = "" } = {}) {
     this.id = id;
     this.hidden = hidden;
     this._value = value;
     this._html = html;
     this._explicit = null;
     this.isSelect = select;
-    this.textContent = "";
+    this.textContent = text;
     this.files = [];
     this.style = {};
     this.dataset = {};
@@ -265,6 +265,14 @@ function buildDom(signedIn) {
   add("collection-desc");
   add("collection-cancel");
   add("drag-drop-overlay", { hidden: true });
+  add("tag-rename-modal", { hidden: true });
+  add("tag-rename-title");
+  add("tag-rename-form");
+  add("tag-rename-old");
+  add("tag-rename-input");
+  add("tag-rename-merge-warning", { hidden: true });
+  add("tag-rename-cancel");
+  add("tag-rename-save", { text: "Save" });
   return els;
 }
 
@@ -453,6 +461,66 @@ function assertRefreshedAfterPut() {
   assert.ok(env.calls.findIndex((c, i) => i > putIdx && c.method === "GET" && c.url === CATALOG_URL) > putIdx);
 }
 
+// Requests to /api/admin/tags/*, optionally of one method.
+const tagCalls = (method) =>
+  env.calls.filter((c) => c.url.startsWith("/api/admin/tags/") && (method === undefined || c.method === method));
+
+const TAG_OK = (url, method) => ({ [`${method} ${url}`]: () => jsonResponse({ ok: true }) });
+
+// Clicks a tag control built from the documented attributes, so a missing render only fails the THEN.
+async function clickTagControl(action, name) {
+  el("tags-list").dispatch("click", {
+    target: controlFromTag("button", { "data-action": action, "data-name": name }),
+  });
+  await settle();
+}
+
+async function bootTags(photos, tags, extra = {}, opts = {}) {
+  await bootSignedIn(makeServer({ photos, tags }), extra, opts);
+}
+
+// Boots signed in, then opens the rename modal for `name`.
+async function openRename(photos, tags, name, extra = {}) {
+  await bootTags(photos, tags, extra);
+  await clickTagControl("rename-tag", name);
+}
+
+async function submitRename() {
+  el("tag-rename-form").dispatch("submit");
+  await settle();
+}
+
+function assertRefreshedAfter(call) {
+  const idx = env.calls.indexOf(call);
+  assert.ok(idx >= 0, "the request was recorded");
+  assert.ok(env.calls.findIndex((c, i) => i > idx && c.method === "GET" && c.url === "/api/admin/photos") > idx, "photos re-fetched");
+  assert.ok(env.calls.findIndex((c, i) => i > idx && c.method === "GET" && c.url === CATALOG_URL) > idx, "catalog re-fetched");
+}
+
+function assertOnePut(url, newName) {
+  const puts = tagCalls("PUT");
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, url);
+  assert.equal(header(puts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.equal(header(puts[0].init, "content-type"), "application/json");
+  assert.deepEqual(JSON.parse(puts[0].init.body), { newName });
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assertRefreshedAfter(puts[0]);
+}
+
+const hasNamedControl = (html, action, name) =>
+  [...html.matchAll(/<(\w+)\b([^>]*)>/g)].some(
+    (m) => new RegExp(`data-action="${action}"`).test(m[2]) && new RegExp(`data-name="${name}"`).test(m[2]),
+  );
+
+const WOODS_NATURE = [photo(ID_1, { categories: ["woods"] }), photo(ID_2, { categories: ["Nature"] })];
+const WOODS_NATURE_TAGS = [
+  { name: "Nature", count: 2 },
+  { name: "woods", count: 1 },
+];
+const NATURE_ONE = [photo(ID_1, { categories: ["nature"] })];
+const NATURE_ONE_TAGS = [{ name: "nature", count: 1 }];
+
 beforeEach(() => {
   saved = {};
   for (const name of GLOBAL_NAMES) saved[name] = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -640,26 +708,71 @@ test("admin-dashboard #7: ready:false cards have no image, a status line and a d
   assert.match(cards[2].html, /<img[^>]*\bsrc="\/thumbs\/1\.jpg"/);
 });
 
-test("admin-dashboard #8: tags render as read-only badges without controls", async () => {
-  // GIVEN a catalog with a visible and a hidden tag
+test("admin-dashboard #8: stored tags get Rename and Delete buttons, hashtag-only tags stay read-only badges", async () => {
+  // GIVEN two photos storing "Nature"/"solo" and "nature", a hashtag-only tag "sunlight" and a hidden tag "solo"
   const server = makeServer({
+    photos: [
+      photo(ID_1, { categories: ["Nature", "solo"], description: "Morning #sunlight" }),
+      photo(ID_2, { categories: ["nature"], description: "" }),
+    ],
     tags: [
-      { name: "sunset", count: 2 },
+      { name: "nature", count: 2 },
       { name: "solo", count: 1, hidden: true },
+      { name: "sunlight", count: 1 },
     ],
   });
 
   // WHEN ready is awaited
   await bootSignedIn(server);
 
-  // THEN both appear as tag-badge spans with their counts and no rename or button controls
+  // THEN each stored tag is a badge followed by its Rename and Delete buttons
   const html = el("tags-list").innerHTML;
-  assert.ok(html.includes('<span class="tag-badge">#sunset (2)</span>'), html);
-  assert.ok(html.includes('<span class="tag-badge">#solo (1)</span>'), html);
-  assert.ok(!html.includes("btn-rename-tag"));
-  assert.ok(!html.includes("<button"));
+  for (const [name, count] of [["nature", 2], ["solo", 1]]) {
+    const expected =
+      `<span class="tag-item"><span class="tag-badge">#${name} (${count})</span>` +
+      `<button type="button" class="ghost sm" data-action="rename-tag" data-name="${name}">Rename</button>` +
+      `<button type="button" class="danger sm" data-action="delete-tag" data-name="${name}">Delete</button></span>`;
+    assert.ok(html.replace(/>\s+</g, "><").includes(expected), `${name} renders badge and buttons: ${html}`);
+  }
+  // AND the hashtag-only tag is a read-only badge with no controls
+  assert.ok(
+    html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
+    html,
+  );
+  assert.ok(!html.includes('data-name="sunlight"'), "no control carries data-name=sunlight");
 });
 
+test("admin-dashboard #40: no tags renders the empty note and no tag controls", async () => {
+  // GIVEN no photos and an empty catalog
+  const server = makeServer({ photos: [], tags: [], collections: [] });
+
+  // WHEN ready is awaited
+  await bootSignedIn(server);
+
+  // THEN the placeholder shows and no rename or delete control exists
+  const html = el("tags-list").innerHTML;
+  assert.ok(html.includes("No tags yet."), html);
+  assert.ok(!html.includes('data-action="rename-tag"'));
+  assert.ok(!html.includes('data-action="delete-tag"'));
+});
+
+test("admin-dashboard #41: signed out leaves the tag list empty, the rename modal hidden and sends no tag request", async () => {
+  // GIVEN no tokens and the rename modal starting hidden
+  installFakes({ signedIn: false });
+
+  // WHEN admin.js is imported and ready is awaited
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN the list is empty, the modal is hidden and no tag URL was requested
+  assert.equal(el("tags-list").innerHTML, "");
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+// ---------------------------------------------------------------------------
+// Bulk tag rename, merge and delete
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Uploads
 // ---------------------------------------------------------------------------
@@ -1360,4 +1473,275 @@ test("admin-dashboard #18: signed-out dropzone and new-collection clicks do noth
   // THEN the file chooser never opened and the collection modal stayed hidden
   assert.equal(clicks, 0);
   assert.equal(el("collection-modal").hidden, true);
+});
+
+test("admin-dashboard #42: Rename opens the modal seeded with the tag and sends nothing", async () => {
+  // GIVEN a stored tag "still life"
+  await bootTags([photo(ID_1, { categories: ["still life"] })], [{ name: "still life", count: 2 }]);
+  const before = env.calls.length;
+
+  // WHEN its rename-tag control is clicked
+  await clickTagControl("rename-tag", "still life");
+
+  // THEN the modal is open and seeded, the warning is hidden, Save is the label and nothing was requested
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-title").textContent, 'Rename tag "still life"');
+  assert.equal(el("tag-rename-old").value, "still life");
+  assert.equal(el("tag-rename-input").value, "still life");
+  assert.equal(el("tag-rename-merge-warning").hidden, true);
+  assert.equal(el("tag-rename-save").textContent, "Save");
+  assert.equal(env.calls.length, before);
+});
+
+test("admin-dashboard #43: submitting a new name PUTs it, closes the modal and refreshes", async () => {
+  // GIVEN the rename modal open for "still life" with "tabletop" typed
+  await openRename([photo(ID_1, { categories: ["still life"] })], [{ name: "still life", count: 2 }], "still life", TAG_OK("/api/admin/tags/still%20life", "PUT"));
+  el("tag-rename-input").value = "tabletop";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one authorized JSON PUT carries the new name, the modal closed and both lists refreshed
+  assertOnePut("/api/admin/tags/still%20life", "tabletop");
+});
+
+test("admin-dashboard #44: a diacritic-only rename is sent as typed", async () => {
+  // GIVEN the rename modal open for "munchen" with "München" typed
+  await openRename([photo(ID_1, { categories: ["munchen"] })], [{ name: "munchen", count: 2 }], "munchen", TAG_OK("/api/admin/tags/munchen", "PUT"));
+  el("tag-rename-input").value = "München";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "München" and the dashboard refreshed
+  assertOnePut("/api/admin/tags/munchen", "München");
+});
+
+test("admin-dashboard #45: an unchanged name after stripping # closes the modal without a request", async () => {
+  // GIVEN the rename modal open for "nature" with "#nature" typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature");
+  el("tag-rename-input").value = "#nature";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #46: a blank name closes the modal without a request", async () => {
+  // GIVEN the rename modal open for "nature" with spaces typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature");
+  el("tag-rename-input").value = "   ";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #47: Cancel closes the rename modal without a request", async () => {
+  // GIVEN the rename modal open for "nature" with "wildlife" typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature");
+  el("tag-rename-input").value = "wildlife";
+
+  // WHEN Cancel is clicked
+  el("tag-rename-cancel").dispatch("click");
+  await settle();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #48: a rejected rename alerts, keeps the modal open and keeps the views rendered", async () => {
+  // GIVEN the rename modal open for "nature" with "---" typed and the server answering 400
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature", {
+    "PUT /api/admin/tags/nature": () => jsonResponse({ error: "invalid category name(s)" }, 400, "Bad Request"),
+  });
+  el("tag-rename-input").value = "---";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one alert names the failure, the modal stays open and the tag list and photo grid stay rendered
+  assert.deepEqual(env.alertCalls, ["Failed to rename tag: 400 Bad Request"]);
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.ok(hasNamedControl(el("tags-list").innerHTML, "rename-tag", "nature"));
+  assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
+});
+
+test("admin-dashboard #49: leading hashes and spaces are stripped before the PUT", async () => {
+  // GIVEN the rename modal open for "nature" with "  ##wildlife " typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature", TAG_OK("/api/admin/tags/nature", "PUT"));
+  el("tag-rename-input").value = "  ##wildlife ";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "wildlife" and the modal closed
+  assertOnePut("/api/admin/tags/nature", "wildlife");
+});
+
+test("admin-dashboard #50: typing a fold-equal existing tag shows the merge warning and the Merge label", async () => {
+  // GIVEN the rename modal open for "woods" while "Nature" exists
+  await openRename(WOODS_NATURE, WOODS_NATURE_TAGS, "woods");
+  const before = env.calls.length;
+  el("tag-rename-input").value = "nature";
+
+  // WHEN the input event fires
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // THEN the warning shows the canonical spelling, Save reads Merge and nothing was requested
+  assert.equal(el("tag-rename-merge-warning").hidden, false);
+  assert.equal(el("tag-rename-merge-warning").textContent, '"Nature" already exists — saving will merge "woods" into "Nature".');
+  assert.equal(el("tag-rename-save").textContent, "Merge");
+  assert.equal(env.calls.length, before);
+});
+
+test("admin-dashboard #51: typing a diacritic variant of the tag itself shows no merge warning", async () => {
+  // GIVEN the rename modal open for "munchen" with no other tag
+  await openRename([photo(ID_1, { categories: ["munchen"] })], [{ name: "munchen", count: 2 }], "munchen");
+  el("tag-rename-input").value = "München";
+
+  // WHEN the input event fires
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // THEN the warning stays hidden and the label stays Save
+  assert.equal(el("tag-rename-merge-warning").hidden, true);
+  assert.equal(el("tag-rename-save").textContent, "Save");
+});
+
+test("admin-dashboard #52: submitting a fold-equal name sends the canonical spelling even without an input event", async () => {
+  // GIVEN the rename modal open for "woods" with "nature" set and no input event fired
+  await openRename(WOODS_NATURE, WOODS_NATURE_TAGS, "woods", TAG_OK("/api/admin/tags/woods", "PUT"));
+  el("tag-rename-input").value = "nature";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "Nature", the modal closed and the dashboard refreshed
+  assertOnePut("/api/admin/tags/woods", "Nature");
+});
+
+test("admin-dashboard #53: Cancel on a visible merge warning sends no request", async () => {
+  // GIVEN the rename modal open for "woods" with the merge warning showing
+  await openRename(WOODS_NATURE, WOODS_NATURE_TAGS, "woods");
+  el("tag-rename-input").value = "nature";
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // WHEN Cancel is clicked
+  el("tag-rename-cancel").dispatch("click");
+  await settle();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #54: confirmed Delete sends an encoded DELETE and refreshes", async () => {
+  // GIVEN a stored tag "münchen" and a confirm that accepts
+  await bootTags([photo(ID_1, { categories: ["münchen"] })], [{ name: "münchen", count: 2 }], TAG_OK("/api/admin/tags/m%C3%BCnchen", "DELETE"));
+
+  // WHEN its delete-tag control is clicked
+  await clickTagControl("delete-tag", "münchen");
+
+  // THEN the user was asked with the exact text, one authorized DELETE went out and both lists refreshed
+  assert.deepEqual(env.confirmCalls, ['Remove tag "münchen" from all photos? (Photos are kept; #hashtags in descriptions stay.)']);
+  const dels = tagCalls("DELETE");
+  assert.equal(dels.length, 1);
+  assert.equal(dels[0].url, "/api/admin/tags/m%C3%BCnchen");
+  assert.equal(header(dels[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assertRefreshedAfter(dels[0]);
+});
+
+test("admin-dashboard #55: declining the delete-tag confirmation sends no DELETE", async () => {
+  // GIVEN a stored tag "nature" and a confirm that declines
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS, {}, { confirmAnswer: false });
+
+  // WHEN its delete-tag control is clicked
+  await clickTagControl("delete-tag", "nature");
+
+  // THEN no tag request was sent
+  assert.deepEqual(tagCalls("DELETE"), []);
+});
+
+test("admin-dashboard #56: a failed Delete alerts and leaves the views rendered", async () => {
+  // GIVEN a stored tag "nature", an accepting confirm and the server answering 500
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS, {
+    "DELETE /api/admin/tags/nature": () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
+  });
+
+  // WHEN its delete-tag control is clicked
+  await clickTagControl("delete-tag", "nature");
+
+  // THEN one alert names the failure and the tag list and photo grid stay rendered
+  assert.deepEqual(env.alertCalls, ["Failed to delete tag: 500 Internal Server Error"]);
+  assert.ok(hasNamedControl(el("tags-list").innerHTML, "delete-tag", "nature"));
+  assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
+});
+
+test("admin-dashboard #57: tag controls do nothing once the tokens are gone", async () => {
+  // GIVEN a rendered stored tag whose tokens were then removed
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS);
+  env.local.removeItem("oc.tokens");
+
+  // WHEN rename-tag and then delete-tag are clicked
+  await clickTagControl("rename-tag", "nature");
+  await clickTagControl("delete-tag", "nature");
+
+  // THEN the modal stays hidden, no confirm was asked and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(env.confirmCalls, []);
+  assert.deepEqual(tagCalls(), []);
+});
+
+const MUNICH_TAGS = [
+  { name: "munchen", count: 2 },
+  { name: "munich", count: 1 },
+];
+const MUNICH_PHOTOS = [photo(ID_1, { categories: ["munich"] }), photo(ID_2, { categories: ["munchen"] })];
+
+test("admin-dashboard #58: typing a diacritic variant of another tag shows the merge warning with its canonical spelling", async () => {
+  // GIVEN the rename modal open for "munich" while "munchen" exists
+  await openRename(MUNICH_PHOTOS, MUNICH_TAGS, "munich");
+  el("tag-rename-input").value = "München";
+
+  // WHEN the input event fires
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // THEN the warning names "munchen" and Save reads Merge
+  assert.equal(el("tag-rename-merge-warning").hidden, false);
+  assert.equal(el("tag-rename-merge-warning").textContent, '"munchen" already exists — saving will merge "munich" into "munchen".');
+  assert.equal(el("tag-rename-save").textContent, "Merge");
+});
+
+test("admin-dashboard #59: submitting a diacritic variant of another tag sends the canonical spelling", async () => {
+  // GIVEN the rename modal open for "munich" with "München" typed while "munchen" exists
+  await openRename(MUNICH_PHOTOS, MUNICH_TAGS, "munich", TAG_OK("/api/admin/tags/munich", "PUT"));
+  el("tag-rename-input").value = "München";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "munchen" and the dashboard refreshed
+  assertOnePut("/api/admin/tags/munich", "munchen");
+});
+
+test("admin-dashboard #60: a catalog tag is editable when its stored match differs only by an accent", async () => {
+  // GIVEN the catalog tag "münchen" while the photo stores "munchen"
+  await bootTags([photo(ID_1, { categories: ["munchen"] })], [{ name: "münchen", count: 1 }]);
+
+  // THEN it renders Rename and Delete controls instead of a hashtag-only badge
+  const html = el("tags-list").innerHTML;
+  assert.ok(hasNamedControl(html, "rename-tag", "münchen"), html);
+  assert.ok(hasNamedControl(html, "delete-tag", "münchen"), html);
+  assert.ok(!html.includes("data-hashtag-only"), html);
 });

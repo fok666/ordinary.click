@@ -194,6 +194,147 @@ class AdminAiTagsListingTest(unittest.TestCase):
         self.assertNotIn("ai_tags", by_id[c])
 
 
+class MultiItemFakeTable:
+    """In-memory multi-item DynamoDB table for the bulk tag routes.
+
+    query returns every PHOTO item (the Key condition is ignored). update_item
+    applies SET x = :v, REMOVE x, ADD x :v and DELETE x :v with DynamoDB set
+    semantics (an emptied set drops the attribute) and raises AssertionError
+    with DynamoDB's message when one UpdateExpression targets the same
+    document path in more than one clause.
+    """
+
+    def __init__(self, items):
+        self.items = {i["sk"]: {k: (set(v) if isinstance(v, set) else v) for k, v in i.items()}
+                      for i in items}
+        self.update_calls = []
+
+    def query(self, **kw):
+        return {"Items": [{k: (set(v) if isinstance(v, set) else v) for k, v in i.items()}
+                          for i in self.items.values()]}
+
+    def update_item(self, **kw):
+        import re
+        self.update_calls.append(kw)
+        expr = kw["UpdateExpression"]
+        vals = kw.get("ExpressionAttributeValues", {})
+        parts = re.split(r"\b(SET|REMOVE|ADD|DELETE)\b", expr)
+        clauses = [(parts[i], parts[i + 1].strip()) for i in range(1, len(parts) - 1, 2)]
+        seen = []
+        for action, body in clauses:
+            for piece in body.split(","):
+                piece = piece.strip()
+                if piece:
+                    seen.append(piece.split()[0])
+        if len(seen) != len(set(seen)):
+            raise AssertionError(
+                "ValidationException: Two document paths overlap with each other: " + expr)
+        item = self.items[kw["Key"]["sk"]]
+        for action, body in clauses:
+            for piece in [x.strip() for x in body.split(",") if x.strip()]:
+                if action == "SET":
+                    name, _, ph = piece.partition(" = ")
+                    value = vals[ph.strip()]
+                    item[name.strip()] = set(value) if isinstance(value, set) else value
+                elif action == "REMOVE":
+                    item.pop(piece, None)
+                else:
+                    name, ph = piece.split()
+                    cur = set(item.get(name, set()))
+                    cur = cur | vals[ph] if action == "ADD" else cur - vals[ph]
+                    if cur:
+                        item[name] = cur
+                    else:
+                        item.pop(name, None)
+        return {"Attributes": dict(item)}
+
+
+class AdminBulkTagsTest(unittest.TestCase):
+    def setUp(self):
+        self._orig_ddb = handler._ddb
+        self.addCleanup(setattr, handler, "_ddb", self._orig_ddb)
+
+    def use(self, *items):
+        self.table = MultiItemFakeTable([{"pk": "PHOTO", **i} for i in items])
+        handler._ddb = self.table
+
+    def call(self, method, path, body=None, claims=CLAIMS):
+        resp = handler._route(method, path, body or {}, claims)
+        return resp
+
+    def test_tag_routes_without_claims_are_401_and_write_nothing(self):
+        self.use({"sk": "p1", "categories": {"nature"}})
+        for method, body in [("DELETE", {}), ("PUT", {"newName": "x"})]:
+            with self.subTest(method=method):
+                resp = self.call(method, "/api//admin/tags/nature", body, claims=None)
+                self.assertEqual(resp["statusCode"], 401, resp)
+                self.assertEqual(json.loads(resp["body"]), {"error": "unauthorized"})
+                self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(self.table.update_calls, [])
+
+    def test_rename_moves_every_fold_variant_across_ready_and_unready_photos(self):
+        self.use(
+            {"sk": "p1", "categories": {"iss", "space"}, "description": "Orbit #iss", "ready": True},
+            {"sk": "p2", "categories": {"ISS", "night"}, "ready": False},
+            {"sk": "p3", "categories": {"urban"}, "ready": True},
+        )
+        resp = self.call("PUT", "/api/admin/tags/iss", {"newName": "night"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"renamed": 2, "from": "iss", "to": "night"})
+        items = self.table.items
+        self.assertEqual(items["p1"]["categories"], {"night", "space"})
+        self.assertEqual(items["p1"]["description"], "Orbit #iss")
+        self.assertEqual(items["p2"]["categories"], {"night"})
+        self.assertEqual(items["p3"]["categories"], {"urban"})
+        self.assertNotIn("p3", [c["Key"]["sk"] for c in self.table.update_calls])
+
+    def test_rename_to_case_variant_already_stored_dedupes(self):
+        self.use({"sk": "p1", "categories": {"ISS", "iss"}, "ready": True})
+        resp = self.call("PUT", "/api/admin/tags/iss", {"newName": "ISS"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"renamed": 1, "from": "iss", "to": "ISS"})
+        self.assertEqual(self.table.items["p1"]["categories"], {"ISS"})
+
+    def test_rename_skips_photo_whose_only_variant_is_already_the_target(self):
+        self.use(
+            {"sk": "p1", "categories": {"ISS"}, "ready": True},
+            {"sk": "p2", "categories": {"iss", "space"}, "ready": True},
+        )
+        resp = self.call("PUT", "/api/admin/tags/iss", {"newName": "ISS"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"renamed": 1, "from": "iss", "to": "ISS"})
+        self.assertEqual([c["Key"]["sk"] for c in self.table.update_calls], ["p2"])
+        self.assertEqual(self.table.items["p1"]["categories"], {"ISS"})
+        self.assertEqual(self.table.items["p2"]["categories"], {"ISS", "space"})
+
+    def test_rename_via_categories_alias_decodes_percent_encoded_name(self):
+        self.use({"sk": "p1", "categories": {"still life", "münchen"}, "ready": True})
+        resp = self.call("PUT", "/api/admin/categories/still%20life", {"newName": "tabletop"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]),
+                         {"renamed": 1, "from": "still life", "to": "tabletop"})
+        self.assertEqual(self.table.items["p1"]["categories"], {"münchen", "tabletop"})
+
+    def test_delete_removes_tag_and_attribute_when_emptied_keeping_description(self):
+        self.use({"sk": "p1", "categories": {"nature"}, "description": "Trees #nature", "ready": True})
+        resp = self.call("DELETE", "/api/admin/tags/nature")
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"removed": 1, "category": "nature"})
+        self.assertNotIn("categories", self.table.items["p1"])
+        self.assertEqual(self.table.items["p1"]["description"], "Trees #nature")
+
+    def test_delete_via_categories_alias_is_fold_insensitive(self):
+        self.use(
+            {"sk": "p1", "categories": {"München", "forest"}, "ready": True},
+            {"sk": "p2", "categories": {"urban"}, "ready": True},
+        )
+        resp = self.call("DELETE", "/api/admin/categories/m%C3%BCnchen")
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"removed": 1, "category": "münchen"})
+        self.assertEqual(self.table.items["p1"]["categories"], {"forest"})
+        self.assertEqual(self.table.items["p2"]["categories"], {"urban"})
+
+
 class ConfigTest(unittest.TestCase):
     def test_config_cognito_uris_point_at_admin(self):
         resp = handler._route("GET", "/api/config", {}, None)

@@ -794,14 +794,16 @@ def _rename_tag(name: str, body: dict) -> dict:
     for p in _all_photos():
         # The catalog shows one entry per fold key, so move every stored
         # spelling variant ("iss", "ISS"), not just the exact string.
-        hits = {t for t in p.get("categories", set()) if _fold(t) == old_key}
+        stored = set(p.get("categories", set()))
+        hits = {t for t in stored if _fold(t) == old_key}
         if not hits or hits == {new}:
             continue
-        key = {"pk": PHOTO_PK, "sk": p["sk"]}
+        # One SET on a single path: DynamoDB rejects DELETE + ADD on the
+        # same attribute in one expression (overlapping document paths).
         _ddb.update_item(
-            Key=key,
-            UpdateExpression="DELETE categories :old ADD categories :new",
-            ExpressionAttributeValues={":old": hits, ":new": {new}},
+            Key={"pk": PHOTO_PK, "sk": p["sk"]},
+            UpdateExpression="SET categories = :cats",
+            ExpressionAttributeValues={":cats": (stored - hits) | {new}},
         )
         count += 1
     return _response(200, {"renamed": count, "from": old, "to": new})

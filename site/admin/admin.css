@@ -379,3 +379,15 @@ main.admin-main {
 [hidden] {
   display: none !important;
 }
+
+.tag-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0 0.5rem 0.4rem 0;
+}
+
+#tag-rename-merge-warning {
+  color: var(--fg-muted);
+  font-size: 0.85rem;
+}
