@@ -22,6 +22,9 @@ const ID_1 = "1".repeat(64);
 const ID_2 = "2".repeat(64);
 const ID_3 = "3".repeat(64);
 
+const REAL_SET_TIMEOUT = globalThis.setTimeout;
+const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
+
 const GLOBAL_NAMES = [
   "fetch",
   "localStorage",
@@ -33,6 +36,8 @@ const GLOBAL_NAMES = [
   "document",
   "window",
   "L",
+  "setTimeout",
+  "clearTimeout",
 ];
 
 const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection"];
@@ -328,6 +333,9 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("tag-rename-merge-warning", { hidden: true });
   add("tag-rename-cancel");
   add("tag-rename-save", { text: "Save" });
+  add("admin-help-modal", { hidden: true });
+  add("admin-help-modal-title");
+  add("admin-help-close");
   return els;
 }
 
@@ -356,8 +364,20 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
     assignCalls: [],
     els: buildDom(signedIn, { tagBar }),
     windowListeners: {},
+    timers: new Set(),
   };
-  const doc = { readyState: "complete", getElementById: (id) => env.els[id] ?? null };
+  const docListeners = {};
+  const doc = {
+    readyState: "complete",
+    getElementById: (id) => env.els[id] ?? null,
+    addEventListener: (type, fn) => (docListeners[type] ||= []).push(fn),
+    removeEventListener() {},
+    dispatch(type, extra = {}) {
+      const ev = makeEvent(type, extra.target ?? doc, extra);
+      for (const fn of (docListeners[type] || []).slice()) fn.call(doc, ev);
+      return ev;
+    },
+  };
   const win = {
     addEventListener: (type, fn) => (env.windowListeners[type] ||= []).push(fn),
     removeEventListener() {},
@@ -392,6 +412,19 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
   });
   setGlobal("document", doc);
   setGlobal("window", win);
+  const currentEnv = env;
+  setGlobal("setTimeout", (fn, ms, ...args) => {
+    const id = REAL_SET_TIMEOUT(() => {
+      currentEnv.timers.delete(id);
+      fn(...args);
+    }, ms);
+    currentEnv.timers.add(id);
+    return id;
+  });
+  setGlobal("clearTimeout", (id) => {
+    currentEnv.timers.delete(id);
+    REAL_CLEAR_TIMEOUT(id);
+  });
   if (signedIn) env.local.setItem("oc.tokens", JSON.stringify({ id_token: TOKEN }));
 }
 
@@ -399,7 +432,7 @@ async function settle() {
   let idle = 0;
   let last = -1;
   while (idle < 4) {
-    await new Promise((r) => setTimeout(r, 8));
+    await new Promise((r) => REAL_SET_TIMEOUT(r, 8));
     idle = env.pending === 0 && env.calls.length === last ? idle + 1 : 0;
     last = env.calls.length;
   }
@@ -584,6 +617,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (env?.timers) {
+    for (const id of env.timers) REAL_CLEAR_TIMEOUT(id);
+    env.timers.clear();
+  }
   Date.now = saved.dateNow;
   for (const name of GLOBAL_NAMES) {
     if (saved[name]) Object.defineProperty(globalThis, name, saved[name]);
@@ -2048,7 +2085,7 @@ const GPS_MSG = "Enter both latitude and longitude as numbers (lat -90..90, lng 
 const UP_FIELDS = ["upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng"];
 
 // Exact markup of one pre-upload tag chip.
-const upChip = (t) => `<span class="chip">#${t} <button type="button" data-action="remove-upload-tag" data-tag="${t}">×</button></span>`;
+const upChip = (t) => `<span class="chip">#${t} <button type="button" data-action="remove-upload-tag" data-tag="${t}" aria-label="Remove tag ${t}">×</button></span>`;
 const jpg = (content, name) => new File([content], name, { type: "image/jpeg" });
 
 // Types `text` into #upload-tag-input and presses Enter; returns the keydown event.
@@ -4061,4 +4098,66 @@ test("admin-ux-wiring #45: a 401 during Retry expires the session, closes the mo
   assert.equal(env.local.getItem("oc.tokens"), null);
   assert.ok(signInFocused());
   assert.equal(el("dashboard-error").innerHTML, SESSION_MSG);
+});
+
+test("admin-a11y-shortcuts #1: Backspace on empty tag inputs removes the last chip and chips carry accessible remove labels", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, { categories: ["nature", "alps"] })], tags: [], collections: [] }));
+  // Meta modal tag input
+  await openEdit(ID_A);
+  assert.ok(el("meta-chips").innerHTML.includes('aria-label="Remove tag nature"'));
+  assert.ok(el("meta-chips").innerHTML.includes('aria-label="Remove tag alps"'));
+  el("meta-tag-input").value = "";
+  el("meta-tag-input").dispatch("keydown", { key: "Backspace" });
+  assert.ok(el("meta-chips").innerHTML.includes("#nature"));
+  assert.ok(!el("meta-chips").innerHTML.includes("#alps"));
+
+  // Non-empty input does not remove chips on Backspace
+  el("meta-tag-input").value = "x";
+  el("meta-tag-input").dispatch("keydown", { key: "Backspace" });
+  assert.ok(el("meta-chips").innerHTML.includes("#nature"));
+
+  // Upload tag input
+  el("upload-tag-input").value = "dawn";
+  el("upload-tag-input").dispatch("keydown", { key: "Enter" });
+  el("upload-tag-input").value = "mist";
+  el("upload-tag-input").dispatch("keydown", { key: "Enter" });
+  el("upload-tag-input").value = "";
+  el("upload-tag-input").dispatch("keydown", { key: "Backspace" });
+  assert.ok(el("upload-chips").innerHTML.includes("#dawn"));
+  assert.ok(!el("upload-chips").innerHTML.includes("#mist"));
+});
+
+test("admin-a11y-shortcuts #2: u, n, r, and ? shortcuts work when signed in and outside inputs", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)], tags: [], collections: [] }));
+  const docTarget = { tagName: "BODY" };
+
+  // ? toggles help modal
+  document.dispatch("keydown", { key: "?", target: docTarget });
+  assert.equal(el("admin-help-modal").hidden, false);
+  // u ignored while modal is open
+  const beforeClicks = el("upload-file-input").clickCalls;
+  document.dispatch("keydown", { key: "u", target: docTarget });
+  assert.equal(el("upload-file-input").clickCalls, beforeClicks);
+  document.dispatch("keydown", { key: "?", target: docTarget });
+  assert.equal(el("admin-help-modal").hidden, true);
+
+  // u triggers file input click
+  document.dispatch("keydown", { key: "u", target: docTarget });
+  assert.equal(el("upload-file-input").clickCalls, beforeClicks + 1);
+
+  // Ignored when target is an INPUT
+  document.dispatch("keydown", { key: "n", target: { tagName: "INPUT" } });
+  assert.equal(el("collection-modal").hidden, true);
+
+  // n opens new collection modal
+  document.dispatch("keydown", { key: "n", target: docTarget });
+  assert.equal(el("collection-modal").hidden, false);
+  el("collection-cancel").dispatch("click");
+  assert.equal(el("collection-modal").hidden, true);
+
+  // r refreshes dashboard
+  const beforeFetches = calls("GET", "/api/admin/photos").length;
+  document.dispatch("keydown", { key: "r", target: docTarget });
+  await settle();
+  assert.equal(calls("GET", "/api/admin/photos").length, beforeFetches + 1);
 });

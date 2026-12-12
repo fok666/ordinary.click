@@ -443,7 +443,7 @@ test("admin-ux-wiring #1: index.html carries the dialog roles, banners, retry bu
   assert.match(zone, /role="button"/);
   assert.match(zone, /tabindex="0"/);
   assert.match(zone, /aria-label="Upload photos"/);
-  assert.ok(enclosed(html, "admin-dropzone", "</section>").includes("Supports JPEG, PNG, WebP, AVIF"));
+  assert.ok(enclosed(html, "admin-dropzone", "</section>").includes("Supports JPEG, PNG, WebP, GIF, AVIF (max 25 MiB)"));
 });
 
 test("admin-ux-wiring #2: admin.css has the focus, disabled, status, banner and token rules", () => {
@@ -509,4 +509,24 @@ test("admin markup and css include #photos-filter-bar, collection cover thumbnai
   assert.match(css, /\.collection-cover-placeholder/);
   assert.match(css, /\.ai-pending-badge/);
   assert.match(css, /\.photos-filter-bar/);
+});
+
+test("admin-a11y-mobile: accessible labels, help modal dialog, and 640px mobile stylesheet rules exist", () => {
+  const html = read("index.html");
+  assert.match(openingTag(html, "auth-nav").tag, /aria-label="Account"/);
+  assert.match(openingTag(html, "meta-tag-input").tag, /aria-label="Add tag"/);
+  assert.match(openingTag(html, "upload-tag-input").tag, /aria-label="Add tag"/);
+  assert.match(openingTag(html, "meta-lat").tag, /aria-label="Latitude"/);
+  assert.match(openingTag(html, "meta-lng").tag, /aria-label="Longitude"/);
+  assert.match(openingTag(html, "upload-lat").tag, /aria-label="Latitude"/);
+  assert.match(openingTag(html, "upload-lng").tag, /aria-label="Longitude"/);
+  const help = openingTag(html, "admin-help-modal").tag;
+  assert.match(help, /role="dialog"/);
+  assert.match(help, /aria-modal="true"/);
+  assert.match(help, /aria-labelledby="admin-help-modal-title"/);
+  assert.ok(openingTag(html, "admin-help-modal-title"), "#admin-help-modal-title exists");
+  assert.ok(openingTag(html, "admin-help-close"), "#admin-help-close exists");
+  const css = read("admin.css");
+  assert.match(css, /@media\s*\(max-width:\s*640px\)/);
+  assert.match(css, /header\.admin-header[\s\S]*flex-wrap:\s*wrap/);
 });

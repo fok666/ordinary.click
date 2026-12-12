@@ -21,6 +21,7 @@ import { foldTag } from "./tag-rules.js";
 import { esc, SESSION_EXPIRED, errorText, isUnauthorized, showBanner, clearBanner, runBusy } from "./feedback.js";
 import { createModal } from "./modal.js";
 import { createUploadBatch } from "./upload-batch.js";
+import { createPendingPoller } from "./pending-poll.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -97,7 +98,28 @@ const tagRenameModal = createModal({
   onClose: () => clearBanner($("tag-rename-error")),
   focusAfterClose,
 });
+const helpModal = createModal({
+  el: $("admin-help-modal"),
+  cancel: $("admin-help-close"),
+  initialFocus: $("admin-help-modal-title"),
+  focusAfterClose,
+});
+const allModals = [uploadModal, metaModal, collectionModal, tagRenameModal, helpModal];
+const anyModalOpen = () => allModals.some((m) => m.isOpen);
 const batch = createUploadBatch({ list: $("upload-list"), upload: uploadFile });
+const pendingPoller = createPendingPoller({
+  onPoll: async () => {
+    if (!isLoggedIn()) {
+      pendingPoller.stop();
+      return;
+    }
+    if (anyModalOpen()) {
+      pendingPoller.sync(true);
+      return;
+    }
+    await loadAdminDashboard();
+  },
+});
 
 // A 401 or a client-side expired token: drop the tokens, render the signed-out view, tell the owner where they are.
 function expireSession() {
@@ -278,7 +300,7 @@ function renderTags(tags) {
 
 function chipsHtml(tags, removeAction) {
   return [...tags]
-    .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="${removeAction}" data-tag="${esc(t)}">×</button></span>`)
+    .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="${removeAction}" data-tag="${esc(t)}" aria-label="Remove tag ${esc(t)}">×</button></span>`)
     .join("");
 }
 
@@ -358,6 +380,8 @@ export async function loadAdminDashboard() {
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
     activeTagFilter = "";
+    pendingPoller.stop();
+    if (helpModal.isOpen) helpModal.close();
     clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
@@ -386,7 +410,9 @@ export async function loadAdminDashboard() {
     renderTags(catalogTags);
     uploadLocationPicker.refreshRecents();
     loadedOnce = true;
+    pendingPoller.sync(photos.some((p) => !p.ready && !p.processingError));
   } catch (err) {
+    pendingPoller.stop();
     console.error("Failed to load dashboard", err);
     if (isUnauthorized(err)) {
       expireSession();
@@ -676,15 +702,24 @@ async function deleteTag(name, control) {
 // ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
-// Commits a tag input's pending text on Enter, "," or blur.
-function onTagEntry(inputId, commit) {
+// Commits a tag input's pending text on Enter, "," or blur; Backspace on empty removes the last tag.
+function onTagEntry(inputId, commit, removeLast) {
   $(inputId).addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === ",") {
       e.preventDefault();
       commit();
+    } else if (e.key === "Backspace" && !$(inputId).value && removeLast) {
+      removeLast();
     }
   });
   $(inputId).addEventListener("blur", commit);
+}
+
+function popLastTag(set, render) {
+  const last = [...set].pop();
+  if (!last) return;
+  set.delete(last);
+  render();
 }
 
 // Delegated click: handlers[action](dataset) for the nearest [data-action] control.
@@ -747,7 +782,7 @@ delegate("upload-chips", {
     renderUploadChips();
   },
 });
-onTagEntry("upload-tag-input", commitUploadTag);
+onTagEntry("upload-tag-input", commitUploadTag, () => popLastTag(uploadTags, renderUploadChips));
 $("upload-meta-clear").addEventListener("click", clearUploadMeta);
 
 $("admin-dropzone").addEventListener("click", () => requireSession() && $("upload-file-input").click());
@@ -765,7 +800,7 @@ $("upload-file-input").addEventListener("change", () => {
 });
 $("btn-new-collection").addEventListener("click", () => openCollectionModal($("btn-new-collection")));
 
-onTagEntry("meta-tag-input", commitTagInput);
+onTagEntry("meta-tag-input", commitTagInput, () => popLastTag(editingTags, renderChips));
 $("meta-form").addEventListener("submit", saveMeta);
 $("collection-form").addEventListener("submit", saveCollection);
 $("collection-cover-picker")?.addEventListener("click", onCoverPickerClick);
@@ -790,6 +825,33 @@ window.addEventListener("drop", (e) => {
   dragDepth = 0;
   $("drag-drop-overlay").hidden = true;
   uploadFiles(e.dataTransfer?.files || []);
+});
+
+document.addEventListener?.("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || !isLoggedIn()) return;
+  const tag = (e.target?.tagName || "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+  if (e.key === "?") {
+    if (helpModal.isOpen) {
+      e.preventDefault();
+      helpModal.close();
+    } else if (!anyModalOpen()) {
+      e.preventDefault();
+      helpModal.open(document.activeElement);
+    }
+    return;
+  }
+  if (anyModalOpen()) return;
+  if (e.key === "u") {
+    e.preventDefault();
+    if (requireSession()) $("upload-file-input").click();
+  } else if (e.key === "n") {
+    e.preventDefault();
+    openCollectionModal($("btn-new-collection"));
+  } else if (e.key === "r") {
+    e.preventDefault();
+    loadAdminDashboard();
+  }
 });
 
 // Init promise: handleAuthRedirect, then loadAdminDashboard.
