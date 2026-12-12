@@ -104,6 +104,7 @@ class FakeEl {
   constructor(id, { hidden = false, value = "", html = "", select = false, text = "" } = {}) {
     this.id = id;
     this.hidden = hidden;
+    this.className = "";
     this._value = value;
     this._html = html;
     this._explicit = null;
@@ -215,7 +216,7 @@ function mustFind(html, action, id) {
 
 // Cards in #photos-grid: { id, html } in document order.
 function photoCards(html) {
-  const re = /<div class="photo-card" data-id="([^"]*)">/g;
+  const re = /<div class="photo-card(?: selected)?" data-id="([^"]*)">/g;
   const hits = [...html.matchAll(re)];
   return hits.map((m, i) => ({
     id: unescapeHtml(m[1]),
@@ -230,7 +231,7 @@ function uploadEntries(html) {
   }));
 }
 
-function buildDom(signedIn) {
+function buildDom(signedIn, { tagBar = true } = {}) {
   const els = {};
   const add = (id, opts) => (els[id] = new FakeEl(id, opts));
   add("auth-nav");
@@ -247,6 +248,11 @@ function buildDom(signedIn) {
   add("upload-meta-clear");
   add("collections-list", { html: "Loading collections…" });
   add("tags-list", { html: "Loading tags…" });
+  // #tag-bar starts visible, opposite to the signed-out state the dashboard must set.
+  if (tagBar) {
+    add("tag-bar", { hidden: false });
+    els["tag-bar"].className = "tag-bar";
+  }
   add("photos-grid", { html: "Loading catalog…" });
   add("upload-modal", { hidden: true });
   add("upload-list");
@@ -308,7 +314,7 @@ function makeServer({ photos = [], tags = [], collections = [] } = {}) {
 }
 
 // opts: signedIn, href, routes (extra / overriding "<METHOD> <url>" -> response | fn(init)), confirmAnswer.
-function installFakes({ signedIn = true, href = "https://ordinary.click/admin/", routes = {}, confirmAnswer = true } = {}) {
+function installFakes({ signedIn = true, href = "https://ordinary.click/admin/", routes = {}, confirmAnswer = true, tagBar = true } = {}) {
   env = {
     calls: [],
     pending: 0,
@@ -318,7 +324,7 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
     alertCalls: [],
     confirmCalls: [],
     assignCalls: [],
-    els: buildDom(signedIn),
+    els: buildDom(signedIn, { tagBar }),
     windowListeners: {},
   };
   const doc = { readyState: "complete", getElementById: (id) => env.els[id] ?? null };
@@ -2895,4 +2901,365 @@ test("admin-location-modal #13: a search still in flight when the save closes th
   assert.equal(calls("PUT", `/api/admin/photos/${ID_A}`).length, 1);
   assert.equal(el("meta-modal").hidden, true);
   assert.equal(el("meta-location-results").innerHTML, "");
+});
+
+// ---------------------------------------------------------------------------
+// Batch tag bar wiring (admin-batch-tagging #1-#10, #13)
+// ---------------------------------------------------------------------------
+// A click/keydown target: a plain object whose closest(sel) answers from `map` ("self" = the target itself).
+function target(map, props = {}) {
+  const t = { ...props };
+  t.closest = (sel) => (sel in map ? (map[sel] === "self" ? t : map[sel]) : null);
+  return t;
+}
+
+const selectBox = (id) => target({ ".photo-select": "self", ".photo-card": { dataset: { id } } });
+const tileTagDel = (id, name) =>
+  target({ ".tile-tag-del": "self", ".tile-tag": { dataset: { name } }, ".photo-card": { dataset: { id } } });
+const paletteChip = (name) => target({ ".tag-chip": { dataset: { name } } });
+const newTagInput = (value) => target({ ".tag-new": "self" }, { value });
+const deletePhotoClick = (id) => controlFromTag("button", { "data-action": "delete-photo", "data-id": id });
+
+const clickSelect = (id, shiftKey = false) => el("photos-grid").dispatch("click", { target: selectBox(id), shiftKey });
+
+// Types `name` into .tag-new and presses Enter on #tag-bar; returns the input target.
+function addTagChip(name) {
+  const input = newTagInput(name);
+  el("tag-bar").dispatch("keydown", { target: input, key: "Enter" });
+  return input;
+}
+
+// .tag-chip buttons rendered in #tag-bar: { cls, name } in order.
+const barChips = () =>
+  [...el("tag-bar").innerHTML.matchAll(/<button type="button" class="(tag-chip[^"]*)" data-name="([^"]*)">/g)].map((m) => ({
+    cls: m[1],
+    name: unescapeHtml(m[2]),
+  }));
+
+const chipClass = (name) => barChips().find((c) => c.name === name)?.cls;
+
+// The rendered card for `id` ({ id, html }), asserting the grid holds it.
+function cardOf(id) {
+  const card = photoCards(el("photos-grid").innerHTML).find((c) => c.id === id);
+  assert.ok(card, `a card for ${id.slice(0, 1)} is rendered`);
+  return card;
+}
+
+const cardOpening = (id) => /^<div class="[^"]*" data-id="[^"]*">/.exec(cardOf(id).html)?.[0];
+
+// Tile tag names rendered in a card, in order.
+const tileTagNames = (id) => [...cardOf(id).html.matchAll(/<span class="tile-tag" data-name="([^"]*)"/g)].map((m) => unescapeHtml(m[1]));
+
+const SELECT_BOX_HTML = '<button type="button" class="photo-select" title="Select (shift-click for a range)" aria-pressed="false">✓</button>';
+const IDLE_TEXT = "Select photos, then click a tag to paint it on";
+
+// Catalog route answering `first` on the first GET and `later` on every later one.
+function catalogSequence(first, later) {
+  let n = 0;
+  return { [`GET ${CATALOG_URL}`]: () => jsonResponse({ tags: n++ === 0 ? first : later, collections: [] }) };
+}
+
+test("admin-batch-tagging #1: signed out, #tag-bar is hidden and the grid renders no photo-select", async () => {
+  // GIVEN signed out with #tag-bar starting hidden = false
+  installFakes({ signedIn: false, routes: makeServer().routes });
+  assert.equal(el("tag-bar").hidden, false);
+
+  // WHEN admin.js is imported and ready is awaited
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN #tag-bar is hidden and the grid holds no photo-select
+  assert.equal(el("tag-bar").hidden, true);
+  assert.ok(!el("photos-grid").innerHTML.includes("photo-select"));
+});
+
+test("admin-batch-tagging #2: a ready:false photo alone keeps #tag-bar hidden and its card unchanged", async () => {
+  // GIVEN signed in with one failed photo and #tag-bar starting hidden = false
+  const server = makeServer({ photos: [photo(ID_1, { ready: false, processingError: "cannot identify image file" })] });
+  installFakes({ signedIn: true, routes: server.routes });
+  assert.equal(el("tag-bar").hidden, false);
+
+  // WHEN the dashboard finishes loading
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN #tag-bar is hidden
+  assert.equal(el("tag-bar").hidden, true);
+  // AND the failed card keeps its status line and delete control, with no selection, tile tag delete or image
+  const cards = photoCards(el("photos-grid").innerHTML);
+  assert.equal(cards.length, 1);
+  assert.ok(cards[0].html.includes('<p class="photo-status">cannot identify image file</p>'));
+  assert.equal(mustFind(cards[0].html, "delete-photo", ID_1).tagName, "BUTTON");
+  assert.ok(!cards[0].html.includes("photo-select"));
+  assert.ok(!cards[0].html.includes("tile-tag-del"));
+  assert.ok(!cards[0].html.includes("<img"));
+});
+
+test("admin-batch-tagging #3: ready cards render a select toggle and escaped tile tags, failed cards neither", async () => {
+  // GIVEN two ready photos with hashtag/stored tags, one failed photo and one with a markup-like tag
+  const server = makeServer({
+    photos: [
+      photo(ID_1, { categories: ["Nature"], tags: ["Nature", "sunlight"], description: "Pine #sunlight" }),
+      photo(ID_2, { categories: [], tags: ["fog"], description: "Morning #fog" }),
+      photo(ID_3, { ready: false, processingError: "cannot identify image file" }),
+      photo(ID_A, { categories: ['<i>"x"</i>'] }),
+    ],
+  });
+
+  // WHEN the dashboard finishes loading
+  await bootSignedIn(server);
+
+  // THEN four cards render in order
+  const cards = photoCards(el("photos-grid").innerHTML);
+  assert.deepEqual(cards.map((c) => c.id), [ID_1, ID_2, ID_3, ID_A]);
+  // AND ID_1 has an unselected toggle and its stored tag with a remove button, but no hashtag-only tile tag
+  assert.ok(cards[0].html.includes(SELECT_BOX_HTML));
+  assert.ok(
+    cards[0].html.includes(
+      '<span class="tile-tag" data-name="Nature" title="Select every photo tagged “Nature”">Nature<button type="button" class="tile-tag-del" aria-label="Remove Nature">×</button></span>',
+    ),
+  );
+  assert.ok(!cards[0].html.includes('data-name="sunlight"'));
+  // AND ID_2 shows the untagged placeholder
+  assert.ok(cards[1].html.includes('<div class="tile-tags"><span class="tile-tags-empty">untagged</span></div>'));
+  // AND the failed card has no toggle and no tile tag remove button
+  assert.ok(!cards[2].html.includes("photo-select"));
+  assert.ok(!cards[2].html.includes("tile-tag-del"));
+  // AND the markup-like tag is escaped
+  assert.ok(cards[3].html.includes('data-name="&lt;i&gt;&quot;x&quot;&lt;/i&gt;"'));
+  assert.ok(!cards[3].html.includes("<i>"));
+});
+
+test("admin-batch-tagging #4: the palette is built from the ready photos' stored tags in catalog spelling and sorted", async () => {
+  // GIVEN a catalog with Nature, café and a hashtag-only sunlight, and two photos storing nature/Alpine and cafe
+  const server = makeServer({
+    photos: [
+      photo(ID_1, { categories: ["nature", "Alpine"], description: "Pine #sunlight" }),
+      photo(ID_2, { categories: ["cafe"] }),
+    ],
+    tags: [
+      { name: "Nature", count: 2 },
+      { name: "café", count: 1 },
+      { name: "sunlight", count: 1 },
+    ],
+  });
+
+  // WHEN the dashboard finishes loading
+  await bootSignedIn(server);
+
+  // THEN #tag-bar is visible with the idle count line and palette
+  assert.equal(el("tag-bar").hidden, false);
+  const html = el("tag-bar").innerHTML;
+  assert.ok(html.includes('<span class="tag-bar-count">Select photos, then click a tag to paint it on</span>'));
+  assert.ok(html.includes('<div class="tag-palette idle">'));
+  // AND the chips are sorted, use catalog spelling, are all off and exclude the hashtag-only name
+  const chips = barChips();
+  assert.deepEqual(chips.map((c) => c.name), ["Alpine", "café", "Nature"]);
+  assert.deepEqual(chips.map((c) => c.cls), ["tag-chip off", "tag-chip off", "tag-chip off"]);
+});
+
+test("admin-batch-tagging #5: a shift-click on #photos-grid selects the ready photos between the anchor and the target", async () => {
+  // GIVEN four photos where B is not ready and A's toggle was clicked
+  const server = makeServer({ photos: [photo(ID_A), photo(ID_B, { ready: false }), photo(ID_C), photo(ID_D)] });
+  await bootSignedIn(server);
+  clickSelect(ID_A);
+
+  // WHEN D's toggle receives a shift-click
+  clickSelect(ID_D, true);
+
+  // THEN A, C and D are selected and pressed
+  for (const id of [ID_A, ID_C, ID_D]) {
+    assert.ok(cardOf(id).html.startsWith('<div class="photo-card selected"'), `${id.slice(0, 1)} selected`);
+    assert.ok(cardOf(id).html.includes('aria-pressed="true"'), `${id.slice(0, 1)} pressed`);
+  }
+  // AND B keeps a plain card without a toggle
+  assert.ok(cardOf(ID_B).html.startsWith('<div class="photo-card"'));
+  assert.ok(!cardOf(ID_B).html.includes("photo-select"));
+  // AND #tag-bar counts three photos
+  assert.ok(el("tag-bar").innerHTML.includes("3 photos selected"));
+});
+
+test("admin-batch-tagging #6: painting a chip PUTs only {categories} for changed photos, then refreshes tiles, chips and #tags-list", async () => {
+  // GIVEN two selected photos, only ID_1 already tagged Nature, and PUT for ID_2 still pending
+  const server = makeServer({
+    photos: [
+      photo(ID_1, { categories: ["Nature"], ai_tags: ["forest"], description: "Pine #sunlight" }),
+      photo(ID_2, { categories: ["Alpine"] }),
+    ],
+  });
+  const pending = deferred();
+  await bootSignedIn(server, {
+    ...catalogSequence(
+      [{ name: "Alpine", count: 1 }, { name: "Nature", count: 1 }],
+      [{ name: "Alpine", count: 1 }, { name: "Nature", count: 2 }],
+    ),
+    [`PUT /api/admin/photos/${ID_2}`]: () => pending.promise,
+  });
+  clickSelect(ID_1);
+  clickSelect(ID_2);
+
+  // WHEN the Nature chip is clicked and async work is flushed
+  el("tag-bar").dispatch("click", { target: paletteChip("Nature") });
+  await flush();
+
+  // THEN while the PUT is pending the bar is busy
+  assert.equal(el("tag-bar").className, "tag-bar busy");
+
+  // WHEN the PUT resolves and the dashboard settles
+  pending.resolve(jsonResponse({ id: ID_2, categories: ["Alpine", "Nature"] }));
+  await settle();
+
+  // THEN exactly one PUT went to ID_2 with the auth header and a categories-only body
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, `/api/admin/photos/${ID_2}`);
+  assert.equal(header(puts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { categories: ["Alpine", "Nature"] });
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_1}`).length, 0);
+  // AND the bar is idle again with the Nature chip on and ID_2's tile showing Nature
+  assert.equal(el("tag-bar").className, "tag-bar");
+  assert.ok(cardOf(ID_2).html.includes('<span class="tile-tag" data-name="Nature"'));
+  assert.equal(chipClass("Nature"), "tag-chip on");
+  // AND both cards stay selected
+  assert.ok(cardOf(ID_1).html.startsWith('<div class="photo-card selected"'));
+  assert.ok(cardOf(ID_2).html.startsWith('<div class="photo-card selected"'));
+  // AND photos were not re-fetched while the catalog was fetched twice and #tags-list shows the new count
+  assert.equal(calls("GET", "/api/admin/photos").length, 1);
+  assert.equal(calls("GET", CATALOG_URL).length, 2);
+  assert.ok(el("tags-list").innerHTML.includes("#Nature (2)"));
+});
+
+test("admin-batch-tagging #7: a paint stops at the first failed PUT, alerts, keeps the selection and still refreshes the catalog", async () => {
+  // GIVEN three untagged photos, a Nature chip added with nothing selected, then all three selected
+  const server = makeServer({ photos: [photo(ID_1), photo(ID_2), photo(ID_3)], tags: [] });
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ id: ID_1, categories: ["Nature"], tags: ["Nature"] }),
+    [`PUT /api/admin/photos/${ID_2}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
+  });
+  addTagChip("Nature");
+  clickSelect(ID_3);
+  clickSelect(ID_1);
+  clickSelect(ID_2);
+
+  // WHEN the Nature chip is clicked and the dashboard settles
+  el("tag-bar").dispatch("click", { target: paletteChip("Nature") });
+  await settle();
+
+  // THEN the PUT for ID_1 precedes the PUT for ID_2 and none goes to ID_3
+  const first = indexOfLast((c) => c.method === "PUT" && c.url === `/api/admin/photos/${ID_1}`);
+  const second = indexOfLast((c) => c.method === "PUT" && c.url === `/api/admin/photos/${ID_2}`);
+  assert.ok(first >= 0 && second > first, "PUT ID_1 precedes PUT ID_2");
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_3}`).length, 0);
+  // AND one alert names the failure
+  assert.deepEqual(env.alertCalls, ["Tag update failed: 500 Internal Server Error"]);
+  // AND the catalog was refreshed once more because one PUT succeeded
+  assert.equal(calls("GET", CATALOG_URL).length, 2);
+  // AND the bar is idle, all three cards stay selected, ID_1 shows Nature and the chip is partial
+  assert.equal(el("tag-bar").className, "tag-bar");
+  for (const id of [ID_1, ID_2, ID_3]) assert.ok(cardOf(id).html.startsWith('<div class="photo-card selected"'), id.slice(0, 1));
+  assert.ok(tileTagNames(ID_1).includes("Nature"));
+  assert.equal(chipClass("Nature"), "tag-chip partial");
+});
+
+test("admin-batch-tagging #8: Enter in .tag-new strips the #, paints the new tag onto the selection and refreshes #tags-list", async () => {
+  // GIVEN ID_1 (Nature) selected and a PUT that echoes the sent categories
+  const server = makeServer({ photos: [photo(ID_1, { categories: ["Nature"] })] });
+  await bootSignedIn(server, {
+    ...catalogSequence([{ name: "Nature", count: 1 }], [{ name: "Nature", count: 1 }, { name: "sunset", count: 1 }]),
+    [`PUT /api/admin/photos/${ID_1}`]: (init) => jsonResponse({ categories: JSON.parse(init.body).categories }),
+  });
+  clickSelect(ID_1);
+
+  // WHEN "#sunset" is entered in .tag-new and the dashboard settles
+  const input = newTagInput("#sunset");
+  el("tag-bar").dispatch("keydown", { target: input, key: "Enter" });
+  await settle();
+
+  // THEN the input is cleared and one PUT carries both categories
+  assert.equal(input.value, "");
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { categories: ["Nature", "sunset"] });
+  // AND ID_1 shows the new tile tag and the chip is last and on
+  assert.ok(tileTagNames(ID_1).includes("sunset"));
+  const chips = barChips();
+  assert.equal(chips.at(-1)?.name, "sunset");
+  assert.equal(chips.at(-1)?.cls, "tag-chip on");
+  // AND the catalog was refreshed and #tags-list offers renaming the new tag
+  assert.equal(calls("GET", CATALOG_URL).length, 2);
+  assert.ok(hasNamedControl(el("tags-list").innerHTML, "rename-tag", "sunset"));
+});
+
+test("admin-batch-tagging #9: removing a tile tag PUTs that photo alone while the bar is busy and keeps the selection", async () => {
+  // GIVEN ID_1 (Nature, Alpine) and ID_2 (Nature) with ID_2 selected and ID_1's PUT pending
+  const server = makeServer({
+    photos: [photo(ID_1, { categories: ["Nature", "Alpine"] }), photo(ID_2, { categories: ["Nature"] })],
+  });
+  const pending = deferred();
+  await bootSignedIn(server, { [`PUT /api/admin/photos/${ID_1}`]: () => pending.promise });
+  clickSelect(ID_2);
+
+  // WHEN the remove button of ID_1's Nature tile tag is clicked and async work is flushed
+  el("photos-grid").dispatch("click", { target: tileTagDel(ID_1, "Nature") });
+  await flush();
+
+  // THEN the bar is busy while the PUT is pending
+  assert.equal(el("tag-bar").className, "tag-bar busy");
+
+  // WHEN the PUT resolves and the dashboard settles
+  pending.resolve(jsonResponse({ categories: ["Alpine"] }));
+  await settle();
+
+  // THEN exactly one PUT went to ID_1 with the remaining category
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, `/api/admin/photos/${ID_1}`);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { categories: ["Alpine"] });
+  // AND ID_1 shows only Alpine and stays unselected while ID_2 stays selected
+  assert.deepEqual(tileTagNames(ID_1), ["Alpine"]);
+  assert.equal(cardOpening(ID_1), `<div class="photo-card" data-id="${ID_1}">`);
+  assert.equal(cardOpening(ID_2), `<div class="photo-card selected" data-id="${ID_2}">`);
+  // AND the catalog was refreshed
+  assert.equal(calls("GET", CATALOG_URL).length, 2);
+});
+
+test("admin-batch-tagging #10: a full reload after a photo delete rebuilds the palette and clears the selection", async () => {
+  // GIVEN two photos, an "autumn" chip added with nothing selected, then ID_1 selected
+  const server = makeServer({ photos: [photo(ID_1), photo(ID_2)] });
+  await bootSignedIn(server, {
+    [`DELETE /api/admin/photos/${ID_2}`]: () => {
+      server.photos = server.photos.filter((p) => p.id !== ID_2);
+      return noContent();
+    },
+  });
+  addTagChip("autumn");
+  clickSelect(ID_1);
+
+  // WHEN ID_2's delete control is clicked (confirm answers true) and the dashboard settles
+  el("photos-grid").dispatch("click", { target: deletePhotoClick(ID_2) });
+  await settle();
+
+  // THEN the bar lost the autumn chip and shows the idle count
+  assert.ok(!el("tag-bar").innerHTML.includes('data-name="autumn"'));
+  assert.ok(el("tag-bar").innerHTML.includes(IDLE_TEXT));
+  // AND no card is selected
+  const html = el("photos-grid").innerHTML;
+  assert.equal(photoCards(html).length, 1);
+  assert.ok(!html.includes("photo-card selected"));
+});
+
+test("admin-batch-tagging #13: without #tag-bar in the DOM the cards still render their toggle and tile tags", async () => {
+  // GIVEN a DOM without #tag-bar and one ready photo tagged Nature
+  const server = makeServer({ photos: [photo(ID_1, { categories: ["Nature"] })] });
+  installFakes({ signedIn: true, routes: server.routes, tagBar: false });
+  assert.equal(document.getElementById("tag-bar"), null);
+
+  // WHEN admin.js is imported and the dashboard finishes loading
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN the card is the unselected markup with the toggle and the tile tag
+  assert.equal(cardOpening(ID_1), `<div class="photo-card" data-id="${ID_1}">`);
+  assert.ok(cardOf(ID_1).html.includes(SELECT_BOX_HTML));
+  assert.ok(cardOf(ID_1).html.includes('<span class="tile-tag" data-name="Nature"'));
 });

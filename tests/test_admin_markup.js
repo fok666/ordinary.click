@@ -347,3 +347,68 @@ test("admin-location-modal #3: the visitor site ships no picker styles and never
   assert.equal(readSite("styles.css").includes(".location-picker"), false);
   for (const [f, text] of texts) assert.equal(text.includes("oc.recent-locations"), false, f);
 });
+
+// ---------------------------------------------------------------------------
+// Batch tag bar markup and styles (admin-batch-tagging #11-#12)
+// ---------------------------------------------------------------------------
+test("admin-batch-tagging #11: #tag-bar sits between the Photo Catalog heading and #photos-grid in the same admin-card", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the tag bar element is searched for
+  const bar = '<div id="tag-bar" class="tag-bar" hidden></div>';
+  // THEN it occurs exactly once
+  assert.equal(html.split(bar).length - 1, 1);
+  // AND it follows the Photo Catalog heading and precedes the photos grid
+  const heading = html.indexOf("<h2>📸 Photo Catalog</h2>");
+  const at = html.indexOf(bar);
+  const grid = openingTag(html, "photos-grid");
+  assert.ok(heading >= 0, "Photo Catalog <h2> exists");
+  assert.ok(grid, "#photos-grid exists");
+  assert.ok(heading < at && at < grid.start, "heading, then #tag-bar, then #photos-grid");
+  // AND all three sit in the same <section class="admin-card">
+  const sectionStart = html.lastIndexOf('<section class="admin-card">', heading);
+  assert.ok(sectionStart >= 0, "the heading is inside an admin-card section");
+  const sectionEnd = html.indexOf("</section>", sectionStart);
+  assert.ok(grid.start < sectionEnd, "#photos-grid is inside the same section");
+});
+
+test("admin-batch-tagging #12: admin.css styles the tag bar, selection and tile tags with the admin tokens only", () => {
+  // GIVEN the admin stylesheet
+  const css = read("admin.css");
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
+  const rule = (sel) => rules.find((r) => r.sel.split(",").map((s) => s.trim()).includes(sel));
+
+  // WHEN the .tag-bar rules are located
+  const bar = rule(".tag-bar");
+  const busy = rule(".tag-bar.busy");
+  // THEN the bar is sticky below the header and the busy state disables pointer events
+  assert.ok(bar, ".tag-bar rule exists");
+  assert.match(bar.body, /(^|[;\s])position:\s*sticky\s*;?/);
+  const z = /(^|[;\s])z-index:\s*(\d+)\s*;?/.exec(bar.body);
+  assert.ok(z && Number(z[2]) < 100, "z-index below 100");
+  // AND it sticks below header.admin-header (which is top: 0, 1rem padding top and bottom), not over it
+  const top = /(^|[;\s])top:\s*(\d*\.?\d+)(rem|px)\s*;?/.exec(bar.body);
+  assert.ok(top, ".tag-bar sets a rem or px top offset");
+  const topPx = Number(top[2]) * (top[3] === "rem" ? 16 : 1);
+  assert.ok(topPx >= 64, `top offset ${top[2]}${top[3]} clears the sticky header (>= 4rem)`);
+  assert.ok(busy, ".tag-bar.busy rule exists");
+  assert.match(busy.body, /(^|[;\s])pointer-events:\s*none\s*;?/);
+
+  // AND the selection and tile tag rules exist
+  for (const sel of [".photo-select", ".photo-card.selected", ".tile-tags", ".tile-tag-del", ".tag-chip.on", ".tag-chip.partial"]) {
+    assert.ok(rule(sel), `${sel} rule exists`);
+  }
+
+  // AND none of the new rules uses the visitor-site tokens
+  const mine = rules.filter((r) => /tag-bar|tag-chip|tag-palette|tag-new|photo-select|\.selected|tile-tag/.test(r.sel));
+  assert.ok(mine.length > 0, "tag bar rules exist");
+  for (const r of mine) assert.doesNotMatch(r.body, /var\(--(surface|accent|muted)\)/, r.sel);
+  // AND every custom property they use is one of the listed admin tokens, so an undefined token fails
+  const allowed = new Set(["bg", "bg-surface", "bg-card", "fg", "fg-muted", "border", "primary", "danger", "radius-sm"]);
+  for (const r of mine) {
+    for (const m of r.body.matchAll(/var\(\s*--([\w-]+)/g)) assert.ok(allowed.has(m[1]), `${r.sel} uses undeclared or off-list token --${m[1]}`);
+  }
+
+  // AND the bare [hidden] rule is still present
+  assert.match(css, /(^|[\s,}/])\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/);
+});
