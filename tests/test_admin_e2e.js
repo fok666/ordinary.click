@@ -53,7 +53,7 @@ const IDS = [
   "tag-rename-modal", "tag-rename-title", "tag-rename-form", "tag-rename-old", "tag-rename-input",
   "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
   "upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc",
-  "upload-lat", "upload-lng", "upload-meta-clear", "tag-bar",
+  "upload-lat", "upload-lng", "upload-meta-clear", "tag-bar", "photos-filter-bar",
   "upload-location-picker", "upload-location-search", "upload-location-search-btn",
   "upload-location-attribution", "upload-location-results", "upload-location-map",
   "upload-location-map-btn", "upload-location-recent",
@@ -888,4 +888,43 @@ test("admin-upload-location-e2e #1: picking a searched place in #upload-location
   assert.equal(els["upload-location-search"].value, "");
   assert.equal(els["upload-location-map"].hidden, true);
   assert.match(els["upload-location-recent"].innerHTML, /Zürich, Switzerland/);
+});
+
+test("admin-grid-list-e2e #1: photo cards show pending AI badge, collections show cover thumbnails, and clicking a tag filters #photos-grid", async () => {
+  // GIVEN a signed-in admin against the dev server (mock_photo_1 & mock_photo_2 carry 3 ai_tags; c_travel has cover)
+  await signIn();
+
+  // THEN photo cards with ai_tags show the pending AI badge while cards without ai_tags omit it
+  assert.match(cardHtml("mock_photo_1"), /class="ai-pending-badge"[^>]*>✨ 3<\/span>/);
+  assert.match(cardHtml("mock_photo_2"), /class="ai-pending-badge"[^>]*>✨ 3<\/span>/);
+  assert.doesNotMatch(cardHtml("mock_photo_3"), /ai-pending-badge/);
+
+  // AND collections render cover thumbnails (and empty collections render the muted placeholder)
+  assert.match(els["collections-list"].innerHTML, /<img class="collection-cover-thumb" src="\/thumbs\/mock_photo_2\.jpg"/);
+  els["btn-new-collection"].dispatch("click");
+  els["collection-title"].value = "Empty Folder";
+  els["collection-desc"].value = "";
+  els["collection-form"].dispatch("submit");
+  await eventually(() => assert.match(els["collections-list"].innerHTML, /Empty Folder/), "empty collection rendered");
+  assert.match(els["collections-list"].innerHTML, /class="collection-cover-placeholder"/);
+
+  // WHEN clicking the #water tag badge in #tags-list
+  const badgeTarget = {
+    textContent: "#water (1)",
+    closest: (sel) => (sel === ".tag-badge" ? badgeTarget : null),
+  };
+  els["tags-list"].dispatch("click", { target: badgeTarget });
+
+  // THEN #photos-filter-bar activates and #photos-grid shows only mock_photo_3
+  assert.equal(els["photos-filter-bar"].hidden, false);
+  assert.match(els["photos-filter-bar"].innerHTML, /#water/);
+  assert.match(els["photos-filter-bar"].innerHTML, /\(1 of 6\)/);
+  assert.ok(els["photos-grid"].innerHTML.includes('data-id="mock_photo_3"'));
+  assert.ok(!els["photos-grid"].innerHTML.includes('data-id="mock_photo_1"'));
+
+  // AND clicking Clear filter restores all 6 photos
+  els["photos-filter-bar"].dispatch("click", { target: control({ dataset: { action: "clear-tag-filter" } }) });
+  assert.equal(els["photos-filter-bar"].hidden, true);
+  assert.ok(els["photos-grid"].innerHTML.includes('data-id="mock_photo_1"'));
+  assert.ok(els["photos-grid"].innerHTML.includes('data-id="mock_photo_3"'));
 });

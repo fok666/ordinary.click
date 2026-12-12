@@ -277,6 +277,7 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("upload-meta-clear");
   add("collections-list", { html: "Loading collections…" });
   add("tags-list", { html: "Loading tags…" });
+  add("photos-filter-bar", { hidden: true });
   // #tag-bar starts visible, opposite to the signed-out state the dashboard must set.
   if (tagBar) {
     add("tag-bar", { hidden: false });

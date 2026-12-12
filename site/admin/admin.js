@@ -132,6 +132,7 @@ const jsonRequest = (method, body) => ({
 let photos = [];
 let collections = [];
 let catalogTags = []; // catalog tags from the last dashboard load
+let activeTagFilter = ""; // fold-compared tag filter for #photos-grid; "" = all
 let coverChoices = []; // ready member photos of the collection being edited
 let coverChoice = ""; // selected cover photo id; "" = Auto
 let uploadTags = new Set(); // pre-upload tags; page memory only
@@ -160,6 +161,9 @@ const tileTagsHtml = (p) =>
     : `<span class="tile-tags-empty">untagged</span>`;
 
 function photoCardHtml(p) {
+  const aiBadge = p.ai_tags?.length
+    ? `<span class="ai-pending-badge" title="Pending AI tag suggestions">\u2728 ${p.ai_tags.length}</span>`
+    : "";
   const actions = `<div class="photo-actions">
         <button type="button" class="ghost sm" data-action="edit-photo" data-id="${esc(p.id)}">Edit</button>
         <button type="button" class="danger sm" data-action="delete-photo" data-id="${esc(p.id)}">Delete</button>
@@ -169,6 +173,7 @@ function photoCardHtml(p) {
       <p class="photo-status">${esc(p.processingError || "Pending processing")}</p>
       <div class="photo-info">
         <p class="photo-desc">${esc(p.description || "No description")}</p>
+        ${aiBadge}
         <div class="photo-meta-tags">${(p.tags || []).map((t) => `<span class="tag-badge">#${esc(t)}</span>`).join("")}</div>
       </div>
       ${actions}
@@ -180,16 +185,36 @@ function photoCardHtml(p) {
       <img src="${esc(p.thumb)}" alt="${esc(p.description || p.id)}" loading="lazy" />
       <div class="photo-info">
         <p class="photo-desc">${esc(p.description || "No description")}</p>
+        ${aiBadge}
         <div class="tile-tags">${tileTagsHtml(p)}</div>
       </div>
       ${actions}
     </div>`;
 }
 
+function visiblePhotos() {
+  if (!activeTagFilter) return photos;
+  const key = foldTag(activeTagFilter);
+  return photos.filter((p) => (p.tags || p.categories || []).some((t) => foldTag(t) === key));
+}
+
+function renderFilterBar(shownCount) {
+  const bar = $("photos-filter-bar");
+  if (!bar) return;
+  bar.hidden = !activeTagFilter;
+  bar.innerHTML = activeTagFilter
+    ? `<span>Filtering by <strong>#${esc(activeTagFilter)}</strong> (${shownCount} of ${photos.length})</span><button type="button" class="ghost sm" data-action="clear-tag-filter">Clear filter</button>`
+    : "";
+}
+
 function renderPhotos() {
-  $("photos-grid").innerHTML = photos.length
-    ? photos.map(photoCardHtml).join("")
-    : mutedNote("No photos found. Drop files above to upload!");
+  const shown = visiblePhotos();
+  renderFilterBar(shown.length);
+  $("photos-grid").innerHTML = shown.length
+    ? shown.map(photoCardHtml).join("")
+    : activeTagFilter
+      ? mutedNote(`No photos tagged #${esc(activeTagFilter)}.`)
+      : mutedNote("No photos found. Drop files above to upload!");
 }
 
 async function refreshTagsList() {
@@ -225,11 +250,14 @@ const tagBar = tagBarEl
 
 function renderCollections() {
   $("collections-list").innerHTML = collections.length
-    ? collections.map((c) => `<div style="display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0; border-bottom: 1px solid var(--border);">
-      <div>
-        <strong>${esc(c.title)}</strong>
-        <span style="font-size: 0.8rem; color: var(--fg-muted); margin-left: 0.5rem;">(${c.count || 0} photos)</span>
-        ${c.description ? `<p style="font-size: 0.85rem; color: var(--fg-muted);">${esc(c.description)}</p>` : ""}
+    ? collections.map((c) => `<div class="collection-row">
+      <div class="collection-row-main">
+        ${c.cover ? `<img class="collection-cover-thumb" src="${esc(c.cover)}" alt="" loading="lazy" />` : `<span class="collection-cover-placeholder" aria-hidden="true"></span>`}
+        <div>
+          <strong>${esc(c.title)}</strong>
+          <span style="font-size: 0.8rem; color: var(--fg-muted); margin-left: 0.5rem;">(${c.count || 0} photos)</span>
+          ${c.description ? `<p style="font-size: 0.85rem; color: var(--fg-muted);">${esc(c.description)}</p>` : ""}
+        </div>
       </div>
       <div style="display: flex; gap: 0.5rem;">
         <button type="button" class="ghost sm" data-action="edit-collection" data-id="${esc(c.id)}">Edit</button>
@@ -329,10 +357,12 @@ export async function loadAdminDashboard() {
   const loggedIn = isLoggedIn();
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
+    activeTagFilter = "";
     clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
     $("tags-list").innerHTML = "";
+    renderFilterBar(0);
     tagBar.reset();
     $("photos-grid").innerHTML = mutedNote("Please sign in above to manage photos, uploads, and collections.");
     return;
@@ -346,6 +376,9 @@ export async function loadAdminDashboard() {
     photos = adminPhotos.photos || [];
     collections = catalog.collections || [];
     catalogTags = catalog.tags || [];
+    if (activeTagFilter && !catalogTags.some((t) => foldTag(t.name) === foldTag(activeTagFilter))) {
+      activeTagFilter = "";
+    }
     tagBar.load(photos, catalogTags);
     renderPhotos();
     renderCollections();
@@ -681,6 +714,21 @@ delegate("collections-list", {
 delegate("tags-list", {
   "rename-tag": (d, c) => openTagRename(d.name, c),
   "delete-tag": (d, c) => deleteTag(d.name, c),
+});
+$("tags-list").addEventListener("click", (e) => {
+  if (e.target.closest?.("[data-action]")) return;
+  const badge = e.target.closest?.(".tag-badge");
+  if (!badge) return;
+  const m = /^#(.+?)\s+\(\d+\)$/.exec((badge.textContent || "").trim());
+  if (!m) return;
+  activeTagFilter = foldTag(activeTagFilter) === foldTag(m[1]) ? "" : m[1];
+  renderPhotos();
+});
+delegate("photos-filter-bar", {
+  "clear-tag-filter": () => {
+    activeTagFilter = "";
+    renderPhotos();
+  },
 });
 delegate("dashboard-error", {
   "retry-dashboard": () => loadAdminDashboard(),
