@@ -54,6 +54,9 @@ const IDS = [
   "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
   "upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc",
   "upload-lat", "upload-lng", "upload-meta-clear", "tag-bar",
+  "upload-location-picker", "upload-location-search", "upload-location-search-btn",
+  "upload-location-attribution", "upload-location-results", "upload-location-map",
+  "upload-location-map-btn", "upload-location-recent",
   "dashboard-error", "meta-error", "collection-error", "tag-rename-error", "upload-retry",
   "upload-modal-title", "meta-modal-title", "meta-save", "collection-save",
 ];
@@ -841,4 +844,48 @@ test("admin-batch-tagging-e2e #2: an inline tag removal PUTs that photo alone an
   assert.equal(photo.latitude, 47.378);
   assert.equal(photo.longitude, 8.54);
   assert.deepEqual(alerts, []);
+});
+
+test("admin-upload-location-e2e #1: picking a searched place in #upload-location-picker attaches GPS on upload and records it in recent locations", async () => {
+  // GIVEN a signed-in admin and a Nominatim stub returning Zurich
+  await signIn();
+  nominatimBody = [{ display_name: "Zürich, Switzerland", lat: "47.3744489", lon: "8.5410422" }];
+
+  // WHEN the admin searches in #upload-location-search, picks the result, and uploads a photo
+  els["upload-location-search"].value = "Zurich";
+  els["upload-location-search-btn"].dispatch("click");
+  await eventually(() => assert.match(els["upload-location-results"].innerHTML, /Zürich, Switzerland/), "upload search results");
+  els["upload-location-results"].dispatch("click", {
+    target: control({
+      dataset: { action: "pick-place", name: "Zürich, Switzerland", lat: "47.3744489", lng: "8.5410422" },
+    }),
+  });
+  assert.equal(els["upload-lat"].value, "47.374449");
+  assert.equal(els["upload-lng"].value, "8.541042");
+
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xaa]);
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  els["upload-file-input"].files = [new File([new Uint8Array(bytes)], "zurich.jpg", { type: "image/jpeg" })];
+  els["upload-file-input"].dispatch("change");
+
+  // THEN the uploaded photo persists the picked GPS coordinates and oc.recent-locations records Zürich
+  await eventually(() => {
+    assert.match(els["upload-list"].innerHTML, /<p class="upload-ok">[^<]*zurich\.jpg/);
+    assert.ok(els["photos-grid"].innerHTML.includes(`<div class="photo-card" data-id="${hash}">`), "uploaded photo-card");
+  }, "uploaded photo with picked GPS");
+  const photo = await adminPhoto(hash);
+  assert.ok(photo, "uploaded photo stored");
+  assert.equal(photo.latitude, 47.374449);
+  assert.equal(photo.longitude, 8.541042);
+  const recents = JSON.parse(localStorage.getItem("oc.recent-locations") || "[]");
+  assert.equal(recents[0]?.name, "Zürich, Switzerland");
+  assert.match(els["upload-location-recent"].innerHTML, /Zürich, Switzerland/);
+
+  // AND clicking Clear resets search/results/coords while keeping recent chips available
+  els["upload-meta-clear"].dispatch("click");
+  assert.equal(els["upload-lat"].value, "");
+  assert.equal(els["upload-lng"].value, "");
+  assert.equal(els["upload-location-search"].value, "");
+  assert.equal(els["upload-location-map"].hidden, true);
+  assert.match(els["upload-location-recent"].innerHTML, /Zürich, Switzerland/);
 });

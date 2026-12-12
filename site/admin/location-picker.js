@@ -4,7 +4,7 @@ import { createPlaceSearch } from "./place-search.js";
 import { createMiniMap } from "./location-map.js";
 import { loadRecents, pushRecent, RECENT_MAX } from "./recent-locations.js";
 
-export function createLocationPicker({ els, esc, storage, search = {} }) {
+export function createLocationPicker({ els, esc, storage, search = {}, pickerSelector = "#meta-location-picker" }) {
   let touched = false;
 
   function renderResults(items) {
@@ -74,7 +74,7 @@ export function createLocationPicker({ els, esc, storage, search = {} }) {
   els.lat.addEventListener("input", onCoordInput);
   els.lng.addEventListener("input", onCoordInput);
   els.modal.addEventListener("click", (e) => {
-    if (!e.target?.closest?.("#meta-location-picker")) els.results.innerHTML = "";
+    if (!e.target?.closest?.(pickerSelector)) els.results.innerHTML = "";
   });
 
   function reset() {
@@ -91,12 +91,14 @@ export function createLocationPicker({ els, esc, storage, search = {} }) {
       reset();
       renderRecents();
     },
+    refreshRecents: renderRecents,
     reset,
     recordSave(lat, lng) {
       const a = parseFloat(lat);
       const b = parseFloat(lng);
       if (touched && Number.isFinite(a) && Number.isFinite(b)) {
         pushRecent(storage, { name: els.search.value, lat: a, lng: b });
+        renderRecents();
       }
     },
   };

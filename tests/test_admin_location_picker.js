@@ -563,3 +563,41 @@ test("reset drops an in-flight search and a held trigger", withEnv(async (env) =
   assert.ok(!env.fetches.some((f) => f.url === GENEVA_URL));
   assert.equal(env.els.results.innerHTML, "");
 }));
+
+test("custom pickerSelector controls outside-click dismissal and recordSave refreshes recent chips", async () => {
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => void store.set(k, String(v)),
+  };
+  const els = {
+    modal: new FakeEl(),
+    search: new FakeEl(),
+    searchBtn: new FakeEl(),
+    results: new FakeEl(),
+    lat: new FakeEl(),
+    lng: new FakeEl(),
+    mapBtn: new FakeEl(),
+    map: new FakeEl({ hidden: true }),
+    recent: new FakeEl(),
+  };
+  const picker = createLocationPicker({ els, esc, storage, pickerSelector: "#upload-location-picker" });
+  els.results.innerHTML = "<li>Zurich</li>";
+
+  // Clicking inside #upload-location-picker keeps results open
+  els.modal.dispatch("click", { target: { closest: (sel) => (sel === "#upload-location-picker" ? {} : null) } });
+  assert.equal(els.results.innerHTML, "<li>Zurich</li>");
+
+  // Clicking outside #upload-location-picker clears results
+  els.modal.dispatch("click", { target: { closest: () => null } });
+  assert.equal(els.results.innerHTML, "");
+
+  // recordSave persists and immediately updates recent chips
+  els.lat.value = "47.3769";
+  els.lat.dispatch("input");
+  els.lng.value = "8.5417";
+  els.lng.dispatch("input");
+  els.search.value = "Zürich";
+  picker.recordSave("47.3769", "8.5417");
+  assert.match(els.recent.innerHTML, /Zürich/);
+});
