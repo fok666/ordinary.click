@@ -321,7 +321,7 @@ test("admin-location-modal #2: admin.css styles the picker with isolation, z-ind
   // GIVEN the admin stylesheet
   const css = read("admin.css");
   // WHEN the picker rules are located
-  const rule = (sel) => new RegExp(`(^|[\\s,}])${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css);
+  const rule = (sel) => new RegExp(`(^|[\\s,}])${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css);
   const map = rule(".location-picker-map");
   const results = rule(".location-results");
   // THEN the map rule isolates and sets its height, the results rule sets z-index 50

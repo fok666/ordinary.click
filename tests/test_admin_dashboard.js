@@ -2549,7 +2549,7 @@ test("admin-upload-meta-panel #24: the already-in-gallery line escapes the filen
 // ---------------------------------------------------------------------------
 const NOMINATIM_HOST = "nominatim.openstreetmap.org";
 const nominatim = (q) => `https://${NOMINATIM_HOST}/search?format=json&q=${q}&limit=5&addressdetails=0`;
-const nominatimCalls = () => env.calls.filter((c) => c.url.includes(NOMINATIM_HOST));
+const nominatimCalls = () => env.calls.filter((c) => c.url.startsWith(`https://${NOMINATIM_HOST}/`));
 const RECENTS_KEY = "oc.recent-locations";
 const ZURICH = { latitude: 47.3769, longitude: 8.5417 };
 const GENEVA = { latitude: 46.2044, longitude: 6.1432 };
