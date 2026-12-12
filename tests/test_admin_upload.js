@@ -121,3 +121,84 @@ test("uploadFile: rejects with the status when the S3 POST is not ok", async () 
     (err) => err instanceof Error && err.message.includes("403"),
   );
 });
+
+function presignBody() {
+  return JSON.parse(env.fetchCalls.find((c) => c.url === "/api/admin/uploads").init.body);
+}
+
+test("uploadFile: calls metaFor once with the hash and merges its fields into the presign body", async () => {
+  installFakes(204);
+  const file = new File(["x"], "sunset.jpg", { type: "image/jpeg" });
+  const metaArgs = [];
+  const metaFor = (...args) => {
+    metaArgs.push(args);
+    return {
+      categories: ["nature"],
+      collectionId: "c_travel",
+      description: "Dawn #mist",
+      latitude: 46.5197,
+      longitude: 7.9597,
+    };
+  };
+
+  await uploadFile(file, metaFor);
+
+  assert.deepEqual(metaArgs, [[HASH_OF_X]]);
+  assert.deepEqual(presignBody(), {
+    hash: HASH_OF_X,
+    filename: "sunset.jpg",
+    contentType: "image/jpeg",
+    categories: ["nature"],
+    collectionId: "c_travel",
+    description: "Dawn #mist",
+    latitude: 46.5197,
+    longitude: 7.9597,
+  });
+  assert.equal(env.fetchCalls.length, 2);
+  const s3 = env.fetchCalls[1];
+  assert.equal(s3.url, S3_URL);
+  assert.deepEqual([...s3.init.body.keys()], ["key", "policy", "file"]);
+});
+
+test("uploadFile: zero latitude and longitude from metaFor are kept in the body", async () => {
+  installFakes(204);
+  const file = new File(["x"], "equator.jpg", { type: "image/jpeg" });
+
+  await uploadFile(file, () => ({ latitude: 0, longitude: 0 }));
+
+  assert.deepEqual(presignBody(), {
+    hash: HASH_OF_X,
+    filename: "equator.jpg",
+    contentType: "image/jpeg",
+    latitude: 0,
+    longitude: 0,
+  });
+});
+
+test("uploadFile: metaFor returning {} sends exactly the Slice 1 body", async () => {
+  installFakes(204);
+  const file = new File(["x"], "old.jpg", { type: "image/jpeg" });
+
+  await uploadFile(file, () => ({}));
+
+  assert.deepEqual(presignBody(), {
+    hash: HASH_OF_X,
+    filename: "old.jpg",
+    contentType: "image/jpeg",
+  });
+});
+
+test("uploadFile: no metaFor sends exactly the Slice 1 body and still POSTs to S3", async () => {
+  installFakes(204);
+  const file = new File(["x"], "sunset.jpg", { type: "image/jpeg" });
+
+  await uploadFile(file);
+
+  assert.deepEqual(presignBody(), {
+    hash: HASH_OF_X,
+    filename: "sunset.jpg",
+    contentType: "image/jpeg",
+  });
+  assert.equal(env.fetchCalls.length, 2);
+  assert.equal(env.fetchCalls[1].url, S3_URL);
+});

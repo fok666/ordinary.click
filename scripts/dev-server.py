@@ -55,8 +55,8 @@ _HASH_RE = re.compile(r"^[a-f0-9]{64}$")
 _NAME_RE = re.compile(r"^[^\W_][\w .-]{0,63}$")
 _TAG_ROUTE_RE = re.compile(r"^/api/admin/(?:tags|categories)/([^/]+)$")
 _HASHTAG_RE = re.compile(r"(?<![&\w])#([^\W_](?:[\w.-]*[^\W_])?)")
-# hash -> (ext, filename) remembered from the presign for the receiver.
-PENDING_UPLOADS: dict[str, tuple[str, str]] = {}
+# hash -> {ext, filename, meta} remembered from the presign for the receiver.
+PENDING_UPLOADS: dict[str, dict[str, Any]] = {}
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE_DIR = os.path.join(REPO_ROOT, "site")
@@ -255,6 +255,44 @@ def _effective_tags(p: dict[str, Any]) -> list[str]:
             keys.add(key)
             tags.append(t)
     return tags
+
+
+def _upload_meta(body: dict[str, Any]) -> dict[str, Any]:
+    """Valid pre-upload metadata from a presign body (mirrors production rules)."""
+    meta: dict[str, Any] = {}
+    cats = body.get("categories")
+    if isinstance(cats, list):
+        seen: list[str] = []
+        for c in cats:
+            if isinstance(c, str) and c.strip() and c not in seen:
+                seen.append(c)
+        if seen:
+            meta["categories"] = seen
+    coll = body.get("collectionId")
+    if isinstance(coll, str) and coll:
+        meta["collectionId"] = coll
+    if isinstance(body.get("description"), str):
+        meta["description"] = body["description"]
+    lat, lng = body.get("latitude"), body.get("longitude")
+    if (all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (lat, lng))
+            and -90 <= lat <= 90 and -180 <= lng <= 180):
+        meta["latitude"], meta["longitude"] = lat, lng
+    return meta
+
+
+def _apply_upload_meta(photo: dict[str, Any], meta: dict[str, Any]) -> None:
+    """Merge pre-upload metadata into a photo (production's create-or-merge upsert)."""
+    cats = photo.setdefault("categories", [])
+    keys = {_fold(c) for c in cats}
+    for c in meta.get("categories", []):
+        if _fold(c) not in keys:
+            keys.add(_fold(c))
+            cats.append(c)
+    for k in ("description", "collectionId", "latitude", "longitude"):
+        if k in meta:
+            photo[k] = meta[k]
+    photo["tags"] = _effective_tags(photo)
+    photo["updatedAt"] = int(time.time())
 
 
 def _catalog_tags() -> list[dict[str, Any]]:
@@ -488,10 +526,13 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             photo_id = urllib.parse.parse_qs(parsed.query).get("id", [""])[0]
             if not _HASH_RE.match(photo_id):
                 return self._send_json({"error": "invalid or missing content hash"}, 400)
-            ext, filename = PENDING_UPLOADS.pop(photo_id, ("jpg", f"{photo_id}.jpg"))
-            if not any(p["id"] == photo_id for p in MOCK_PHOTOS):
+            pending = PENDING_UPLOADS.pop(photo_id, {})
+            ext = pending.get("ext", "jpg")
+            filename = pending.get("filename", f"{photo_id}.jpg")
+            photo = next((p for p in MOCK_PHOTOS if p["id"] == photo_id), None)
+            if photo is None:
                 now = int(time.time())
-                MOCK_PHOTOS.append({
+                photo = {
                     "id": photo_id,
                     "url": f"/images/{photo_id}.{ext}",
                     "thumb": f"/thumbs/{photo_id}.{ext}",
@@ -504,7 +545,9 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                     "createdAt": now,
                     "updatedAt": now,
                     "filename": filename,
-                })
+                }
+                MOCK_PHOTOS.append(photo)
+            _apply_upload_meta(photo, pending.get("meta", {}))
             self.send_response(204)
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
@@ -521,7 +564,11 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             if content_type not in CONTENT_TYPE_EXT:
                 return self._send_json({"error": "unsupported content type"}, 400)
             ext = CONTENT_TYPE_EXT[content_type]
-            PENDING_UPLOADS[photo_hash] = (ext, str(body.get("filename") or f"{photo_hash}.{ext}"))
+            PENDING_UPLOADS[photo_hash] = {
+                "ext": ext,
+                "filename": str(body.get("filename") or f"{photo_hash}.{ext}"),
+                "meta": _upload_meta(body),
+            }
             return self._send_json({
                 "id": photo_hash,
                 "key": f"originals/{photo_hash}.{ext}",
