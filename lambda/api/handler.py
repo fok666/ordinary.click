@@ -348,12 +348,10 @@ def _collections_from(photos: list[dict], coll_items: list[dict]) -> list[dict]:
         cid = c["sk"]
         mem = sorted(members.get(cid, []))
         ready_mem = [m for m in mem if m[3]]
-        cover = None
-        cover_id = c.get("coverPhotoId")
-        if cover_id:
-            cover = next((m[2] for m in mem if m[1] == cover_id), None)
-        if not cover and ready_mem:
-            cover = ready_mem[0][2]
+        # The stored cover counts only while it is still a ready member.
+        stored = next((m for m in ready_mem if m[1] == c.get("coverPhotoId")), None)
+        chosen = stored or (ready_mem[0] if ready_mem else None)
+        cover = chosen[2] if chosen else None
         result.append({
             "id": cid,
             "title": str(c.get("title", cid)),
@@ -361,6 +359,7 @@ def _collections_from(photos: list[dict], coll_items: list[dict]) -> list[dict]:
             "count": len(ready_mem),
             "cover": _thumb_url(cover) if cover else None,
             "coverFallback": _display_url(cover) if cover else None,
+            "coverPhotoId": stored[1] if stored else None,
         })
     result.sort(key=lambda x: x["title"].lower())
     return result
@@ -410,10 +409,12 @@ def _collection_detail(cid: str) -> dict | None:
     photos = _all_photos()
     mem = [p for p in photos if p.get("collectionId") == safe]
     mem.sort(key=lambda p: (not p.get("ready"), int(p.get("collectionOrder", 0)), p["sk"]))
+    cover_id = citem.get("coverPhotoId")
     return {
         "id": safe,
         "title": str(citem.get("title", safe)),
         "description": str(citem.get("description", "")) or None,
+        "coverPhotoId": cover_id if any(p["sk"] == cover_id and p.get("ready") for p in mem) else None,
         "images": [_photo_public(p) for p in mem],
     }
 
@@ -794,14 +795,16 @@ def _rename_tag(name: str, body: dict) -> dict:
     for p in _all_photos():
         # The catalog shows one entry per fold key, so move every stored
         # spelling variant ("iss", "ISS"), not just the exact string.
-        hits = {t for t in p.get("categories", set()) if _fold(t) == old_key}
+        stored = set(p.get("categories", set()))
+        hits = {t for t in stored if _fold(t) == old_key}
         if not hits or hits == {new}:
             continue
-        key = {"pk": PHOTO_PK, "sk": p["sk"]}
+        # One SET on a single path: DynamoDB rejects DELETE + ADD on the
+        # same attribute in one expression (overlapping document paths).
         _ddb.update_item(
-            Key=key,
-            UpdateExpression="DELETE categories :old ADD categories :new",
-            ExpressionAttributeValues={":old": hits, ":new": {new}},
+            Key={"pk": PHOTO_PK, "sk": p["sk"]},
+            UpdateExpression="SET categories = :cats",
+            ExpressionAttributeValues={":cats": (stored - hits) | {new}},
         )
         count += 1
     return _response(200, {"renamed": count, "from": old, "to": new})

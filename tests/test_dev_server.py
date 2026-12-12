@@ -336,5 +336,505 @@ class AiTagsParityTest(DevServerTestCase):
         self.assertEqual(photo["ai_tags"], ["conifer", "pine", "wilderness"])
 
 
+def _photo(pid, categories, description="", ready=True):
+    """A mock photo whose stored tags and effective tags start consistent."""
+    tags = list(categories)
+    seen = {t.casefold() for t in tags}
+    for word in description.split():
+        if word.startswith("#") and word[1:].casefold() not in seen:
+            seen.add(word[1:].casefold())
+            tags.append(word[1:])
+    return {
+        "id": pid,
+        "categories": list(categories),
+        "tags": tags,
+        "description": description,
+        "ready": ready,
+    }
+
+
+def _by_id(pid):
+    return next(p for p in dev_server.MOCK_PHOTOS if p["id"] == pid)
+
+
+def _catalog_tags(response):
+    """Project catalog tags to name/count/hidden, hidden only when true."""
+    out = []
+    for t in response.json()["tags"]:
+        row = {"name": t["name"], "count": t["count"]}
+        if t.get("hidden"):
+            row["hidden"] = True
+        out.append(row)
+    return out
+
+
+class BulkTagParityTest(DevServerTestCase):
+    def test_rename_merges_fold_variants_across_all_photos_and_updates_catalog(self):
+        self.set_photos(
+            [
+                _photo("p1", ["ISS", "space"], "Orbit #iss", ready=True),
+                _photo("p2", ["iss", "night"], "", ready=False),
+                _photo("p3", ["Night"], "", ready=True),
+            ]
+        )
+        r = send("PUT", "/api/admin/tags/iss", {"newName": "night"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 2, "from": "iss", "to": "night"})
+        p1, p2 = _by_id("p1"), _by_id("p2")
+        self.assertIn("night", p1["categories"])
+        self.assertIn("space", p1["categories"])
+        self.assertNotIn("ISS", p1["categories"])
+        self.assertIn("iss", p1["tags"])
+        self.assertEqual(p2["categories"], ["night"])
+        cat = send("GET", "/api/catalog")
+        self.assertEqual(cat.status, 200)
+        self.assertEqual(
+            _catalog_tags(cat),
+            [
+                {"name": "iss", "count": 1, "hidden": True},
+                {"name": "night", "count": 2},
+                {"name": "space", "count": 1, "hidden": True},
+            ],
+        )
+        self.assertEqual(cat.json()["totals"]["photos"], 2)
+
+    def test_catalog_counts_ready_photos_only_and_unhides_first_tag(self):
+        self.set_photos(
+            [
+                _photo("q1", ["coffee", "still-life"], "Cup #morning", ready=True),
+                _photo("q2", ["draft"], "", ready=False),
+            ]
+        )
+        r = send("GET", "/api/catalog")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(
+            _catalog_tags(r),
+            [
+                {"name": "coffee", "count": 1},
+                {"name": "morning", "count": 1, "hidden": True},
+                {"name": "still-life", "count": 1, "hidden": True},
+            ],
+        )
+        totals = r.json()["totals"]
+        self.assertEqual(totals["photos"], 1)
+        self.assertEqual(totals["tags"], 3)
+
+    def test_delete_drops_stored_tag_but_hashtag_survives_in_tags(self):
+        self.set_photos([_photo("p1", ["nature", "forest"], "Trees #nature #sunlight")])
+        r = send("DELETE", "/api/admin/tags/nature")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"removed": 1, "category": "nature"})
+        p1 = _by_id("p1")
+        self.assertEqual(p1["categories"], ["forest"])
+        self.assertEqual(p1["description"], "Trees #nature #sunlight")
+        for t in ("forest", "nature", "sunlight"):
+            self.assertIn(t, p1["tags"])
+
+    def test_rename_to_same_name_is_a_noop(self):
+        before = [list(p["categories"]) for p in dev_server.MOCK_PHOTOS]
+        r = send("PUT", "/api/admin/tags/nature", {"newName": "nature"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 0})
+        self.assertEqual([list(p["categories"]) for p in dev_server.MOCK_PHOTOS], before)
+
+    def test_rename_rejects_invalid_new_name(self):
+        r = send("PUT", "/api/admin/tags/nature", {"newName": "---"})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": "invalid category name(s)"})
+        self.assertEqual(_by_id("mock_photo_1")["categories"], ["nature", "forest"])
+
+    def test_delete_rejects_invalid_name(self):
+        r = send("DELETE", "/api/admin/tags/---")
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": "invalid category name"})
+
+    def test_categories_alias_rename_with_encoded_space(self):
+        self.set_photos([_photo("p1", ["still life", "münchen"])])
+        r = send("PUT", "/api/admin/categories/still%20life", {"newName": "tabletop"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 1, "from": "still life", "to": "tabletop"})
+        cats = _by_id("p1")["categories"]
+        self.assertIn("münchen", cats)
+        self.assertIn("tabletop", cats)
+        self.assertNotIn("still life", cats)
+
+    def test_categories_alias_delete_with_encoded_unicode(self):
+        self.set_photos([_photo("p1", ["münchen"])])
+        r = send("DELETE", "/api/admin/categories/m%C3%BCnchen")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"removed": 1, "category": "münchen"})
+        self.assertEqual(_by_id("p1")["categories"], [])
+
+    def test_delete_matches_by_fold_and_recomputes_tags(self):
+        self.set_photos([_photo("p1", ["München", "forest"])])
+        r = send("DELETE", "/api/admin/tags/m%C3%BCnchen")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"removed": 1, "category": "münchen"})
+        p1 = _by_id("p1")
+        self.assertEqual(p1["categories"], ["forest"])
+        self.assertEqual(p1["tags"], ["forest"])
+
+    def test_delete_matches_accent_only_variant(self):
+        self.set_photos([_photo("p1", ["Munchen", "forest"])])
+        r = send("DELETE", "/api/admin/tags/m%C3%BCnchen")
+        self.assertEqual(r.json(), {"removed": 1, "category": "münchen"})
+        self.assertEqual(_by_id("p1")["categories"], ["forest"])
+
+    def test_rename_matches_accent_only_variant(self):
+        self.set_photos([_photo("p1", ["Munchen"]), _photo("p2", ["forest"])])
+        r = send("PUT", "/api/admin/tags/m%C3%BCnchen", {"newName": "munich"})
+        self.assertEqual(r.json(), {"renamed": 1, "from": "münchen", "to": "munich"})
+        self.assertEqual(_by_id("p1")["categories"], ["munich"])
+        self.assertEqual(_by_id("p1")["tags"], ["munich"])
+        self.assertEqual(_by_id("p2")["categories"], ["forest"])
+
+    def test_decomposed_names_are_normalized_to_nfc(self):
+        nfd = "mu\u0308nchen"
+        nfc = "m\u00fcnchen"
+        self.set_photos([_photo("p1", ["forest"])])
+        r = send("PUT", "/api/admin/tags/forest", {"newName": nfd})
+        self.assertEqual(r.json(), {"renamed": 1, "from": "forest", "to": nfc})
+        self.assertEqual(_by_id("p1")["categories"], [nfc])
+        r = send("DELETE", "/api/admin/tags/mu%CC%88nchen")
+        self.assertEqual(r.json(), {"removed": 1, "category": nfc})
+        self.assertEqual(_by_id("p1")["categories"], [])
+
+    def test_rename_skips_photo_already_holding_exact_new_spelling(self):
+        self.set_photos([_photo("p1", ["Night"]), _photo("p2", ["night"])])
+        r = send("PUT", "/api/admin/tags/night", {"newName": "Night"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 1, "from": "night", "to": "Night"})
+        self.assertEqual(_by_id("p1")["categories"], ["Night"])
+        self.assertEqual(_by_id("p2")["categories"], ["Night"])
+
+    def test_rename_onto_description_hashtag_keeps_stored_spelling_once(self):
+        self.set_photos([_photo("p1", ["x"], "#iss")])
+        r = send("PUT", "/api/admin/tags/x", {"newName": "ISS"})
+        self.assertEqual(r.json(), {"renamed": 1, "from": "x", "to": "ISS"})
+        p1 = _by_id("p1")
+        self.assertEqual(p1["categories"], ["ISS"])
+        self.assertEqual(p1["tags"], ["ISS"])
+
+
+_COVER_KEYS = ("count", "coverPhotoId", "cover", "coverFallback")
+_ABSENT = "<absent>"
+
+
+def _cover_view(row):
+    """Project a collection row to its cover keys; a missing key reads as <absent>."""
+    return {k: row.get(k, _ABSENT) for k in _COVER_KEYS}
+
+
+def _listed(response, key, coll_id):
+    rows = response.json()[key]
+    return next(c for c in rows if c["id"] == coll_id)
+
+
+TRAVEL_SEEDED = {
+    "count": 3,
+    "coverPhotoId": "mock_photo_2",
+    "cover": "/thumbs/mock_photo_2.jpg",
+    "coverFallback": "/images/mock_photo_2.jpg",
+}
+WATER_SEEDED = {
+    "count": 1,
+    "coverPhotoId": None,
+    "cover": "/thumbs/mock_photo_3.jpg",
+    "coverFallback": "/images/mock_photo_3.jpg",
+}
+TRAVEL_FIRST_MEMBER = {
+    "count": 3,
+    "coverPhotoId": None,
+    "cover": "/thumbs/mock_photo_1.jpg",
+    "coverFallback": "/images/mock_photo_1.jpg",
+}
+
+
+class CollectionCoverParityTest(DevServerTestCase):
+    def _travel(self):
+        return next(c for c in dev_server.MOCK_COLLECTIONS if c["id"] == "c_travel")
+
+    def test_seeded_catalog_and_collections_list_cover_and_count(self):
+        for path, key in (("/api/catalog", "collections"), ("/api/collections", "collections")):
+            r = send("GET", path)
+            self.assertEqual(r.status, 200)
+            self.assertEqual(_cover_view(_listed(r, key, "c_travel")), TRAVEL_SEEDED, path)
+            self.assertEqual(_cover_view(_listed(r, key, "c_water")), WATER_SEEDED, path)
+
+    def test_put_cover_persists_and_is_listed_everywhere(self):
+        r = send(
+            "PUT",
+            "/api/admin/collections/c_travel",
+            {"title": "Urban Exploration", "description": "City walks", "coverPhotoId": "mock_photo_5"},
+        )
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json().get("coverPhotoId", _ABSENT), "mock_photo_5")
+        expected = {
+            "count": 3,
+            "coverPhotoId": "mock_photo_5",
+            "cover": "/thumbs/mock_photo_5.jpg",
+            "coverFallback": "/images/mock_photo_5.jpg",
+        }
+        for path in ("/api/catalog", "/api/collections"):
+            listing = send("GET", path)
+            self.assertEqual(_cover_view(_listed(listing, "collections", "c_travel")), expected, path)
+        detail = send("GET", "/api/collections/c_travel")
+        self.assertEqual(detail.status, 200)
+        self.assertEqual(detail.json().get("coverPhotoId", _ABSENT), "mock_photo_5")
+
+    def test_put_null_cover_clears_to_first_member(self):
+        self._travel()["coverPhotoId"] = "mock_photo_5"
+        r = send("PUT", "/api/admin/collections/c_travel", {"title": "Urban Exploration", "coverPhotoId": None})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json().get("coverPhotoId", _ABSENT), None)
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(_cover_view(_listed(listing, "collections", "c_travel")), TRAVEL_FIRST_MEMBER)
+
+    def test_post_collection_returns_201_with_empty_cover_view(self):
+        with mock.patch.object(dev_server.time, "time", return_value=1700000000):
+            r = send("POST", "/api/admin/collections", {"title": "Empty Set", "description": ""})
+        self.assertEqual(r.status, 201)
+        body = r.json()
+        self.assertEqual(body.get("id"), "c_1700000000")
+        expected = {"count": 0, "coverPhotoId": None, "cover": None, "coverFallback": None}
+        self.assertEqual(_cover_view(body), expected)
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(_cover_view(_listed(listing, "collections", "c_1700000000")), expected)
+
+    def test_unready_cover_photo_falls_back_to_first_ready_member(self):
+        self._travel()["coverPhotoId"] = "mock_photo_5"
+        _by_id("mock_photo_5")["ready"] = False
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(
+            _cover_view(_listed(listing, "collections", "c_travel")),
+            {
+                "count": 2,
+                "coverPhotoId": None,
+                "cover": "/thumbs/mock_photo_1.jpg",
+                "coverFallback": "/images/mock_photo_1.jpg",
+            },
+        )
+        detail = send("GET", "/api/collections/c_travel")
+        self.assertEqual(detail.status, 200)
+        self.assertEqual(detail.json().get("coverPhotoId", _ABSENT), None)
+
+    def test_put_accepts_64_hex_cover_id(self):
+        photo = {
+            "id": H1,
+            "url": f"/images/{H1}.jpg",
+            "thumb": f"/thumbs/{H1}.jpg",
+            "ready": True,
+            "collectionId": "c_travel",
+            "categories": [],
+            "tags": [],
+            "description": "",
+        }
+        self.set_photos([photo])
+        r = send("PUT", "/api/admin/collections/c_travel", {"coverPhotoId": H1})
+        self.assertEqual(r.status, 200)
+        body = r.json()
+        self.assertEqual(body.get("coverPhotoId", _ABSENT), H1)
+        self.assertEqual(body.get("cover", _ABSENT), f"/thumbs/{H1}.jpg")
+
+    def test_put_unknown_cover_id_is_stored_as_null(self):
+        r = send("PUT", "/api/admin/collections/c_travel", {"coverPhotoId": "not-a-photo"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json().get("coverPhotoId", _ABSENT), None)
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(_cover_view(_listed(listing, "collections", "c_travel")), TRAVEL_FIRST_MEMBER)
+
+
+HB, HC, HE = "b" * 64, "c" * 64, "e" * 64
+_MP_HEADERS = {"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"}
+
+
+class UploadMetadataParityTest(DevServerTestCase):
+    """Pre-upload metadata sent with POST /api/admin/uploads lands on the photo
+    when the mock upload receiver completes (mirrors production's upsert)."""
+
+    def setUp(self):
+        super().setUp()
+        dev_server.PENDING_UPLOADS.clear()
+        self.addCleanup(dev_server.PENDING_UPLOADS.clear)
+
+    def presign(self, photo_hash, **fields):
+        body = {"hash": photo_hash, "filename": "ridge.jpg", "contentType": "image/jpeg"}
+        body.update(fields)
+        r = send("POST", "/api/admin/uploads", body, host="localhost:8001")
+        self.assertEqual(r.status, 200)
+        return r
+
+    def receive(self, photo_hash):
+        r = send(
+            "POST",
+            f"/api/dev/mock-upload-receiver?id={photo_hash}",
+            raw_body=multipart(b"\xff\xd8\xff"),
+            headers=_MP_HEADERS,
+            host="localhost:8001",
+        )
+        self.assertEqual(r.status, 204)
+        return r
+
+    def listed(self, photo_hash):
+        r = send("GET", "/api/admin/photos", host="localhost:8001")
+        self.assertEqual(r.status, 200)
+        rows = [p for p in r.json()["photos"] if p["id"] == photo_hash]
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def seed_existing(self):
+        dev_server.MOCK_PHOTOS.append({
+            "id": HA,
+            "url": f"/images/{HA}.jpg",
+            "thumb": f"/thumbs/{HA}.jpg",
+            "categories": ["nature"],
+            "tags": ["nature", "mist"],
+            "description": "Dawn #mist",
+            "ready": True,
+            "width": 1200,
+            "height": 800,
+            "collectionId": "c_travel",
+            "latitude": 46.5197,
+            "longitude": 7.9597,
+            "createdAt": 1700000000,
+            "updatedAt": 1700000000,
+            "filename": "ridge.jpg",
+        })
+
+    def test_receiver_persists_supplied_metadata_on_new_photo(self):
+        self.presign(
+            HA,
+            categories=["nature", "alpine"],
+            collectionId="c_travel",
+            description="Dawn #mist",
+            latitude=46.5197,
+            longitude=7.9597,
+        )
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "alpine"])
+        self.assertTrue({"nature", "alpine", "mist"} <= set(photo.get("tags", [])))
+        self.assertEqual(photo.get("collectionId", _ABSENT), "c_travel")
+        self.assertEqual(photo.get("description", _ABSENT), "Dawn #mist")
+        self.assertEqual(photo.get("latitude", _ABSENT), 46.5197)
+        self.assertEqual(photo.get("longitude", _ABSENT), 7.9597)
+
+    def test_uploaded_metadata_feeds_collection_geo_and_catalog(self):
+        before = send("GET", "/api/catalog", host="localhost:8001").json()
+        self.assertEqual(next(c for c in before["collections"] if c["id"] == "c_travel")["count"], 3)
+        self.assertEqual(next(t for t in before["tags"] if t["name"] == "mist")["count"], 1)
+        self.presign(
+            HA,
+            categories=["nature", "alpine"],
+            collectionId="c_travel",
+            description="Dawn #mist",
+            latitude=46.5197,
+            longitude=7.9597,
+        )
+        self.receive(HA)
+        coll = send("GET", "/api/collections/c_travel", host="localhost:8001").json()
+        self.assertIn(HA, [p["id"] for p in coll["images"]])
+        geo = send("GET", "/api/geo", host="localhost:8001").json()
+        self.assertIn(HA, [p["id"] for p in geo["images"]])
+        after = send("GET", "/api/catalog", host="localhost:8001").json()
+        self.assertEqual(next(c for c in after["collections"] if c["id"] == "c_travel")["count"], 4)
+        self.assertEqual(next(t for t in after["tags"] if t["name"] == "mist")["count"], 2)
+
+    def test_reupload_appends_categories_and_keeps_omitted_fields(self):
+        self.seed_existing()
+        self.presign(HA, categories=["winter"])
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "winter"])
+        self.assertTrue({"nature", "winter", "mist"} <= set(photo.get("tags", [])))
+        self.assertEqual(photo.get("description", _ABSENT), "Dawn #mist")
+        self.assertEqual(photo.get("collectionId", _ABSENT), "c_travel")
+        self.assertEqual(photo.get("latitude", _ABSENT), 46.5197)
+        self.assertEqual(photo.get("longitude", _ABSENT), 7.9597)
+
+    def test_reupload_replaces_supplied_description_collection_and_gps(self):
+        self.seed_existing()
+        self.presign(
+            HA,
+            description="Second shoot #snow",
+            collectionId="c_water",
+            latitude=47.3769,
+            longitude=8.5417,
+        )
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature"])
+        self.assertIn("nature", photo.get("tags", []))
+        self.assertIn("snow", photo.get("tags", []))
+        self.assertNotIn("mist", photo.get("tags", []))
+        self.assertEqual(photo.get("description", _ABSENT), "Second shoot #snow")
+        self.assertEqual(photo.get("collectionId", _ABSENT), "c_water")
+        self.assertEqual(photo.get("latitude", _ABSENT), 47.3769)
+        self.assertEqual(photo.get("longitude", _ABSENT), 8.5417)
+
+    def test_zero_zero_coordinates_are_kept(self):
+        self.presign(HE, latitude=0, longitude=0)
+        self.receive(HE)
+        photo = self.listed(HE)
+        self.assertEqual(photo.get("latitude", _ABSENT), 0)
+        self.assertEqual(photo.get("longitude", _ABSENT), 0)
+        geo = send("GET", "/api/geo", host="localhost:8001").json()
+        self.assertIn(HE, [p["id"] for p in geo["images"]])
+
+    def test_out_of_range_latitude_pair_is_dropped(self):
+        self.presign(HB, latitude=95, longitude=7.9597)
+        self.receive(HB)
+        photo = self.listed(HB)
+        self.assertNotIn("latitude", photo)
+        self.assertNotIn("longitude", photo)
+
+    def test_partial_coordinate_pair_is_dropped(self):
+        self.presign(HC, latitude=46.5197)
+        self.receive(HC)
+        photo = self.listed(HC)
+        self.assertNotIn("latitude", photo)
+        self.assertNotIn("longitude", photo)
+
+    def test_coordinate_range_bounds_are_inclusive_and_enforced(self):
+        cases = [
+            (90, 180, True), (-90, -180, True),
+            (91, 0, False), (-91, 0, False),
+            (0, 181, False), (0, -181, False),
+        ]
+        for i, (lat, lng, kept) in enumerate(cases):
+            h = format(i + 1, "x") * 63 + "d"
+            with self.subTest(lat=lat, lng=lng):
+                self.presign(h, latitude=lat, longitude=lng)
+                self.receive(h)
+                photo = self.listed(h)
+                if kept:
+                    self.assertEqual(photo.get("latitude", _ABSENT), lat)
+                    self.assertEqual(photo.get("longitude", _ABSENT), lng)
+                else:
+                    self.assertNotIn("latitude", photo)
+                    self.assertNotIn("longitude", photo)
+
+    def test_duplicate_categories_are_case_folded_on_new_photo(self):
+        self.presign(HA, categories=["nature", "Nature", "nature", "alpine"])
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "alpine"])
+
+    def test_reupload_category_matching_stored_one_ignoring_case_is_not_added(self):
+        self.seed_existing()
+        self.presign(HA, categories=["Nature", "winter"])
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("categories", _ABSENT), ["nature", "winter"])
+
+    def test_reupload_with_invalid_pair_keeps_existing_coordinates(self):
+        self.seed_existing()
+        self.presign(HA, latitude=95, longitude=8.5417)
+        self.receive(HA)
+        photo = self.listed(HA)
+        self.assertEqual(photo.get("latitude", _ABSENT), 46.5197)
+        self.assertEqual(photo.get("longitude", _ABSENT), 7.9597)
+
+
 if __name__ == "__main__":
     unittest.main()

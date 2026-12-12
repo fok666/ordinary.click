@@ -46,8 +46,14 @@ const IDS = [
   "upload-close", "meta-modal", "meta-form", "meta-id", "meta-desc", "meta-categories", "meta-chips",
   "meta-tag-input", "meta-ai-tags-section", "meta-ai-tags-list", "meta-ai-add-all", "meta-ai-dismiss",
   "meta-collection", "meta-lat", "meta-lng", "meta-cancel",
+  "meta-location-picker", "meta-location-search", "meta-location-search-btn", "meta-location-attribution",
+  "meta-location-results", "meta-location-map", "meta-location-map-btn", "meta-location-recent",
   "collection-modal", "collection-modal-title", "collection-form", "collection-id", "collection-title",
-  "collection-desc", "collection-cancel", "drag-drop-overlay",
+  "collection-desc", "collection-cancel", "drag-drop-overlay", "collection-cover-field", "collection-cover-picker",
+  "tag-rename-modal", "tag-rename-title", "tag-rename-form", "tag-rename-old", "tag-rename-input",
+  "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
+  "upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc",
+  "upload-lat", "upload-lng", "upload-meta-clear",
 ];
 
 let saved;
@@ -55,6 +61,9 @@ let server;
 let origin;
 let els;
 let caseNo = 0;
+let alerts;
+let nominatim; // requests the in-test Nominatim stub answered, as {url, init}
+let nominatimBody;
 
 function setGlobal(name, value) {
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
@@ -154,7 +163,13 @@ function loginControl() {
 function installEnvironment() {
   els = Object.fromEntries(IDS.map((id) => [id, new FakeEl(id)]));
   const winListeners = {};
+  nominatim = [];
+  nominatimBody = [];
   setGlobal("fetch", (url, init) => {
+    if (typeof url === "string" && url.startsWith("https://nominatim.openstreetmap.org/")) {
+      nominatim.push({ url, init });
+      return Promise.resolve({ ok: true, status: 200, json: async () => nominatimBody });
+    }
     const target = typeof url === "string" && url.startsWith("/") ? origin + url : url;
     return saved.fetch.value(target, init);
   });
@@ -162,7 +177,8 @@ function installEnvironment() {
   setGlobal("sessionStorage", storage());
   setGlobal("location", { href: `${origin}/admin/`, pathname: "/admin/", assign() {} });
   setGlobal("history", { replaceState() {} });
-  setGlobal("alert", () => {});
+  alerts = [];
+  setGlobal("alert", (msg) => void alerts.push(msg));
   setGlobal("confirm", () => true);
   setGlobal("document", { readyState: "complete", getElementById: (id) => els[id] ?? null });
   setGlobal("window", {
@@ -366,4 +382,359 @@ test("admin-ai-tags-e2e #3: saving without AI interaction leaves ai_tags untouch
   const photo = await adminPhoto("mock_photo_1");
   assert.equal(photo.description, "New");
   assert.deepEqual(photo.ai_tags, ["conifer", "pine", "wilderness"]);
+});
+
+// --- Bulk tag management (admin-tags-e2e) --------------------------------------------------------
+
+function clickTag(action, name) {
+  els["tags-list"].dispatch("click", { target: control({ dataset: { action, name } }) });
+}
+
+function submitRename(value) {
+  els["tag-rename-input"].value = value;
+  els["tag-rename-form"].dispatch("submit");
+}
+
+async function tagsListEventually(check, what) {
+  await eventually(() => check(els["tags-list"].innerHTML), what);
+}
+
+const hasTagButton = (html, action, name) => html.includes(`data-action="${action}" data-name="${name}"`);
+
+async function catalogTags() {
+  const res = await fetch(`${origin}/api/catalog`);
+  assert.equal(res.status, 200);
+  return (await res.json()).tags;
+}
+
+test("admin-tags-e2e #1: tags list offers rename and delete for stored tags and a read-only badge for hashtag-only tags", async () => {
+  // GIVEN the real dev server and a signed-in admin.js
+  await signIn();
+
+  // WHEN the dashboard settles
+  await tagsListEventually((html) => assert.ok(html.includes("data-name="), "tags rendered"), "tags list");
+
+  // THEN stored tags carry both buttons and the hashtag-only tag is a read-only badge
+  const html = els["tags-list"].innerHTML;
+  assert.ok(hasTagButton(html, "rename-tag", "nature"), "rename-tag nature");
+  assert.ok(hasTagButton(html, "delete-tag", "nature"), "delete-tag nature");
+  assert.ok(
+    html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
+    "hashtag-only badge",
+  );
+  assert.ok(!html.includes('data-name="sunlight"'), "no controls for sunlight");
+});
+
+test("admin-tags-e2e #2: renaming water to lake updates the server and refreshes the list", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "water")), "water tag");
+
+  // WHEN Rename is clicked for water, the input set to lake and the form submitted
+  clickTag("rename-tag", "water");
+  submitRename("lake");
+
+  // THEN the modal closes, the server holds the new tag, and the list refreshes
+  await eventually(() => assert.equal(els["tag-rename-modal"].hidden, true), "modal closed");
+  const photo = await adminPhoto("mock_photo_3");
+  assert.deepEqual([...photo.categories].sort(), ["lake", "nature"]);
+  await tagsListEventually((html) => {
+    assert.ok(hasTagButton(html, "rename-tag", "lake"), "lake rename button");
+    assert.ok(!html.includes('data-name="water"'), "no water");
+  }, "refreshed tags list");
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-tags-e2e #3: renaming minimal to STREET merges into the canonical street tag", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "minimal")), "minimal tag");
+
+  // WHEN Rename is clicked for minimal and STREET is typed
+  clickTag("rename-tag", "minimal");
+  els["tag-rename-input"].value = "STREET";
+  els["tag-rename-input"].dispatch("input");
+
+  // THEN Save becomes Merge
+  assert.equal(els["tag-rename-save"].textContent, "Merge");
+
+  // WHEN the form is submitted
+  els["tag-rename-form"].dispatch("submit");
+
+  // THEN the modal closes and the server merged into street
+  await eventually(() => assert.equal(els["tag-rename-modal"].hidden, true), "modal closed");
+  const photo = await adminPhoto("mock_photo_4");
+  assert.deepEqual(photo.categories, ["street"]);
+  const tags = await catalogTags();
+  assert.equal(tags.find((t) => t.name === "street")?.count, 2);
+  assert.ok(!tags.some((t) => t.name === "minimal"), "no minimal in catalog");
+});
+
+test("admin-tags-e2e #4: deleting nature strips it from photos and keeps descriptions", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered and confirm answering true
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "nature")), "nature tag");
+  const before = {
+    p1: (await adminPhoto("mock_photo_1")).description,
+    p3: (await adminPhoto("mock_photo_3")).description,
+  };
+
+  // WHEN Delete is clicked for nature
+  clickTag("delete-tag", "nature");
+
+  // THEN the server dropped the tag from both photos, descriptions unchanged, and the list refreshed
+  await tagsListEventually((html) => assert.ok(!html.includes('data-name="nature"'), "no nature"), "refreshed tags list");
+  const p1 = await adminPhoto("mock_photo_1");
+  const p3 = await adminPhoto("mock_photo_3");
+  assert.deepEqual(p1.categories, ["forest"]);
+  assert.deepEqual(p3.categories, ["water"]);
+  assert.equal(p1.description, before.p1);
+  assert.equal(p3.description, before.p3);
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-tags-e2e #5: a tag with accents and a space renames and deletes through URL encoding", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "coffee")), "coffee tag");
+
+  // WHEN coffee is renamed to "Café Crème"
+  clickTag("rename-tag", "coffee");
+  submitRename("Café Crème");
+  await eventually(() => assert.equal(els["tag-rename-modal"].hidden, true), "modal closed");
+
+  // THEN the server holds the new spelling
+  assert.deepEqual([...(await adminPhoto("mock_photo_6")).categories].sort(), ["Café Crème", "still-life"]);
+
+  // WHEN the renamed tag is deleted
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "Café Crème")), "renamed tag listed");
+  clickTag("delete-tag", "Café Crème");
+
+  // THEN it is gone from the server and no alert fired
+  await tagsListEventually((html) => assert.ok(!html.includes("Café Crème"), "tag gone"), "refreshed tags list");
+  assert.deepEqual((await adminPhoto("mock_photo_6")).categories, ["still-life"]);
+  assert.deepEqual(alerts, []);
+});
+
+// --- Collection cover picker (admin-cover-e2e) ---------------------------------------------------
+
+function clickEditCollection(id) {
+  els["collections-list"].dispatch("click", { target: control({ dataset: { action: "edit-collection", id } }) });
+}
+
+// A control that answers closest() for the picker's [data-action="select-cover"] selector.
+function clickCover(id) {
+  const c = { dataset: { action: "select-cover", id }, closest: (sel) => (sel === '[data-action="select-cover"]' || sel === "[data-action]" || sel === "button" ? c : null) };
+  els["collection-cover-picker"].dispatch("click", { target: c });
+}
+
+async function catalogCollection(id) {
+  const res = await fetch(`${origin}/api/catalog`);
+  assert.equal(res.status, 200);
+  return (await res.json()).collections.find((c) => c.id === id);
+}
+
+async function openTravelModal() {
+  await signIn();
+  await eventually(() => assert.ok(els["collections-list"].innerHTML.includes('data-id="c_travel"'), "c_travel listed"), "collections list");
+  clickEditCollection("c_travel");
+}
+
+async function submitCollection() {
+  els["collection-form"].dispatch("submit");
+  await eventually(() => assert.equal(els["collection-modal"].hidden, true), "collection modal closed after save");
+}
+
+test("admin-cover-e2e #1: editing c_travel shows the picker with Auto and the three ready members, mock_photo_2 selected", async () => {
+  // GIVEN the dev server with seeded data and admin.js signed in via the dev login
+  // WHEN the Edit button for c_travel is clicked in #collections-list
+  await openTravelModal();
+
+  // THEN the cover field is visible and the picker holds Auto, mock_photo_5, mock_photo_2 (selected), mock_photo_1
+  assert.equal(els["collection-cover-field"].hidden, false);
+  const html = els["collection-cover-picker"].innerHTML;
+  const tiles = [...html.matchAll(/<button type="button" class="(cover-option(?: is-selected)?)" data-action="select-cover" data-id="([^"]*)" aria-pressed="(true|false)">(.*?)<\/button>/g)];
+  assert.deepEqual(tiles.map((m) => m[2]), ["", "mock_photo_5", "mock_photo_2", "mock_photo_1"]);
+  assert.deepEqual(tiles.map((m) => m[1]), ["cover-option", "cover-option", "cover-option is-selected", "cover-option"]);
+  assert.deepEqual(tiles.map((m) => m[3]), ["false", "false", "true", "false"]);
+  for (const m of tiles.slice(1)) assert.ok(m[4].includes(`src="/thumbs/${m[2]}.jpg"`), `thumb src for ${m[2]}`);
+  for (const n of [3, 4, 6]) assert.ok(!html.includes(`mock_photo_${n}`), `no mock_photo_${n}`);
+});
+
+test("admin-cover-e2e #2: choosing mock_photo_5 and saving updates the catalog cover", async () => {
+  // GIVEN the edit modal open on c_travel
+  await openTravelModal();
+
+  // WHEN the mock_photo_5 tile is clicked and #collection-form is submitted
+  clickCover("mock_photo_5");
+  assert.match(els["collection-cover-picker"].innerHTML, /class="cover-option is-selected" data-action="select-cover" data-id="mock_photo_5"/);
+  await submitCollection();
+
+  // THEN no alert was raised and the uncached catalog reflects the new cover
+  assert.deepEqual(alerts, []);
+  const c = await catalogCollection("c_travel");
+  assert.equal(c.coverPhotoId, "mock_photo_5");
+  assert.equal(c.cover, "/thumbs/mock_photo_5.jpg");
+  assert.equal(c.coverFallback, "/images/mock_photo_5.jpg");
+});
+
+test("admin-cover-e2e #3: choosing Auto and saving clears the cover and falls back to the first member", async () => {
+  // GIVEN the edit modal open on c_travel
+  await openTravelModal();
+
+  // WHEN the Auto tile is clicked and #collection-form is submitted
+  clickCover("");
+  await submitCollection();
+
+  // THEN no alert was raised and the catalog shows no explicit cover, falling back to mock_photo_1
+  assert.deepEqual(alerts, []);
+  const c = await catalogCollection("c_travel");
+  assert.equal(c.coverPhotoId, null);
+  assert.equal(c.cover, "/thumbs/mock_photo_1.jpg");
+  assert.equal(c.coverFallback, "/images/mock_photo_1.jpg");
+});
+
+// --- Pre-upload metadata (admin-upload-meta-e2e) -------------------------------------------------
+
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+function pickFile(name, bytes) {
+  els["upload-file-input"].files = [new File([new Uint8Array(bytes)], name, { type: "" })];
+  els["upload-file-input"].dispatch("change");
+}
+
+function commitChip(tag) {
+  els["upload-tag-input"].value = tag;
+  els["upload-tag-input"].dispatch("keydown", { key: "Enter" });
+}
+
+test("admin-upload-meta-e2e #1: batch metadata lands on the new photo with no follow-up edits", async () => {
+  // GIVEN the dev server, a signed-in admin.js and every pre-upload field filled
+  await signIn();
+  commitChip("nature");
+  els["upload-collection"].value = "c_travel";
+  els["upload-desc"].value = "Dawn #mist";
+  els["upload-lat"].value = "46.5197";
+  els["upload-lng"].value = "7.9597";
+
+  // WHEN a new three-byte file is picked and its upload-ok line shows
+  const bytes = Buffer.from([0x01, 0x02, 0x03]);
+  const hash = sha256(bytes);
+  pickFile("meta.jpg", bytes);
+  await eventually(() => assert.match(els["upload-list"].innerHTML, /<p class="upload-ok">[^<]*meta\.jpg/), "upload-ok line");
+
+  // THEN the server holds the metadata on that photo and the collection count grew to 4
+  const photo = await adminPhoto(hash);
+  assert.ok(photo, "photo listed on the server");
+  assert.deepEqual(photo.categories, ["nature"]);
+  assert.ok(photo.tags.includes("nature") && photo.tags.includes("mist"), `tags ${JSON.stringify(photo.tags)}`);
+  assert.equal(photo.collectionId, "c_travel");
+  assert.equal(photo.description, "Dawn #mist");
+  assert.equal(photo.latitude, 46.5197);
+  assert.equal(photo.longitude, 7.9597);
+  assert.equal((await catalogCollection("c_travel")).count, 4);
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-upload-meta-e2e #2: an already-uploaded photo is left untouched and reported", async () => {
+  // GIVEN again.jpg uploaded once with every field blank and the dashboard refreshed
+  await signIn();
+  const bytes = Buffer.from([0x0a, 0x0b, 0x0c]);
+  const hash = sha256(bytes);
+  pickFile("again.jpg", bytes);
+  await eventually(() => {
+    assert.match(els["upload-list"].innerHTML, /<p class="upload-ok">✓ again\.jpg uploaded<\/p>/);
+    assert.ok(els["photos-grid"].innerHTML.includes(`data-id="${hash}"`), "photo-card after refresh");
+  }, "first upload and refresh");
+
+  // WHEN metadata is filled and the same bytes are picked again
+  commitChip("winter");
+  els["upload-desc"].value = "Second shoot";
+  els["upload-lat"].value = "47.3769";
+  els["upload-lng"].value = "8.5417";
+  pickFile("again.jpg", bytes);
+
+  // THEN the list reports metadata not applied and the server photo is unchanged
+  await eventually(() => {
+    assert.ok(
+      els["upload-list"].innerHTML.includes(
+        '<p class="upload-ok">✓ again.jpg already in gallery; pre-upload metadata not applied</p>',
+      ),
+      "already-in-gallery line",
+    );
+  }, "existing-photo report");
+  const photo = await adminPhoto(hash);
+  assert.deepEqual(photo.categories, []);
+  assert.equal(photo.description, "");
+  assert.ok(!("latitude" in photo) && !("longitude" in photo), "no coordinates");
+});
+
+test("admin-upload-meta-e2e #3: a partial GPS pair alerts and uploads nothing", async () => {
+  // GIVEN only a latitude entered
+  await signIn();
+  els["upload-lat"].value = "46.5197";
+  els["upload-lng"].value = "";
+
+  // WHEN a new file is picked
+  const bytes = Buffer.from([0x11, 0x22, 0x33]);
+  pickFile("gps.jpg", bytes);
+
+  // THEN the alert fires and, after a short settle, the server does not list the file
+  await eventually(() => assert.equal(alerts.length, 1), "alert");
+  assert.deepEqual(alerts, ["Enter both latitude and longitude as numbers (lat -90..90, lng -180..180), or leave both blank."]);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(await adminPhoto(sha256(bytes)), undefined);
+});
+
+// --- Admin location picker (admin-location-e2e) --------------------------------------------------
+
+const RECENT_KEY = "oc.recent-locations";
+
+test("admin-location-e2e #1: a place picked by name is saved to the server and recorded in recents", async () => {
+  // GIVEN the dev server, a signed-in admin.js, the edit modal open on mock_photo_1 and the Nominatim stub
+  nominatimBody = [{ display_name: "Lausanne, Switzerland", lat: "46.5196534", lon: "6.6322731" }];
+  await signIn();
+  clickEdit("mock_photo_1");
+
+  // WHEN "Lausanne" is searched with Enter, the rendered result is clicked and the form is submitted
+  els["meta-location-search"].value = "Lausanne";
+  els["meta-location-search"].dispatch("keydown", { key: "Enter" });
+  await eventually(() => assert.match(els["meta-location-results"].innerHTML, /Lausanne, Switzerland/), "rendered result");
+  els["meta-location-results"].dispatch("click", {
+    target: control({ dataset: { action: "pick-place", name: "Lausanne, Switzerland", lat: "46.5196534", lng: "6.6322731" } }),
+  });
+  await submitMeta();
+
+  // THEN one header-less Nominatim request was made, the server holds the coordinates and recents lead with the place
+  assert.equal(nominatim.length, 1);
+  assert.deepEqual(Object.keys(nominatim[0].init.headers).map((h) => h.toLowerCase()), ["accept"]);
+  const photo = await adminPhoto("mock_photo_1");
+  assert.equal(photo.latitude, 46.519653);
+  assert.equal(photo.longitude, 6.632273);
+  assert.deepEqual(JSON.parse(localStorage.getItem(RECENT_KEY))[0], {
+    name: "Lausanne, Switzerland",
+    lat: 46.519653,
+    lng: 6.632273,
+  });
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-location-e2e #2: a description-only edit leaves coordinates and recents untouched", async () => {
+  // GIVEN a signed-in admin.js with seeded recents and the edit modal open on mock_photo_1
+  const seeded = '[{"name":"Geneva","lat":46.2044,"lng":6.1432}]';
+  await signIn();
+  localStorage.setItem(RECENT_KEY, seeded);
+  clickEdit("mock_photo_1");
+
+  // WHEN only the description is set and the form is submitted
+  els["meta-desc"].value = "New";
+  await submitMeta();
+
+  // THEN the server keeps the coordinates, recents are byte-identical and Nominatim was never called
+  const photo = await adminPhoto("mock_photo_1");
+  assert.equal(photo.description, "New");
+  assert.equal(photo.latitude, 47.3769);
+  assert.equal(photo.longitude, 8.5417);
+  assert.equal(localStorage.getItem(RECENT_KEY), seeded);
+  assert.equal(nominatim.length, 0);
 });

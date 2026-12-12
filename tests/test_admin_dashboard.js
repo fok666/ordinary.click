@@ -32,6 +32,7 @@ const GLOBAL_NAMES = [
   "confirm",
   "document",
   "window",
+  "L",
 ];
 
 const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection"];
@@ -100,14 +101,14 @@ function makeEvent(type, target, extra) {
 }
 
 class FakeEl {
-  constructor(id, { hidden = false, value = "", html = "", select = false } = {}) {
+  constructor(id, { hidden = false, value = "", html = "", select = false, text = "" } = {}) {
     this.id = id;
     this.hidden = hidden;
     this._value = value;
     this._html = html;
     this._explicit = null;
     this.isSelect = select;
-    this.textContent = "";
+    this.textContent = text;
     this.files = [];
     this.style = {};
     this.dataset = {};
@@ -236,6 +237,14 @@ function buildDom(signedIn) {
   // Controls start in the state opposite to what the dashboard must set, so the test sees the toggle.
   for (const id of CONTROL_IDS) add(id, { hidden: signedIn });
   add("upload-status");
+  add("upload-categories");
+  add("upload-chips");
+  add("upload-tag-input");
+  add("upload-collection", { select: true });
+  add("upload-desc");
+  add("upload-lat");
+  add("upload-lng");
+  add("upload-meta-clear");
   add("collections-list", { html: "Loading collections…" });
   add("tags-list", { html: "Loading tags…" });
   add("photos-grid", { html: "Loading catalog…" });
@@ -256,6 +265,14 @@ function buildDom(signedIn) {
   add("meta-collection", { select: true });
   add("meta-lat");
   add("meta-lng");
+  add("meta-location-picker");
+  add("meta-location-search");
+  add("meta-location-search-btn");
+  add("meta-location-attribution");
+  add("meta-location-results");
+  add("meta-location-map", { hidden: true });
+  add("meta-location-map-btn");
+  add("meta-location-recent");
   add("meta-cancel");
   add("collection-modal", { hidden: true });
   add("collection-modal-title");
@@ -263,8 +280,18 @@ function buildDom(signedIn) {
   add("collection-id");
   add("collection-title");
   add("collection-desc");
+  add("collection-cover-field", { hidden: true });
+  add("collection-cover-picker");
   add("collection-cancel");
   add("drag-drop-overlay", { hidden: true });
+  add("tag-rename-modal", { hidden: true });
+  add("tag-rename-title");
+  add("tag-rename-form");
+  add("tag-rename-old");
+  add("tag-rename-input");
+  add("tag-rename-merge-warning", { hidden: true });
+  add("tag-rename-cancel");
+  add("tag-rename-save", { text: "Save" });
   return els;
 }
 
@@ -453,6 +480,66 @@ function assertRefreshedAfterPut() {
   assert.ok(env.calls.findIndex((c, i) => i > putIdx && c.method === "GET" && c.url === CATALOG_URL) > putIdx);
 }
 
+// Requests to /api/admin/tags/*, optionally of one method.
+const tagCalls = (method) =>
+  env.calls.filter((c) => c.url.startsWith("/api/admin/tags/") && (method === undefined || c.method === method));
+
+const TAG_OK = (url, method) => ({ [`${method} ${url}`]: () => jsonResponse({ ok: true }) });
+
+// Clicks a tag control built from the documented attributes, so a missing render only fails the THEN.
+async function clickTagControl(action, name) {
+  el("tags-list").dispatch("click", {
+    target: controlFromTag("button", { "data-action": action, "data-name": name }),
+  });
+  await settle();
+}
+
+async function bootTags(photos, tags, extra = {}, opts = {}) {
+  await bootSignedIn(makeServer({ photos, tags }), extra, opts);
+}
+
+// Boots signed in, then opens the rename modal for `name`.
+async function openRename(photos, tags, name, extra = {}) {
+  await bootTags(photos, tags, extra);
+  await clickTagControl("rename-tag", name);
+}
+
+async function submitRename() {
+  el("tag-rename-form").dispatch("submit");
+  await settle();
+}
+
+function assertRefreshedAfter(call) {
+  const idx = env.calls.indexOf(call);
+  assert.ok(idx >= 0, "the request was recorded");
+  assert.ok(env.calls.findIndex((c, i) => i > idx && c.method === "GET" && c.url === "/api/admin/photos") > idx, "photos re-fetched");
+  assert.ok(env.calls.findIndex((c, i) => i > idx && c.method === "GET" && c.url === CATALOG_URL) > idx, "catalog re-fetched");
+}
+
+function assertOnePut(url, newName) {
+  const puts = tagCalls("PUT");
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, url);
+  assert.equal(header(puts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.equal(header(puts[0].init, "content-type"), "application/json");
+  assert.deepEqual(JSON.parse(puts[0].init.body), { newName });
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assertRefreshedAfter(puts[0]);
+}
+
+const hasNamedControl = (html, action, name) =>
+  [...html.matchAll(/<(\w+)\b([^>]*)>/g)].some(
+    (m) => new RegExp(`data-action="${action}"`).test(m[2]) && new RegExp(`data-name="${name}"`).test(m[2]),
+  );
+
+const WOODS_NATURE = [photo(ID_1, { categories: ["woods"] }), photo(ID_2, { categories: ["Nature"] })];
+const WOODS_NATURE_TAGS = [
+  { name: "Nature", count: 2 },
+  { name: "woods", count: 1 },
+];
+const NATURE_ONE = [photo(ID_1, { categories: ["nature"] })];
+const NATURE_ONE_TAGS = [{ name: "nature", count: 1 }];
+
 beforeEach(() => {
   saved = {};
   for (const name of GLOBAL_NAMES) saved[name] = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -640,26 +727,71 @@ test("admin-dashboard #7: ready:false cards have no image, a status line and a d
   assert.match(cards[2].html, /<img[^>]*\bsrc="\/thumbs\/1\.jpg"/);
 });
 
-test("admin-dashboard #8: tags render as read-only badges without controls", async () => {
-  // GIVEN a catalog with a visible and a hidden tag
+test("admin-dashboard #8: stored tags get Rename and Delete buttons, hashtag-only tags stay read-only badges", async () => {
+  // GIVEN two photos storing "Nature"/"solo" and "nature", a hashtag-only tag "sunlight" and a hidden tag "solo"
   const server = makeServer({
+    photos: [
+      photo(ID_1, { categories: ["Nature", "solo"], description: "Morning #sunlight" }),
+      photo(ID_2, { categories: ["nature"], description: "" }),
+    ],
     tags: [
-      { name: "sunset", count: 2 },
+      { name: "nature", count: 2 },
       { name: "solo", count: 1, hidden: true },
+      { name: "sunlight", count: 1 },
     ],
   });
 
   // WHEN ready is awaited
   await bootSignedIn(server);
 
-  // THEN both appear as tag-badge spans with their counts and no rename or button controls
+  // THEN each stored tag is a badge followed by its Rename and Delete buttons
   const html = el("tags-list").innerHTML;
-  assert.ok(html.includes('<span class="tag-badge">#sunset (2)</span>'), html);
-  assert.ok(html.includes('<span class="tag-badge">#solo (1)</span>'), html);
-  assert.ok(!html.includes("btn-rename-tag"));
-  assert.ok(!html.includes("<button"));
+  for (const [name, count] of [["nature", 2], ["solo", 1]]) {
+    const expected =
+      `<span class="tag-item"><span class="tag-badge">#${name} (${count})</span>` +
+      `<button type="button" class="ghost sm" data-action="rename-tag" data-name="${name}">Rename</button>` +
+      `<button type="button" class="danger sm" data-action="delete-tag" data-name="${name}">Delete</button></span>`;
+    assert.ok(html.replace(/>\s+</g, "><").includes(expected), `${name} renders badge and buttons: ${html}`);
+  }
+  // AND the hashtag-only tag is a read-only badge with no controls
+  assert.ok(
+    html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
+    html,
+  );
+  assert.ok(!html.includes('data-name="sunlight"'), "no control carries data-name=sunlight");
 });
 
+test("admin-dashboard #40: no tags renders the empty note and no tag controls", async () => {
+  // GIVEN no photos and an empty catalog
+  const server = makeServer({ photos: [], tags: [], collections: [] });
+
+  // WHEN ready is awaited
+  await bootSignedIn(server);
+
+  // THEN the placeholder shows and no rename or delete control exists
+  const html = el("tags-list").innerHTML;
+  assert.ok(html.includes("No tags yet."), html);
+  assert.ok(!html.includes('data-action="rename-tag"'));
+  assert.ok(!html.includes('data-action="delete-tag"'));
+});
+
+test("admin-dashboard #41: signed out leaves the tag list empty, the rename modal hidden and sends no tag request", async () => {
+  // GIVEN no tokens and the rename modal starting hidden
+  installFakes({ signedIn: false });
+
+  // WHEN admin.js is imported and ready is awaited
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN the list is empty, the modal is hidden and no tag URL was requested
+  assert.equal(el("tags-list").innerHTML, "");
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+// ---------------------------------------------------------------------------
+// Bulk tag rename, merge and delete
+// ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Uploads
 // ---------------------------------------------------------------------------
@@ -1360,4 +1492,1407 @@ test("admin-dashboard #18: signed-out dropzone and new-collection clicks do noth
   // THEN the file chooser never opened and the collection modal stayed hidden
   assert.equal(clicks, 0);
   assert.equal(el("collection-modal").hidden, true);
+});
+
+test("admin-dashboard #42: Rename opens the modal seeded with the tag and sends nothing", async () => {
+  // GIVEN a stored tag "still life"
+  await bootTags([photo(ID_1, { categories: ["still life"] })], [{ name: "still life", count: 2 }]);
+  const before = env.calls.length;
+
+  // WHEN its rename-tag control is clicked
+  await clickTagControl("rename-tag", "still life");
+
+  // THEN the modal is open and seeded, the warning is hidden, Save is the label and nothing was requested
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-title").textContent, 'Rename tag "still life"');
+  assert.equal(el("tag-rename-old").value, "still life");
+  assert.equal(el("tag-rename-input").value, "still life");
+  assert.equal(el("tag-rename-merge-warning").hidden, true);
+  assert.equal(el("tag-rename-save").textContent, "Save");
+  assert.equal(env.calls.length, before);
+});
+
+test("admin-dashboard #43: submitting a new name PUTs it, closes the modal and refreshes", async () => {
+  // GIVEN the rename modal open for "still life" with "tabletop" typed
+  await openRename([photo(ID_1, { categories: ["still life"] })], [{ name: "still life", count: 2 }], "still life", TAG_OK("/api/admin/tags/still%20life", "PUT"));
+  el("tag-rename-input").value = "tabletop";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one authorized JSON PUT carries the new name, the modal closed and both lists refreshed
+  assertOnePut("/api/admin/tags/still%20life", "tabletop");
+});
+
+test("admin-dashboard #44: a diacritic-only rename is sent as typed", async () => {
+  // GIVEN the rename modal open for "munchen" with "München" typed
+  await openRename([photo(ID_1, { categories: ["munchen"] })], [{ name: "munchen", count: 2 }], "munchen", TAG_OK("/api/admin/tags/munchen", "PUT"));
+  el("tag-rename-input").value = "München";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "München" and the dashboard refreshed
+  assertOnePut("/api/admin/tags/munchen", "München");
+});
+
+test("admin-dashboard #45: an unchanged name after stripping # closes the modal without a request", async () => {
+  // GIVEN the rename modal open for "nature" with "#nature" typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature");
+  el("tag-rename-input").value = "#nature";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #46: a blank name closes the modal without a request", async () => {
+  // GIVEN the rename modal open for "nature" with spaces typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature");
+  el("tag-rename-input").value = "   ";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #47: Cancel closes the rename modal without a request", async () => {
+  // GIVEN the rename modal open for "nature" with "wildlife" typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature");
+  el("tag-rename-input").value = "wildlife";
+
+  // WHEN Cancel is clicked
+  el("tag-rename-cancel").dispatch("click");
+  await settle();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #48: a rejected rename alerts, keeps the modal open and keeps the views rendered", async () => {
+  // GIVEN the rename modal open for "nature" with "---" typed and the server answering 400
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature", {
+    "PUT /api/admin/tags/nature": () => jsonResponse({ error: "invalid category name(s)" }, 400, "Bad Request"),
+  });
+  el("tag-rename-input").value = "---";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one alert names the failure, the modal stays open and the tag list and photo grid stay rendered
+  assert.deepEqual(env.alertCalls, ["Failed to rename tag: 400 Bad Request"]);
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.ok(hasNamedControl(el("tags-list").innerHTML, "rename-tag", "nature"));
+  assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
+});
+
+test("admin-dashboard #49: leading hashes and spaces are stripped before the PUT", async () => {
+  // GIVEN the rename modal open for "nature" with "  ##wildlife " typed
+  await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature", TAG_OK("/api/admin/tags/nature", "PUT"));
+  el("tag-rename-input").value = "  ##wildlife ";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "wildlife" and the modal closed
+  assertOnePut("/api/admin/tags/nature", "wildlife");
+});
+
+test("admin-dashboard #50: typing a fold-equal existing tag shows the merge warning and the Merge label", async () => {
+  // GIVEN the rename modal open for "woods" while "Nature" exists
+  await openRename(WOODS_NATURE, WOODS_NATURE_TAGS, "woods");
+  const before = env.calls.length;
+  el("tag-rename-input").value = "nature";
+
+  // WHEN the input event fires
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // THEN the warning shows the canonical spelling, Save reads Merge and nothing was requested
+  assert.equal(el("tag-rename-merge-warning").hidden, false);
+  assert.equal(el("tag-rename-merge-warning").textContent, '"Nature" already exists — saving will merge "woods" into "Nature".');
+  assert.equal(el("tag-rename-save").textContent, "Merge");
+  assert.equal(env.calls.length, before);
+});
+
+test("admin-dashboard #51: typing a diacritic variant of the tag itself shows no merge warning", async () => {
+  // GIVEN the rename modal open for "munchen" with no other tag
+  await openRename([photo(ID_1, { categories: ["munchen"] })], [{ name: "munchen", count: 2 }], "munchen");
+  el("tag-rename-input").value = "München";
+
+  // WHEN the input event fires
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // THEN the warning stays hidden and the label stays Save
+  assert.equal(el("tag-rename-merge-warning").hidden, true);
+  assert.equal(el("tag-rename-save").textContent, "Save");
+});
+
+test("admin-dashboard #52: submitting a fold-equal name sends the canonical spelling even without an input event", async () => {
+  // GIVEN the rename modal open for "woods" with "nature" set and no input event fired
+  await openRename(WOODS_NATURE, WOODS_NATURE_TAGS, "woods", TAG_OK("/api/admin/tags/woods", "PUT"));
+  el("tag-rename-input").value = "nature";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "Nature", the modal closed and the dashboard refreshed
+  assertOnePut("/api/admin/tags/woods", "Nature");
+});
+
+test("admin-dashboard #53: Cancel on a visible merge warning sends no request", async () => {
+  // GIVEN the rename modal open for "woods" with the merge warning showing
+  await openRename(WOODS_NATURE, WOODS_NATURE_TAGS, "woods");
+  el("tag-rename-input").value = "nature";
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // WHEN Cancel is clicked
+  el("tag-rename-cancel").dispatch("click");
+  await settle();
+
+  // THEN the modal is closed and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(tagCalls(), []);
+});
+
+test("admin-dashboard #54: confirmed Delete sends an encoded DELETE and refreshes", async () => {
+  // GIVEN a stored tag "münchen" and a confirm that accepts
+  await bootTags([photo(ID_1, { categories: ["münchen"] })], [{ name: "münchen", count: 2 }], TAG_OK("/api/admin/tags/m%C3%BCnchen", "DELETE"));
+
+  // WHEN its delete-tag control is clicked
+  await clickTagControl("delete-tag", "münchen");
+
+  // THEN the user was asked with the exact text, one authorized DELETE went out and both lists refreshed
+  assert.deepEqual(env.confirmCalls, ['Remove tag "münchen" from all photos? (Photos are kept; #hashtags in descriptions stay.)']);
+  const dels = tagCalls("DELETE");
+  assert.equal(dels.length, 1);
+  assert.equal(dels[0].url, "/api/admin/tags/m%C3%BCnchen");
+  assert.equal(header(dels[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assertRefreshedAfter(dels[0]);
+});
+
+test("admin-dashboard #55: declining the delete-tag confirmation sends no DELETE", async () => {
+  // GIVEN a stored tag "nature" and a confirm that declines
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS, {}, { confirmAnswer: false });
+
+  // WHEN its delete-tag control is clicked
+  await clickTagControl("delete-tag", "nature");
+
+  // THEN no tag request was sent
+  assert.deepEqual(tagCalls("DELETE"), []);
+});
+
+test("admin-dashboard #56: a failed Delete alerts and leaves the views rendered", async () => {
+  // GIVEN a stored tag "nature", an accepting confirm and the server answering 500
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS, {
+    "DELETE /api/admin/tags/nature": () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
+  });
+
+  // WHEN its delete-tag control is clicked
+  await clickTagControl("delete-tag", "nature");
+
+  // THEN one alert names the failure and the tag list and photo grid stay rendered
+  assert.deepEqual(env.alertCalls, ["Failed to delete tag: 500 Internal Server Error"]);
+  assert.ok(hasNamedControl(el("tags-list").innerHTML, "delete-tag", "nature"));
+  assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
+});
+
+test("admin-dashboard #57: tag controls do nothing once the tokens are gone", async () => {
+  // GIVEN a rendered stored tag whose tokens were then removed
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS);
+  env.local.removeItem("oc.tokens");
+
+  // WHEN rename-tag and then delete-tag are clicked
+  await clickTagControl("rename-tag", "nature");
+  await clickTagControl("delete-tag", "nature");
+
+  // THEN the modal stays hidden, no confirm was asked and no tag request was sent
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.deepEqual(env.confirmCalls, []);
+  assert.deepEqual(tagCalls(), []);
+});
+
+const MUNICH_TAGS = [
+  { name: "munchen", count: 2 },
+  { name: "munich", count: 1 },
+];
+const MUNICH_PHOTOS = [photo(ID_1, { categories: ["munich"] }), photo(ID_2, { categories: ["munchen"] })];
+
+test("admin-dashboard #58: typing a diacritic variant of another tag shows the merge warning with its canonical spelling", async () => {
+  // GIVEN the rename modal open for "munich" while "munchen" exists
+  await openRename(MUNICH_PHOTOS, MUNICH_TAGS, "munich");
+  el("tag-rename-input").value = "München";
+
+  // WHEN the input event fires
+  el("tag-rename-input").dispatch("input");
+  await settle();
+
+  // THEN the warning names "munchen" and Save reads Merge
+  assert.equal(el("tag-rename-merge-warning").hidden, false);
+  assert.equal(el("tag-rename-merge-warning").textContent, '"munchen" already exists — saving will merge "munich" into "munchen".');
+  assert.equal(el("tag-rename-save").textContent, "Merge");
+});
+
+test("admin-dashboard #59: submitting a diacritic variant of another tag sends the canonical spelling", async () => {
+  // GIVEN the rename modal open for "munich" with "München" typed while "munchen" exists
+  await openRename(MUNICH_PHOTOS, MUNICH_TAGS, "munich", TAG_OK("/api/admin/tags/munich", "PUT"));
+  el("tag-rename-input").value = "München";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one PUT carries "munchen" and the dashboard refreshed
+  assertOnePut("/api/admin/tags/munich", "munchen");
+});
+
+test("admin-dashboard #60: a catalog tag is editable when its stored match differs only by an accent", async () => {
+  // GIVEN the catalog tag "münchen" while the photo stores "munchen"
+  await bootTags([photo(ID_1, { categories: ["munchen"] })], [{ name: "münchen", count: 1 }]);
+
+  // THEN it renders Rename and Delete controls instead of a hashtag-only badge
+  const html = el("tags-list").innerHTML;
+  assert.ok(hasNamedControl(html, "rename-tag", "münchen"), html);
+  assert.ok(hasNamedControl(html, "delete-tag", "münchen"), html);
+  assert.ok(!html.includes("data-hashtag-only"), html);
+});
+
+// ---------------------------------------------------------------------------
+// Collection cover picker
+// ---------------------------------------------------------------------------
+const COVER_MSG = "Add photos to this collection to choose a cover.";
+const SUMMER = { id: "aabbccdd", title: "Summer Alps", description: "Ridge hikes", coverPhotoId: ID_B, count: 2 };
+const EMPTY_SET = { id: "11223344", title: "Empty Set", description: "", coverPhotoId: null, count: 0 };
+const PHOTO_B = photo(ID_B, { thumb: `/thumbs/${ID_B}.png`, description: "Peak", createdAt: 1710100000, collectionId: SUMMER.id });
+const PHOTO_A = photo(ID_A, { thumb: `/thumbs/${ID_A}.jpg`, description: "Ridge", createdAt: 1710000000, collectionId: SUMMER.id });
+const PHOTO_C = photo(ID_C, { ready: false, collectionId: SUMMER.id });
+const PHOTO_D = photo(ID_D, { collectionId: null });
+
+const coverTile = (id, { selected = false, thumb = "", alt = "" } = {}) =>
+  `<button type="button" class="cover-option${selected ? " is-selected" : ""}" data-action="select-cover" data-id="${id}" aria-pressed="${selected}">` +
+  (id === "" ? "Auto" : `<img src="${thumb}" alt="${alt}" loading="lazy" />`) +
+  "</button>";
+const COVER_AUTO = (selected) => coverTile("", { selected });
+const COVER_B = (selected) => coverTile(ID_B, { selected, thumb: `/thumbs/${ID_B}.png`, alt: "Peak" });
+const COVER_A = (selected) => coverTile(ID_A, { selected, thumb: `/thumbs/${ID_A}.jpg`, alt: "Ridge" });
+
+async function openCollectionEdit(id) {
+  el("collections-list").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "edit-collection", "data-id": id }),
+  });
+  await settle();
+}
+
+async function clickCover(id) {
+  el("collection-cover-picker").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "select-cover", "data-id": id }),
+  });
+  await settle();
+}
+
+async function bootSummer(photos, collection = SUMMER, extra = {}) {
+  const server = makeServer({ photos, collections: [collection] });
+  await bootSignedIn(server, extra);
+  await openCollectionEdit(collection.id);
+}
+
+const COLLECTION_PUT_OK = (id) => ({ [`PUT /api/admin/collections/${id}`]: () => jsonResponse({ ok: true }) });
+
+test("admin-dashboard #61: the new-collection button hides the cover field", async () => {
+  // GIVEN a signed-in dashboard whose cover field was left visible by an earlier edit
+  await bootSignedIn(makeServer({ collections: [SUMMER] }));
+  el("collection-cover-field").hidden = false;
+
+  // WHEN the new-collection button is clicked
+  el("btn-new-collection").dispatch("click");
+  await settle();
+
+  // THEN the modal shows as "New Collection" with the cover field hidden
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-modal-title").textContent, "New Collection");
+  assert.equal(el("collection-cover-field").hidden, true);
+});
+
+test("admin-dashboard #62: editing a collection without ready members shows only the empty-state note", async () => {
+  // GIVEN a collection whose only member photo is not ready, with the cover field hidden
+  const server = makeServer({ photos: [photo(ID_C, { ready: false, collectionId: EMPTY_SET.id })], collections: [EMPTY_SET] });
+  await bootSignedIn(server);
+  el("collection-cover-field").hidden = true;
+
+  // WHEN its edit control is clicked
+  await openCollectionEdit(EMPTY_SET.id);
+
+  // THEN the field is visible and the picker holds exactly the note, with no buttons or images
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-cover-field").hidden, false);
+  assert.equal(el("collection-cover-picker").innerHTML, `<p class="cover-picker-empty">${COVER_MSG}</p>`);
+});
+
+test("admin-dashboard #63: editing renders Auto plus the ready members in photo-list order with the current cover selected", async () => {
+  // GIVEN collection aabbccdd with cover B and photos B, A, a not-ready member C and a non-member D
+  const server = makeServer({ photos: [PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D], collections: [SUMMER] });
+  await bootSignedIn(server);
+  el("collection-cover-field").hidden = true;
+
+  // WHEN its edit control is clicked
+  await openCollectionEdit(SUMMER.id);
+
+  // THEN the picker lists Auto, B (selected) and A only
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-cover-field").hidden, false);
+  assert.equal(el("collection-cover-picker").innerHTML, COVER_AUTO(false) + COVER_B(true) + COVER_A(false));
+});
+
+test("admin-dashboard #64: a collection without a cover selects Auto and falls back to the id as alt text", async () => {
+  // GIVEN collection aabbccdd without a cover and one ready member with an empty description
+  const bare = photo(ID_A, { thumb: `/thumbs/${ID_A}.jpg`, description: "", collectionId: SUMMER.id });
+  await bootSummer([bare], { ...SUMMER, coverPhotoId: null });
+
+  // WHEN the edit control was clicked (GIVEN step above) THEN Auto is selected and the tile alt is the id
+  assert.equal(el("collection-cover-field").hidden, false);
+  assert.equal(
+    el("collection-cover-picker").innerHTML,
+    COVER_AUTO(true) + coverTile(ID_A, { thumb: `/thumbs/${ID_A}.jpg`, alt: ID_A }),
+  );
+});
+
+test("admin-dashboard #65: clicking a cover tile selects it and deselects the others", async () => {
+  // GIVEN the modal open for aabbccdd with the B tile selected
+  await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D]);
+
+  // WHEN the A tile is clicked
+  await clickCover(ID_A);
+
+  // THEN only A renders as selected
+  assert.equal(el("collection-cover-picker").innerHTML, COVER_AUTO(false) + COVER_B(false) + COVER_A(true));
+});
+
+test("admin-dashboard #66: saving after picking a tile PUTs its id as coverPhotoId and refreshes", async () => {
+  // GIVEN the modal open for aabbccdd with the A tile selected by a click
+  await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D], SUMMER, COLLECTION_PUT_OK(SUMMER.id));
+  await clickCover(ID_A);
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN one PUT carries title, description and the chosen cover, the modal closes and the lists refresh after it
+  const puts = calls("PUT", `/api/admin/collections/${SUMMER.id}`);
+  assert.equal(puts.length, 1);
+  assert.equal(header(puts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { title: "Summer Alps", description: "Ridge hikes", coverPhotoId: ID_A });
+  assert.equal(el("collection-modal").hidden, true);
+  assertRefreshedAfter(puts[0]);
+});
+
+test("admin-dashboard #67: saving after picking Auto PUTs coverPhotoId null and refreshes", async () => {
+  // GIVEN the modal open for aabbccdd (cover B) with the Auto tile selected by a click
+  await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C, PHOTO_D], SUMMER, COLLECTION_PUT_OK(SUMMER.id));
+  await clickCover("");
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT body clears the cover with null, the modal closes and the lists refresh after it
+  const puts = calls("PUT", `/api/admin/collections/${SUMMER.id}`);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { title: "Summer Alps", description: "Ridge hikes", coverPhotoId: null });
+  assert.equal(el("collection-modal").hidden, true);
+  assertRefreshedAfter(puts[0]);
+});
+
+test("admin-dashboard #68: creating a collection POSTs title and description without coverPhotoId", async () => {
+  // GIVEN the modal open in create mode with a title and description
+  const server = makeServer({ collections: [SUMMER] });
+  await bootSignedIn(server, { "POST /api/admin/collections": () => jsonResponse({ id: "c_new" }, 201, "Created") });
+  el("btn-new-collection").dispatch("click");
+  await settle();
+  el("collection-title").value = "Summer Alps";
+  el("collection-desc").value = "Ridge hikes";
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN one POST has exactly the two fields, the modal closes and the lists refresh after it
+  const posts = calls("POST", "/api/admin/collections");
+  assert.equal(posts.length, 1);
+  assert.equal(header(posts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.equal(posts[0].init.body, JSON.stringify({ title: "Summer Alps", description: "Ridge hikes" }));
+  assert.equal(el("collection-modal").hidden, true);
+  assertRefreshedAfter(posts[0]);
+});
+
+test("admin-dashboard #69: saving a collection with an empty picker omits coverPhotoId from the PUT", async () => {
+  // GIVEN the modal open for a collection with zero ready members and a changed title
+  await bootSummer([photo(ID_C, { ready: false, collectionId: EMPTY_SET.id })], EMPTY_SET, COLLECTION_PUT_OK(EMPTY_SET.id));
+  el("collection-title").value = "Empty Set 2";
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN the PUT body is exactly title and description, and the modal closes
+  const puts = calls("PUT", `/api/admin/collections/${EMPTY_SET.id}`);
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].init.body, JSON.stringify({ title: "Empty Set 2", description: "" }));
+  assert.equal(el("collection-modal").hidden, true);
+});
+
+test("admin-dashboard #70: a failed collection save alerts and keeps the modal open", async () => {
+  // GIVEN the modal open for aabbccdd and a server answering the PUT with 500
+  await bootSummer([PHOTO_B, PHOTO_A], SUMMER, {
+    [`PUT /api/admin/collections/${SUMMER.id}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
+  });
+
+  // WHEN the form is submitted
+  el("collection-form").dispatch("submit");
+  await settle();
+
+  // THEN one alert names the failure and the modal stays open
+  assert.deepEqual(env.alertCalls, ["Failed to save collection: 500 Internal Server Error"]);
+  assert.equal(el("collection-modal").hidden, false);
+});
+
+test("admin-dashboard #71: a cover that is not a ready member (unready or unknown id) selects Auto and saves null", async () => {
+  const unknownId = "e".repeat(64);
+  for (const staleCover of [ID_C, unknownId]) {
+    // GIVEN collection aabbccdd whose coverPhotoId is stale: an unready member, then an id absent from the photo list
+    await bootSummer([PHOTO_B, PHOTO_A, PHOTO_C], { ...SUMMER, coverPhotoId: staleCover }, COLLECTION_PUT_OK(SUMMER.id));
+
+    // THEN the Auto tile is the selected one and no photo tile is
+    assert.equal(el("collection-cover-picker").innerHTML, COVER_AUTO(true) + COVER_B(false) + COVER_A(false), `cover ${staleCover}`);
+
+    // WHEN the form is submitted without touching the picker
+    el("collection-form").dispatch("submit");
+    await settle();
+
+    // THEN the PUT clears the stale cover with null
+    const puts = calls("PUT", `/api/admin/collections/${SUMMER.id}`);
+    assert.equal(puts.length, 1, `cover ${staleCover}`);
+    assert.deepEqual(JSON.parse(puts[0].init.body), { title: "Summer Alps", description: "Ridge hikes", coverPhotoId: null }, `cover ${staleCover}`);
+  }
+});
+
+test("admin-dashboard #72: picker tiles escape the photo description and thumb URL", async () => {
+  // GIVEN a ready member whose description and thumb carry quotes and angle brackets
+  const nasty = photo(ID_A, { thumb: `/thumbs/x"y<z>.jpg`, description: `a"b<c>&'d`, collectionId: SUMMER.id });
+  await bootSummer([nasty], { ...SUMMER, coverPhotoId: null });
+
+  // THEN the tile markup holds the escaped values and no raw quote or bracket from them
+  assert.equal(
+    el("collection-cover-picker").innerHTML,
+    COVER_AUTO(true) + coverTile(ID_A, { thumb: "/thumbs/x&quot;y&lt;z&gt;.jpg", alt: "a&quot;b&lt;c&gt;&amp;&#39;d" }),
+  );
+});
+
+// ---------------------------------------------------------------------------
+// Pre-upload metadata panel
+// ---------------------------------------------------------------------------
+const TRAVEL = { id: "c_travel", title: "Urban Exploration" };
+const GPS_MSG = "Enter both latitude and longitude as numbers (lat -90..90, lng -180..180), or leave both blank.";
+const UP_FIELDS = ["upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng"];
+
+// Exact markup of one pre-upload tag chip.
+const upChip = (t) => `<span class="chip">#${t} <button type="button" data-action="remove-upload-tag" data-tag="${t}">×</button></span>`;
+const jpg = (content, name) => new File([content], name, { type: "image/jpeg" });
+
+// Types `text` into #upload-tag-input and presses Enter; returns the keydown event.
+function commitUpChip(text) {
+  el("upload-tag-input").value = text;
+  return el("upload-tag-input").dispatch("keydown", { key: "Enter" });
+}
+
+// Chip "nature" committed plus every other pre-upload field filled; "ridge" is typed but not committed.
+function fillUploadMeta() {
+  commitUpChip("nature");
+  el("upload-tag-input").value = "ridge";
+  el("upload-collection").value = "c_travel";
+  el("upload-desc").value = "Dawn light #mist";
+  el("upload-lat").value = "46.5197";
+  el("upload-lng").value = "7.9597";
+}
+
+function assertUploadFieldsEmpty() {
+  assert.equal(el("upload-chips").innerHTML, "");
+  for (const id of UP_FIELDS) assert.equal(el(id).value, "", `#${id}.value`);
+}
+
+async function pickFiles(files, value = "C:\\fakepath\\x.jpg") {
+  const input = el("upload-file-input");
+  input.files = files;
+  input.value = value;
+  input.dispatch("change");
+  await settle();
+}
+
+async function dropFiles(files) {
+  env.window.dispatch("drop", { dataTransfer: { types: ["Files"], files } });
+  await settle();
+}
+
+const presignBodies = () => calls("POST", "/api/admin/uploads").map((c) => JSON.parse(c.init.body));
+const bodyOf = (name) => presignBodies().find((b) => b.filename === name);
+const metaOf = (b) => ({
+  categories: b.categories,
+  collectionId: b.collectionId,
+  description: b.description,
+  latitude: b.latitude,
+  longitude: b.longitude,
+});
+const META_KEYS = ["categories", "collectionId", "description", "latitude", "longitude"];
+
+function assertGpsRejected() {
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.deepEqual(env.alertCalls, [GPS_MSG]);
+  assert.equal(el("upload-modal").hidden, true);
+}
+
+test("admin-upload-meta-panel #2: signed out hides the upload section and leaves the pre-upload fields empty", async () => {
+  // GIVEN no tokens and #upload-section seeded visible
+  installFakes({ signedIn: false });
+  el("upload-section").hidden = false;
+
+  // WHEN admin.js is imported and ready is awaited
+  const mod = await boot();
+  await mod.ready;
+
+  // THEN the section is hidden and every pre-upload field is empty
+  assert.equal(el("upload-section").hidden, true);
+  assertUploadFieldsEmpty();
+});
+
+test("admin-upload-meta-panel #3: signing in fills #upload-collection with (None) and the catalog collections", async () => {
+  // GIVEN a valid token and a catalog listing one collection
+  const server = makeServer({ collections: [TRAVEL] });
+
+  // WHEN admin.js is imported and ready is awaited
+  await bootSignedIn(server);
+
+  // THEN the section is shown and the select holds exactly (None) and the collection, none selected
+  assert.equal(el("upload-section").hidden, false);
+  assert.equal(
+    el("upload-collection").innerHTML,
+    `<option value="">(None)</option><option value="c_travel">Urban Exploration</option>`,
+  );
+  assert.equal(el("upload-collection").value, "");
+});
+
+test("admin-upload-meta-panel #4: a reload keeps the selected collection when it still exists", async () => {
+  // GIVEN a dashboard with c_travel selected and a catalog that now also lists c_alps
+  const server = makeServer({ collections: [TRAVEL] });
+  const mod = await bootSignedIn(server);
+  el("upload-collection").value = "c_travel";
+  server.collections = [TRAVEL, { id: "c_alps", title: "Alpine Passes" }];
+
+  // WHEN the dashboard reloads
+  await mod.loadAdminDashboard();
+
+  // THEN the options are rebuilt and c_travel is still selected
+  assert.equal(
+    el("upload-collection").innerHTML,
+    `<option value="">(None)</option><option value="c_travel">Urban Exploration</option><option value="c_alps">Alpine Passes</option>`,
+  );
+  assert.equal(el("upload-collection").value, "c_travel");
+});
+
+test("admin-upload-meta-panel #5: a reload drops a collection that vanished from the catalog", async () => {
+  // GIVEN a dashboard with c_travel selected and a catalog that now lists no collections
+  const server = makeServer({ collections: [TRAVEL] });
+  const mod = await bootSignedIn(server);
+  el("upload-collection").value = "c_travel";
+  server.collections = [];
+
+  // WHEN the dashboard reloads
+  await mod.loadAdminDashboard();
+
+  // THEN only (None) remains and the value is empty
+  assert.equal(el("upload-collection").innerHTML, `<option value="">(None)</option>`);
+  assert.equal(el("upload-collection").value, "");
+});
+
+test("admin-upload-meta-panel #6: Enter commits the typed tag as a chip, strips one leading # and prevents default", async () => {
+  // GIVEN a signed-in dashboard with #alpine typed
+  await bootSignedIn(makeServer());
+
+  // WHEN Enter is pressed in the tag input
+  const ev = commitUpChip("#alpine");
+
+  // THEN one chip renders, the input clears and the key press was prevented
+  assert.equal(el("upload-chips").innerHTML, upChip("alpine"));
+  assert.equal(el("upload-tag-input").value, "");
+  assert.equal(ev.defaultPrevented, true);
+});
+
+test("admin-upload-meta-panel #7: a comma commits the trimmed tag as a chip and prevents default", async () => {
+  // GIVEN a signed-in dashboard with " ridge " typed
+  await bootSignedIn(makeServer());
+  el("upload-tag-input").value = " ridge ";
+
+  // WHEN a comma is pressed in the tag input
+  const ev = el("upload-tag-input").dispatch("keydown", { key: "," });
+
+  // THEN one chip renders, the input clears and the key press was prevented
+  assert.equal(el("upload-chips").innerHTML, upChip("ridge"));
+  assert.equal(el("upload-tag-input").value, "");
+  assert.equal(ev.defaultPrevented, true);
+});
+
+test("admin-upload-meta-panel #8: blur commits pending tag text after the existing chips", async () => {
+  // GIVEN chip alpine committed and ridge typed
+  await bootSignedIn(makeServer());
+  commitUpChip("alpine");
+  el("upload-tag-input").value = "ridge";
+
+  // WHEN the tag input loses focus
+  el("upload-tag-input").dispatch("blur");
+
+  // THEN both chips render in order and the input is clear
+  assert.equal(el("upload-chips").innerHTML, upChip("alpine") + upChip("ridge"));
+  assert.equal(el("upload-tag-input").value, "");
+});
+
+test("admin-upload-meta-panel #9: clicking a chip's remove button drops that tag", async () => {
+  // GIVEN chips alpine and ridge
+  await bootSignedIn(makeServer());
+  commitUpChip("alpine");
+  commitUpChip("ridge");
+
+  // WHEN the remove control of alpine is clicked inside #upload-chips
+  el("upload-chips").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "remove-upload-tag", "data-tag": "alpine" }),
+  });
+
+  // THEN only ridge remains
+  assert.equal(el("upload-chips").innerHTML, upChip("ridge"));
+});
+
+test("admin-upload-meta-panel #10: collection titles and tag names are HTML-escaped", async () => {
+  // GIVEN a catalog collection with markup characters in its title and a markup tag typed
+  const server = makeServer({ collections: [{ id: "c_x", title: `<Alps & "Co">` }] });
+  await bootSignedIn(server);
+
+  // WHEN the tag is committed with Enter
+  commitUpChip("<b>");
+
+  // THEN the option and the chip carry escaped text
+  assert.ok(
+    el("upload-collection").innerHTML.includes(`<option value="c_x">&lt;Alps &amp; &quot;Co&quot;&gt;</option>`),
+    el("upload-collection").innerHTML,
+  );
+  assert.equal(el("upload-chips").innerHTML, upChip("&lt;b&gt;"));
+});
+
+test("admin-upload-meta-panel #11: Clear empties every pre-upload field and the chips", async () => {
+  // GIVEN every pre-upload field filled
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }));
+  fillUploadMeta();
+
+  // WHEN Clear is clicked
+  el("upload-meta-clear").dispatch("click");
+
+  // THEN everything is empty
+  assertUploadFieldsEmpty();
+});
+
+test("admin-upload-meta-panel #12: signing out clears the pre-upload fields and hides the section", async () => {
+  // GIVEN a signed-in dev-mode dashboard with every pre-upload field filled
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), {
+    "GET /api/config": jsonResponse({ devMode: true, cognito: { domain: "localhost:8000", clientId: "mock-local-client" } }),
+  });
+  fillUploadMeta();
+  el("upload-section").hidden = false;
+
+  // WHEN the logout control in #auth-nav is clicked
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+
+  // THEN the section is hidden and the fields are empty
+  assert.equal(el("upload-section").hidden, true);
+  assertUploadFieldsEmpty();
+});
+
+test("admin-upload-meta-panel #13: the pre-upload fields never touch localStorage or sessionStorage", async () => {
+  // GIVEN a signed-in dashboard whose storages record writes made after boot
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), uploadRoutes());
+  const writes = [];
+  for (const [name, store] of [["localStorage", env.local], ["sessionStorage", env.session]]) {
+    const orig = store.setItem;
+    store.setItem = (k, v) => {
+      writes.push(`${name}.${k}`);
+      orig(k, v);
+    };
+  }
+
+  // WHEN a tag and description are entered, Clear is clicked and a file is uploaded
+  commitUpChip("nature");
+  el("upload-desc").value = "Dawn light";
+  el("upload-meta-clear").dispatch("click");
+  await pickFiles([jpg("s", "sunset.jpg")]);
+
+  // THEN no storage write happened
+  assert.deepEqual(writes, []);
+});
+
+test("admin-upload-meta-panel #14: every file of a batch carries the metadata and the fields stay filled", async () => {
+  // GIVEN every pre-upload field filled and an empty photo list
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), uploadRoutes());
+  fillUploadMeta();
+
+  // WHEN two images are picked
+  await pickFiles([jpg("a", "a.jpg"), jpg("b", "b.jpg")]);
+
+  // THEN both presign bodies carry the metadata (the pending tag was committed first)
+  const bodies = presignBodies();
+  assert.equal(bodies.length, 2);
+  for (const b of bodies) {
+    assert.deepEqual(metaOf(b), {
+      categories: ["nature", "ridge"],
+      collectionId: "c_travel",
+      description: "Dawn light #mist",
+      latitude: 46.5197,
+      longitude: 7.9597,
+    });
+  }
+  // AND the fields stay populated
+  assert.equal(el("upload-chips").innerHTML, upChip("nature") + upChip("ridge"));
+  assert.equal(el("upload-tag-input").value, "");
+  assert.equal(el("upload-collection").value, "c_travel");
+  assert.equal(el("upload-desc").value, "Dawn light #mist");
+  assert.equal(el("upload-lat").value, "46.5197");
+  assert.equal(el("upload-lng").value, "7.9597");
+});
+
+test("admin-upload-meta-panel #15: coordinates 0 and 0 are sent as numbers", async () => {
+  // GIVEN latitude 0 and longitude 0 with every other field blank
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").value = "0";
+  el("upload-lng").value = "0";
+
+  // WHEN a file is dropped
+  await dropFiles([jpg("e", "equator.jpg")]);
+
+  // THEN the body carries the zeros
+  assert.deepEqual(presignBodies(), [
+    { hash: sha256Hex("e"), filename: "equator.jpg", contentType: "image/jpeg", latitude: 0, longitude: 0 },
+  ]);
+});
+
+test("admin-upload-meta-panel #16: blank fields send the plain Slice 1 body", async () => {
+  // GIVEN every pre-upload field blank
+  await bootSignedIn(makeServer(), uploadRoutes());
+
+  // WHEN one file is picked
+  await pickFiles([jpg("s", "sunset.jpg")]);
+
+  // THEN the body has only hash, filename and contentType
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("s"), filename: "sunset.jpg", contentType: "image/jpeg" }]);
+});
+
+test("admin-upload-meta-panel #17: a failing file does not stop the batch and the list refreshes once", async () => {
+  // GIVEN chip nature, S3 rejecting fail.jpg and accepting ok.jpg
+  const routes = {
+    ...uploadRoutes(),
+    [`POST ${S3_URL}`]: (init) =>
+      init.body.get("file").name === "fail.jpg"
+        ? { ok: false, status: 403, statusText: "Forbidden", json: async () => null }
+        : noContent(),
+  };
+  await bootSignedIn(makeServer(), routes);
+  commitUpChip("nature");
+
+  // WHEN both files are picked
+  await pickFiles([jpg("f", "fail.jpg"), jpg("o", "ok.jpg")]);
+
+  // THEN the list shows the failure then the success and ok.jpg carried the tag
+  const entries = uploadEntries(el("upload-list").innerHTML);
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].cls, "upload-fail");
+  assert.ok(entries[0].text.includes("fail.jpg"), entries[0].text);
+  assert.deepEqual(entries[1], { cls: "upload-ok", text: "✓ ok.jpg uploaded" });
+  assert.deepEqual(bodyOf("ok.jpg").categories, ["nature"]);
+  // AND exactly one photos GET and one catalog GET followed the last S3 POST
+  const lastS3 = indexOfLast((c) => c.method === "POST" && c.url === S3_URL);
+  const after = env.calls.slice(lastS3 + 1);
+  assert.equal(after.filter((c) => c.method === "GET" && c.url === "/api/admin/photos").length, 1);
+  assert.equal(after.filter((c) => c.method === "GET" && c.url === CATALOG_URL).length, 1);
+});
+
+test("admin-upload-meta-panel #18: latitude without longitude alerts and blocks the batch", async () => {
+  // GIVEN latitude filled, longitude blank and the modal hidden
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").value = "46.5197";
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent, the user was alerted once and the input was reset
+  assertGpsRejected();
+  assert.equal(el("upload-file-input").value, "");
+});
+
+test("admin-upload-meta-panel #19: an out-of-range latitude blocks a dropped batch without committing the pending tag", async () => {
+  // GIVEN chip nature, ridge typed, latitude 95 and a stale file input value
+  await bootSignedIn(makeServer(), uploadRoutes());
+  commitUpChip("nature");
+  el("upload-tag-input").value = "ridge";
+  el("upload-lat").value = "95";
+  el("upload-lng").value = "7.9597";
+  el("upload-file-input").value = "C:\\fakepath\\a.jpg";
+
+  // WHEN a file is dropped
+  await dropFiles([jpg("a", "a.jpg")]);
+
+  // THEN the batch is rejected, the input reset and the typed tag left alone
+  assertGpsRejected();
+  assert.equal(el("upload-file-input").value, "");
+  assert.equal(el("upload-tag-input").value, "ridge");
+  assert.equal(el("upload-chips").innerHTML, upChip("nature"));
+});
+
+test("admin-upload-meta-panel #20: unparsable number input (badInput, empty value) blocks the batch", async () => {
+  // GIVEN both coordinate fields empty but flagged badInput, as Firefox reports "46.5197N"
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").validity = { badInput: true };
+  el("upload-lng").validity = { badInput: true };
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent and the user was alerted once
+  assertGpsRejected();
+});
+
+test("admin-upload-meta-panel #21: a longitude above 180 blocks the batch", async () => {
+  // GIVEN latitude 46.5197 and longitude 181
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lat").value = "46.5197";
+  el("upload-lng").value = "181";
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent and the user was alerted once
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.deepEqual(env.alertCalls, [GPS_MSG]);
+});
+
+test("admin-upload-meta-panel #25: longitude without latitude alerts and blocks the batch", async () => {
+  // GIVEN longitude filled, latitude blank
+  await bootSignedIn(makeServer(), uploadRoutes());
+  el("upload-lng").value = "7.9597";
+
+  // WHEN a file is picked
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN nothing was sent (a blank latitude is not read as 0), the user was alerted once and the input was reset
+  assertGpsRejected();
+  assert.equal(el("upload-file-input").value, "");
+});
+
+test("admin-upload-meta-panel #26: the inclusive GPS limits are accepted and sent as typed", async () => {
+  for (const [lat, lng] of [["90", "180"], ["-90", "-180"]]) {
+    // GIVEN a coordinate pair exactly on the limits
+    await bootSignedIn(makeServer(), uploadRoutes());
+    el("upload-lat").value = lat;
+    el("upload-lng").value = lng;
+
+    // WHEN a file is picked
+    await pickFiles([jpg("a", "a.jpg")]);
+
+    // THEN no alert was shown and the body carries the coordinates
+    assert.deepEqual(env.alertCalls, [], `${lat},${lng}`);
+    assert.deepEqual(presignBodies(), [
+      { hash: sha256Hex("a"), filename: "a.jpg", contentType: "image/jpeg", latitude: Number(lat), longitude: Number(lng) },
+    ], `${lat},${lng}`);
+  }
+});
+
+test("admin-upload-meta-panel #27: negative out-of-range coordinates block the batch", async () => {
+  for (const [lat, lng] of [["-91", "7.9597"], ["46.5197", "-181"], ["91", "7.9597"], ["46.5197", "181"]]) {
+    // GIVEN one coordinate just beyond a limit
+    await bootSignedIn(makeServer(), uploadRoutes());
+    el("upload-lat").value = lat;
+    el("upload-lng").value = lng;
+
+    // WHEN a file is picked
+    await pickFiles([jpg("a", "a.jpg")]);
+
+    // THEN nothing was sent and the user was alerted once
+    assertGpsRejected();
+  }
+});
+
+test("admin-upload-meta-panel #28: after Clear a later upload carries only newly entered metadata", async () => {
+  // GIVEN every field filled and then cleared
+  await bootSignedIn(makeServer({ collections: [TRAVEL] }), uploadRoutes());
+  fillUploadMeta();
+  el("upload-meta-clear").dispatch("click");
+
+  // WHEN a file is uploaded with nothing entered
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN no stale tags were sent
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("a"), filename: "a.jpg", contentType: "image/jpeg" }]);
+
+  // WHEN a new chip is added and another file is uploaded
+  commitUpChip("fresh");
+  await pickFiles([jpg("b", "b.jpg")]);
+
+  // THEN only the new tag is sent and only its chip shows
+  assert.deepEqual(bodyOf("b.jpg").categories, ["fresh"]);
+  assert.equal(el("upload-chips").innerHTML, upChip("fresh"));
+});
+
+test("admin-upload-meta-panel #29: after signing out and back in no stale tags are sent or shown", async () => {
+  // GIVEN a signed-in dev-mode dashboard with every field filled, then signed out
+  const mod = await bootSignedIn(makeServer({ collections: [TRAVEL] }), {
+    ...uploadRoutes(),
+    "GET /api/config": jsonResponse({ devMode: true, cognito: { domain: "localhost:8000", clientId: "mock-local-client" } }),
+  });
+  fillUploadMeta();
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+
+  // WHEN the admin signs in again and uploads with nothing entered
+  env.local.setItem("oc.tokens", JSON.stringify({ id_token: TOKEN }));
+  await mod.loadAdminDashboard();
+  await pickFiles([jpg("a", "a.jpg")]);
+
+  // THEN no stale tags were sent
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("a"), filename: "a.jpg", contentType: "image/jpeg" }]);
+
+  // WHEN a new chip is committed
+  commitUpChip("fresh");
+
+  // THEN only that chip shows
+  assert.equal(el("upload-chips").innerHTML, upChip("fresh"));
+});
+
+const SECOND_SHOOT = () => {
+  commitUpChip("nature");
+  el("upload-collection").value = "c_travel";
+  el("upload-desc").value = "Second shoot";
+  el("upload-lat").value = "47.3769";
+  el("upload-lng").value = "8.5417";
+};
+
+test("admin-upload-meta-panel #22: a file already in the gallery uploads without metadata and says so", async () => {
+  // GIVEN a gallery already holding the photo "old" and every pre-upload field filled
+  const server = makeServer({ photos: [photo(sha256Hex("old"))], collections: [TRAVEL] });
+  await bootSignedIn(server, uploadRoutes());
+  SECOND_SHOOT();
+
+  // WHEN old.jpg is picked
+  await pickFiles([jpg("old", "old.jpg")]);
+
+  // THEN the body is the plain Slice 1 body and the list explains why
+  assert.deepEqual(presignBodies(), [{ hash: sha256Hex("old"), filename: "old.jpg", contentType: "image/jpeg" }]);
+  assert.ok(
+    el("upload-list").innerHTML.includes(`<p class="upload-ok">✓ old.jpg already in gallery; pre-upload metadata not applied</p>`),
+    el("upload-list").innerHTML,
+  );
+});
+
+test("admin-upload-meta-panel #23: in a mixed batch only the new file carries the metadata", async () => {
+  // GIVEN the photo "old" in the gallery and every pre-upload field filled
+  const server = makeServer({ photos: [photo(sha256Hex("old"))], collections: [TRAVEL] });
+  await bootSignedIn(server, uploadRoutes());
+  SECOND_SHOOT();
+
+  // WHEN old.jpg and new.jpg are dropped
+  await dropFiles([jpg("old", "old.jpg"), jpg("new", "new.jpg")]);
+
+  // THEN old.jpg has no metadata keys, new.jpg has them all
+  const old = bodyOf("old.jpg");
+  assert.ok(old, "old.jpg was presigned");
+  for (const k of META_KEYS) assert.equal(k in old, false, `old.jpg body has no ${k}`);
+  assert.deepEqual(metaOf(bodyOf("new.jpg")), {
+    categories: ["nature"],
+    collectionId: "c_travel",
+    description: "Second shoot",
+    latitude: 47.3769,
+    longitude: 8.5417,
+  });
+  // AND the new file is reported as uploaded
+  assert.ok(el("upload-list").innerHTML.includes(`<p class="upload-ok">✓ new.jpg uploaded</p>`), el("upload-list").innerHTML);
+});
+
+test("admin-upload-meta-panel #24: the already-in-gallery line escapes the filename", async () => {
+  // GIVEN the photo "dup" in the gallery and chip nature
+  await bootSignedIn(makeServer({ photos: [photo(sha256Hex("dup"))] }), uploadRoutes());
+  commitUpChip("nature");
+
+  // WHEN a file with markup characters in its name and that content is picked
+  await pickFiles([jpg("dup", "<i>&'.jpg")]);
+
+  // THEN the filename is escaped in the list
+  const html = el("upload-list").innerHTML;
+  assert.ok(
+    html.includes(`<p class="upload-ok">✓ &lt;i&gt;&amp;&#39;.jpg already in gallery; pre-upload metadata not applied</p>`),
+    html,
+  );
+  assert.equal(html.includes("<i>"), false);
+});
+
+// ---------------------------------------------------------------------------
+// Location picker in #meta-modal (admin-location-modal #4-#13)
+// ---------------------------------------------------------------------------
+const NOMINATIM_HOST = "nominatim.openstreetmap.org";
+const nominatim = (q) => `https://${NOMINATIM_HOST}/search?format=json&q=${q}&limit=5&addressdetails=0`;
+const nominatimCalls = () => env.calls.filter((c) => c.url.startsWith(`https://${NOMINATIM_HOST}/`));
+const RECENTS_KEY = "oc.recent-locations";
+const ZURICH = { latitude: 47.3769, longitude: 8.5417 };
+const GENEVA = { latitude: 46.2044, longitude: 6.1432 };
+
+// Recording fake Leaflet, installed as globalThis.L (restored by afterEach through GLOBAL_NAMES).
+function installFakeL() {
+  const maps = [];
+  const fake = {
+    map(container) {
+      if (maps.some((m) => m.container === container && !m.removed)) throw new Error("Map container is already initialized.");
+      const map = {
+        container,
+        removed: false,
+        removeCount: 0,
+        calls: [],
+        zoom: 2,
+        handlers: {},
+        markers: [],
+        setView(c, z) {
+          this.calls.push(["setView", c, z]);
+          this.zoom = z;
+          return this;
+        },
+        panTo(c) {
+          this.calls.push(["panTo", c]);
+          return this;
+        },
+        invalidateSize() {
+          return this;
+        },
+        getZoom() {
+          return this.zoom;
+        },
+        on(type, fn) {
+          this.handlers[type] = fn;
+          return this;
+        },
+        remove() {
+          this.removeCount += 1;
+          this.removed = true;
+        },
+      };
+      maps.push(map);
+      return map;
+    },
+    tileLayer() {
+      return { addTo: () => ({}) };
+    },
+    marker(latlng) {
+      return {
+        latlng,
+        map: null,
+        addTo(map) {
+          this.map = map;
+          map.markers.push(this);
+          return this;
+        },
+        setLatLng(ll) {
+          this.latlng = ll;
+          return this;
+        },
+        remove() {
+          if (this.map) this.map.markers = this.map.markers.filter((m) => m !== this);
+        },
+      };
+    },
+  };
+  setGlobal("L", fake);
+  return maps;
+}
+
+function mapClick(map, lat, lng) {
+  map.handlers.click({ latlng: { lat, lng, wrap: () => ({ lat, lng }) } });
+}
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  return { promise, resolve };
+}
+
+// Lets already-resolved promise chains run without waiting for env.pending to reach 0.
+async function flush(n = 20) {
+  for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
+}
+
+const enter = (target = "meta-location-search") => el(target).dispatch("keydown", { key: "Enter" });
+
+function typeInto(id, value) {
+  el(id).value = value;
+  el(id).dispatch("input");
+}
+
+const recentChip = (name, lat, lng) =>
+  controlFromTag("button", { "data-action": "pick-recent", "data-name": name, "data-lat": String(lat), "data-lng": String(lng) });
+
+// Boots signed in with `photos`, seeds recents (raw string) and opens the edit modal for `id`.
+async function openLocationModal({ photos, routes = {}, recents, id = ID_A }) {
+  await bootSignedIn(makeServer({ photos, collections: [ALPS] }), routes);
+  if (recents !== undefined) env.local.setItem(RECENTS_KEY, recents);
+  await openEdit(id);
+}
+
+const submitMeta = async () => {
+  el("meta-form").dispatch("submit");
+  await settle();
+};
+
+const storedRecents = () => JSON.parse(env.local.getItem(RECENTS_KEY));
+
+test("admin-location-modal #4: opening the edit modal renders escaped recent chips and keeps the map collapsed and idle", async () => {
+  // GIVEN photo A with coordinates, a fake L and one stored recent location with markup in its name
+  const maps = [];
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], collections: [ALPS] }));
+  maps.push(...installFakeL());
+  env.local.setItem(RECENTS_KEY, JSON.stringify([{ name: "Zürich <City>", lat: 47.3769, lng: 8.5417 }]));
+
+  // WHEN the edit modal is opened for photo A
+  await openEdit();
+
+  // THEN the map is collapsed and uncreated, nothing was sent to Nominatim and the chip is rendered escaped
+  assert.equal(el("meta-location-map").hidden, true);
+  assert.equal(maps.length, 0);
+  assert.equal(nominatimCalls().length, 0);
+  assert.equal(
+    el("meta-location-recent").innerHTML,
+    '<span class="recent-label">Recent:</span><button type="button" class="recent-loc-chip" data-action="pick-recent" data-name="Zürich &lt;City&gt;" data-lat="47.3769" data-lng="8.5417">Zürich &lt;City&gt;</button>',
+  );
+});
+
+test("admin-location-modal #5: Enter in the search box searches Nominatim once and lists five results without saving", async () => {
+  // GIVEN the edit modal open for photo A, "Zurich" typed and a Nominatim route with 7 results
+  const items = Array.from({ length: 7 }, (_, i) => ({ display_name: `Zürich ${i}`, lat: `47.${i}`, lon: `8.${i}` }));
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH })],
+    routes: { [`GET ${nominatim("Zurich")}`]: () => jsonResponse(items) },
+  });
+  el("meta-location-search").value = "Zurich";
+
+  // WHEN Enter is pressed in the search box and the request settles
+  const ev = enter();
+  await settle();
+
+  // THEN the key press was consumed, one plain request went out, no save happened and five results show
+  assert.equal(ev.defaultPrevented, true);
+  const sent = nominatimCalls();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, nominatim("Zurich"));
+  assert.equal(header(sent[0].init, "accept"), "application/json");
+  assert.equal(header(sent[0].init, "authorization"), undefined);
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal([...el("meta-location-results").innerHTML.matchAll(/<li data-action="pick-place"/g)].length, 5);
+});
+
+test("admin-location-modal #6: cancelling mid-search discards the late result and the next open starts clean", async () => {
+  // GIVEN the modal open for photo A with the map expanded, "Zurich" searched and the request still in flight
+  const pending = deferred();
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH }), photo(ID_B, { ...PINE, ...GENEVA })],
+    routes: { [`GET ${nominatim("Zurich")}`]: () => pending.promise },
+  });
+  const maps = installFakeL();
+  el("meta-location-map-btn").dispatch("click");
+  el("meta-location-search").value = "Zurich";
+  enter();
+  await flush();
+
+  // WHEN #meta-cancel is clicked, the request then resolves with one result, and the modal reopens for photo B
+  el("meta-cancel").dispatch("click");
+  pending.resolve(jsonResponse([{ display_name: "Zürich, Switzerland", lat: "47.3744489", lon: "8.5410422" }]));
+  await settle();
+
+  // THEN one request was made, the closed modal shows no results
+  assert.equal(nominatimCalls().length, 1);
+  assert.equal(nominatimCalls()[0].url, nominatim("Zurich"));
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-location-results").innerHTML, "");
+
+  // AND after the reopen the picker is reset and the first map was destroyed once
+  await openEdit(ID_B);
+  assert.equal(el("meta-location-map").hidden, true);
+  assert.equal(el("meta-location-search").value, "");
+  assert.equal(el("meta-location-results").innerHTML, "");
+  assert.equal(maps.length, 1);
+  assert.equal(maps[0].removeCount, 1);
+
+  // AND expanding again builds a second map centred on photo B with a single marker
+  el("meta-location-map-btn").dispatch("click");
+  assert.equal(maps.length, 2);
+  assert.deepEqual(maps[1].markers.map((m) => m.latlng), [[46.2044, 6.1432]]);
+  assert.deepEqual(maps[1].calls.filter((c) => c[0] === "setView"), [["setView", [46.2044, 6.1432], 13]]);
+});
+
+test("admin-location-modal #7: saving edited coordinates records one deduplicated recent location at the front", async () => {
+  // GIVEN ten stored recents (Old Zurich at index 4 shares the 5-decimal key) and the modal open for photo A
+  const stored = Array.from({ length: 10 }, (_, i) => ({ name: `Place ${i}`, lat: 10 + i, lng: 20 + i }));
+  stored[4] = { name: "Old Zurich", lat: 47.376901, lng: 8.541702 };
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK, recents: JSON.stringify(stored) });
+
+  // WHEN the coordinates are typed, a place name is in the search box and the form is submitted
+  typeInto("meta-lat", "47.376904");
+  typeInto("meta-lng", "8.541701");
+  el("meta-location-search").value = "Zürich Center";
+  await submitMeta();
+
+  // THEN the PUT carries the typed numbers and the recents list has the new entry first, still ten long, without duplicates
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 47.376904);
+  assert.equal(body.longitude, 8.541701);
+  const recents = storedRecents();
+  assert.equal(recents.length, 10);
+  assert.deepEqual(recents[0], { name: "Zürich Center", lat: 47.376904, lng: 8.541701 });
+  assert.equal(recents.filter((e) => e.lat.toFixed(5) === "47.37690" && e.lng.toFixed(5) === "8.54170").length, 1);
+});
+
+test("admin-location-modal #8: a map click fills the coordinates and saving records a coordinate-named recent", async () => {
+  // GIVEN a photo without coordinates, empty recents, a fake L and the map expanded
+  await openLocationModal({ photos: [photo(ID_A, PINE)], routes: PUT_OK, recents: "[]" });
+  const maps = installFakeL();
+  el("meta-location-map-btn").dispatch("click");
+  el("meta-location-search").value = "";
+
+  // WHEN the map is clicked and the form is submitted
+  assert.equal(maps.length, 1);
+  mapClick(maps[0], 46.519653, 6.632273);
+  await submitMeta();
+
+  // THEN the PUT has the clicked coordinates and the recent location is named after them
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 46.519653);
+  assert.equal(body.longitude, 6.632273);
+  assert.deepEqual(storedRecents(), [{ name: "46.5197, 6.6323", lat: 46.519653, lng: 6.632273 }]);
+});
+
+test("admin-location-modal #9: saving without touching the location keeps the coordinates and the recents untouched", async () => {
+  // GIVEN stored recents and the modal open for photo A with coordinates
+  const recents = '[{"name":"Geneva","lat":46.2044,"lng":6.1432}]';
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK, recents });
+
+  // WHEN only the description changes and the form is submitted
+  el("meta-desc").value = "Only the caption";
+  await submitMeta();
+
+  // THEN the PUT keeps the coordinates and the recents string is byte-identical
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 47.3769);
+  assert.equal(body.longitude, 8.5417);
+  assert.equal(env.local.getItem(RECENTS_KEY), recents);
+});
+
+test("admin-location-modal #10: a rejected save alerts, keeps the modal open and records no recent location", async () => {
+  // GIVEN empty recents, the modal open for a photo without coordinates and the PUT answering 500
+  await openLocationModal({
+    photos: [photo(ID_A, PINE)],
+    routes: { [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error") },
+    recents: "[]",
+  });
+
+  // WHEN coordinates are typed and the form is submitted
+  typeInto("meta-lat", "47.3769");
+  typeInto("meta-lng", "8.5417");
+  await submitMeta();
+
+  // THEN one alert was raised, the modal stays open and the recents are still empty
+  assert.equal(env.alertCalls.length, 1);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(env.local.getItem(RECENTS_KEY), "[]");
+});
+
+test("admin-location-modal #11: a half-typed location saves per field, keeps ai_tags out and records nothing", async () => {
+  // GIVEN photo A with ai_tags open in the modal, no AI control used, and no stored recents
+  await openLocationModal({
+    photos: [photo(ID_A, { categories: ["nature"], ai_tags: ["forest"] })],
+    routes: PUT_OK,
+  });
+
+  // WHEN only the latitude is typed and the form is submitted
+  typeInto("meta-lat", "47.37");
+  await submitMeta();
+
+  // THEN the PUT has the latitude, a null longitude and no ai_tags, and the recents key was never written
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, `/api/admin/photos/${ID_A}`);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 47.37);
+  assert.equal(body.longitude, null);
+  assert.equal("ai_tags" in body, false);
+  assert.equal(env.local.getItem(RECENTS_KEY), null);
+});
+
+test("admin-location-modal #12: without Leaflet the map button says so while a recent chip still fills and saves", async () => {
+  // GIVEN no global L, one stored recent and the modal open for photo A
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH })],
+    routes: PUT_OK,
+    recents: '[{"name":"Geneva","lat":46.2044,"lng":6.1432}]',
+  });
+  assert.equal(typeof globalThis.L, "undefined");
+
+  // WHEN the map button and the Geneva chip are clicked and the form is submitted
+  el("meta-location-map-btn").dispatch("click");
+  el("meta-location-recent").dispatch("click", { target: recentChip("Geneva", "46.2044", "6.1432") });
+  assert.equal(el("meta-location-map").hidden, false);
+  assert.equal(el("meta-location-map").textContent, "Map unavailable.");
+  await submitMeta();
+
+  // THEN the PUT carries Geneva's coordinates and Geneva is the recorded recent location
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  const body = JSON.parse(puts[0].init.body);
+  assert.equal(body.latitude, 46.2044);
+  assert.equal(body.longitude, 6.1432);
+  assert.deepEqual(storedRecents(), [{ name: "Geneva", lat: 46.2044, lng: 6.1432 }]);
+});
+
+test("admin-location-modal #13: a search still in flight when the save closes the modal never shows its results", async () => {
+  // GIVEN the modal open for photo A, "Zurich" searched and the Nominatim request still pending
+  const pending = deferred();
+  await openLocationModal({
+    photos: [photo(ID_A, { ...PINE, ...ZURICH })],
+    routes: { ...PUT_OK, [`GET ${nominatim("Zurich")}`]: () => pending.promise },
+  });
+  el("meta-location-search").value = "Zurich";
+  enter();
+  await flush();
+
+  // WHEN the form is submitted and its PUT resolves, then the search resolves with one result
+  el("meta-form").dispatch("submit");
+  await flush(40);
+  pending.resolve(jsonResponse([{ display_name: "Zürich, Switzerland", lat: "47.3744489", lon: "8.5410422" }]));
+  await settle();
+
+  // THEN one search and one PUT were made, the modal is closed and no results are shown
+  assert.equal(nominatimCalls().length, 1);
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_A}`).length, 1);
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-location-results").innerHTML, "");
 });

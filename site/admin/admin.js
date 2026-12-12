@@ -5,6 +5,7 @@
 
 import { startLogin, logout, handleAuthRedirect, isLoggedIn, currentUserEmail, fetchAuthed, fetchJSON } from "./auth.js";
 import { uploadFile, uploadContentType } from "./upload.js";
+import { createLocationPicker } from "./location-picker.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -18,6 +19,22 @@ const esc = (s) =>
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
 
+const locationPicker = createLocationPicker({
+  els: {
+    modal: $("meta-modal"),
+    search: $("meta-location-search"),
+    searchBtn: $("meta-location-search-btn"),
+    results: $("meta-location-results"),
+    lat: $("meta-lat"),
+    lng: $("meta-lng"),
+    mapBtn: $("meta-location-map-btn"),
+    map: $("meta-location-map"),
+    recent: $("meta-location-recent"),
+  },
+  esc,
+  storage: localStorage,
+});
+
 const mutedNote = (text) => `<p style="color: var(--fg-muted);">${text}</p>`;
 
 // fetchAuthed options for a JSON request body.
@@ -27,8 +44,15 @@ const jsonRequest = (method, body) => ({
   body: JSON.stringify(body),
 });
 
+// Fold key: lowercase, NFKD, combining marks stripped (mirrors site/app.js and the API).
+const foldTag = (s) => s.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "");
+
 let photos = [];
 let collections = [];
+let catalogTags = []; // catalog tags from the last dashboard load
+let coverChoices = []; // ready member photos of the collection being edited
+let coverChoice = ""; // selected cover photo id; "" = Auto
+let uploadTags = new Set(); // pre-upload tags; page memory only
 let editingPhoto = null;
 let editingTags = new Set();
 let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
@@ -76,15 +100,48 @@ function renderCollections() {
 }
 
 function renderTags(tags) {
+  const stored = new Set(photos.flatMap((p) => (p.categories || []).map(foldTag)));
   $("tags-list").innerHTML = tags.length
-    ? tags.map((t) => `<span class="tag-badge">#${esc(t.name)} (${t.count})</span>`).join("")
+    ? tags.map((t) => stored.has(foldTag(t.name))
+      ? `<span class="tag-item"><span class="tag-badge">#${esc(t.name)} (${t.count})</span><button type="button" class="ghost sm" data-action="rename-tag" data-name="${esc(t.name)}">Rename</button><button type="button" class="danger sm" data-action="delete-tag" data-name="${esc(t.name)}">Delete</button></span>`
+      : `<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#${esc(t.name)} (${t.count})</span>`).join("")
     : mutedNote("No tags yet.");
 }
 
-function renderChips() {
-  $("meta-chips").innerHTML = [...editingTags]
-    .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="remove-tag" data-tag="${esc(t)}">×</button></span>`)
+function chipsHtml(tags, removeAction) {
+  return [...tags]
+    .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="${removeAction}" data-tag="${esc(t)}">×</button></span>`)
     .join("");
+}
+
+function renderChips() {
+  $("meta-chips").innerHTML = chipsHtml(editingTags, "remove-tag");
+}
+
+function renderUploadChips() {
+  $("upload-chips").innerHTML = chipsHtml(uploadTags, "remove-upload-tag");
+}
+
+function renderUploadCollections() {
+  const select = $("upload-collection");
+  const remembered = select.value;
+  select.innerHTML = `<option value="">(None)</option>` +
+    collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+  select.value = remembered;
+}
+
+function commitUploadTag() {
+  const input = $("upload-tag-input");
+  const tag = input.value.trim().replace(/^#/, "");
+  if (tag) uploadTags.add(tag);
+  input.value = "";
+  renderUploadChips();
+}
+
+function clearUploadMeta() {
+  uploadTags = new Set();
+  $("upload-chips").innerHTML = "";
+  for (const id of ["upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng"]) $(id).value = "";
 }
 
 // Renders pending AI suggestions into #meta-ai-tags-list and toggles #meta-ai-tags-section.
@@ -127,6 +184,7 @@ export async function loadAdminDashboard() {
   const loggedIn = isLoggedIn();
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
+    clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
     $("tags-list").innerHTML = "";
@@ -140,9 +198,11 @@ export async function loadAdminDashboard() {
     ]);
     photos = adminPhotos.photos || [];
     collections = catalog.collections || [];
+    catalogTags = catalog.tags || [];
     renderPhotos();
     renderCollections();
-    renderTags(catalog.tags || []);
+    renderUploadCollections();
+    renderTags(catalogTags);
   } catch (err) {
     console.error("Failed to load dashboard", err);
   }
@@ -151,17 +211,44 @@ export async function loadAdminDashboard() {
 // ---------------------------------------------------------------------------
 // Uploads
 // ---------------------------------------------------------------------------
+// Returns [] when both GPS fields are blank, [lat, lng] when valid, null when invalid.
+function readUploadGps() {
+  const fields = ["upload-lat", "upload-lng"].map((id) => $(id));
+  const filled = fields.map((f) => f.value !== "" || f.validity?.badInput === true);
+  if (!filled[0] && !filled[1]) return [];
+  if (!filled[0] || !filled[1] || fields.some((f) => f.validity?.badInput === true)) return null;
+  const [lat, lng] = fields.map((f) => Number(f.value));
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return [lat, lng];
+}
+
 async function uploadFiles(files) {
   if (!isLoggedIn()) return;
   const accepted = Array.from(files || []).filter((f) => uploadContentType(f) !== null);
   if (!accepted.length) return;
+  const gps = readUploadGps();
+  if (!gps) {
+    alert("Enter both latitude and longitude as numbers (lat -90..90, lng -180..180), or leave both blank.");
+    $("upload-file-input").value = "";
+    return;
+  }
+  commitUploadTag();
+  const meta = {};
+  if (uploadTags.size) meta.categories = [...uploadTags];
+  if ($("upload-collection").value) meta.collectionId = $("upload-collection").value;
+  if ($("upload-desc").value.trim()) meta.description = $("upload-desc").value;
+  if (gps.length) [meta.latitude, meta.longitude] = gps;
+  const existing = new Set(photos.map((p) => p.id));
   $("upload-modal").hidden = false;
   const list = $("upload-list");
   list.innerHTML = "";
   for (const file of accepted) {
     try {
-      await uploadFile(file);
-      list.innerHTML += `<p class="upload-ok">✓ ${esc(file.name)} uploaded</p>`;
+      let known = false;
+      await uploadFile(file, (hash) => ((known = existing.has(hash)) ? {} : meta));
+      list.innerHTML += known
+        ? `<p class="upload-ok">✓ ${esc(file.name)} already in gallery; pre-upload metadata not applied</p>`
+        : `<p class="upload-ok">✓ ${esc(file.name)} uploaded</p>`;
     } catch (err) {
       list.innerHTML += `<p class="upload-fail">✗ ${esc(file.name)}: ${esc(err.message)}</p>`;
     }
@@ -187,6 +274,7 @@ function openMetaModal(id) {
     collections.map((c) => `<option value="${esc(c.id)}"${c.id === photo.collectionId ? " selected" : ""}>${esc(c.title)}</option>`).join("");
   renderChips();
   renderAiTags();
+  locationPicker.open();
   $("meta-modal").hidden = false;
 }
 
@@ -213,7 +301,9 @@ async function saveMeta(e) {
       longitude: lng ? parseFloat(lng) : null,
       ...(aiTouched && { ai_tags: [...pendingAiTags] }),
     }));
+    locationPicker.recordSave(lat, lng);
     $("meta-modal").hidden = true;
+    locationPicker.reset();
     await loadAdminDashboard();
   } catch (err) {
     alert(`Failed to save metadata: ${err.message}`);
@@ -240,16 +330,44 @@ function openCollectionModal(id = "") {
   $("collection-title").value = c?.title || "";
   $("collection-desc").value = c?.description || "";
   $("collection-modal-title").textContent = id ? "Edit Collection" : "New Collection";
+  $("collection-cover-field").hidden = !id;
+  if (id) {
+    coverChoices = photos.filter((p) => p.ready && p.collectionId === id);
+    coverChoice = coverChoices.some((p) => p.id === c?.coverPhotoId) ? c.coverPhotoId : "";
+    renderCoverPicker();
+  } else {
+    coverChoices = [];
+  }
   $("collection-modal").hidden = false;
+}
+
+function renderCoverPicker() {
+  const option = (id, selected, inner) =>
+    `<button type="button" class="cover-option${selected ? " is-selected" : ""}" data-action="select-cover" data-id="${esc(id)}" aria-pressed="${selected}">${inner}</button>`;
+  $("collection-cover-picker").innerHTML = coverChoices.length
+    ? option("", coverChoice === "", "Auto") +
+      coverChoices
+        .map((p) => option(p.id, coverChoice === p.id, `<img src="${esc(p.thumb)}" alt="${esc(p.description || p.id)}" loading="lazy" />`))
+        .join("")
+    : `<p class="cover-picker-empty">Add photos to this collection to choose a cover.</p>`;
+}
+
+function onCoverPickerClick(e) {
+  const control = e.target.closest('[data-action="select-cover"]');
+  if (!control) return;
+  coverChoice = control.dataset.id;
+  renderCoverPicker();
 }
 
 async function saveCollection(e) {
   e.preventDefault();
   const id = $("collection-id").value;
+  const body = { title: $("collection-title").value.trim(), description: $("collection-desc").value.trim() };
+  if (id && coverChoices.length) body.coverPhotoId = coverChoice || null;
   try {
     await fetchAuthed(
       id ? `/api/admin/collections/${encodeURIComponent(id)}` : "/api/admin/collections",
-      jsonRequest(id ? "PUT" : "POST", { title: $("collection-title").value.trim(), description: $("collection-desc").value.trim() }),
+      jsonRequest(id ? "PUT" : "POST", body),
     );
     $("collection-modal").hidden = true;
     await loadAdminDashboard();
@@ -269,8 +387,79 @@ async function deleteCollection(id) {
 }
 
 // ---------------------------------------------------------------------------
+// Bulk tag rename / merge / delete
+// ---------------------------------------------------------------------------
+// Input value without surrounding whitespace and leading #.
+const normTagInput = (v) => v.trim().replace(/^#+/, "").trim();
+
+// Merge target for the modal input: the catalog tag fold-equal to it and different from the old tag, or null.
+function tagMergeTarget(old, norm) {
+  const key = foldTag(norm);
+  return key === foldTag(old) ? null : catalogTags.find((t) => foldTag(t.name) === key) || null;
+}
+
+function openTagRename(name) {
+  if (!isLoggedIn()) return;
+  $("tag-rename-title").textContent = `Rename tag "${name}"`;
+  $("tag-rename-old").value = name;
+  $("tag-rename-input").value = name;
+  updateTagRenameMerge();
+  $("tag-rename-modal").hidden = false;
+}
+
+function updateTagRenameMerge() {
+  const old = $("tag-rename-old").value;
+  const target = tagMergeTarget(old, normTagInput($("tag-rename-input").value));
+  $("tag-rename-merge-warning").hidden = !target;
+  $("tag-rename-merge-warning").textContent = target
+    ? `"${target.name}" already exists \u2014 saving will merge "${old}" into "${target.name}".`
+    : "";
+  $("tag-rename-save").textContent = target ? "Merge" : "Save";
+}
+
+async function submitTagRename(e) {
+  e.preventDefault();
+  const old = $("tag-rename-old").value;
+  const norm = normTagInput($("tag-rename-input").value);
+  if (!norm || norm === old) {
+    $("tag-rename-modal").hidden = true;
+    return;
+  }
+  const target = tagMergeTarget(old, norm);
+  try {
+    await fetchAuthed(`/api/admin/tags/${encodeURIComponent(old)}`, jsonRequest("PUT", { newName: target ? target.name : norm }));
+    $("tag-rename-modal").hidden = true;
+    await loadAdminDashboard();
+  } catch (err) {
+    alert(`Failed to rename tag: ${err.message}`);
+  }
+}
+
+async function deleteTag(name) {
+  if (!isLoggedIn()) return;
+  if (!confirm(`Remove tag "${name}" from all photos? (Photos are kept; #hashtags in descriptions stay.)`)) return;
+  try {
+    await fetchAuthed(`/api/admin/tags/${encodeURIComponent(name)}`, { method: "DELETE" });
+    await loadAdminDashboard();
+  } catch (err) {
+    alert(`Failed to delete tag: ${err.message}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
+// Commits a tag input's pending text on Enter, "," or blur.
+function onTagEntry(inputId, commit) {
+  $(inputId).addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      commit();
+    }
+  });
+  $(inputId).addEventListener("blur", commit);
+}
+
 // Delegated click: handlers[action](dataset) for the nearest [data-action] control.
 function delegate(id, handlers) {
   $(id).addEventListener("click", (e) => {
@@ -295,6 +484,10 @@ delegate("collections-list", {
   "edit-collection": (d) => openCollectionModal(d.id),
   "delete-collection": (d) => deleteCollection(d.id),
 });
+delegate("tags-list", {
+  "rename-tag": (d) => openTagRename(d.name),
+  "delete-tag": (d) => deleteTag(d.name),
+});
 $("meta-ai-tags-section").addEventListener("click", onAiTagsClick);
 delegate("meta-chips", {
   "remove-tag": (d) => {
@@ -302,6 +495,15 @@ delegate("meta-chips", {
     renderChips();
   },
 });
+
+delegate("upload-chips", {
+  "remove-upload-tag": (d) => {
+    uploadTags.delete(d.tag);
+    renderUploadChips();
+  },
+});
+onTagEntry("upload-tag-input", commitUploadTag);
+$("upload-meta-clear").addEventListener("click", clearUploadMeta);
 
 $("admin-dropzone").addEventListener("click", () => isLoggedIn() && $("upload-file-input").click());
 $("upload-file-input").addEventListener("change", () => {
@@ -312,18 +514,20 @@ $("upload-file-input").addEventListener("change", () => {
 });
 $("btn-new-collection").addEventListener("click", () => openCollectionModal());
 
-$("meta-tag-input").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === ",") {
-    e.preventDefault();
-    commitTagInput();
-  }
-});
-$("meta-tag-input").addEventListener("blur", commitTagInput);
+onTagEntry("meta-tag-input", commitTagInput);
 $("meta-form").addEventListener("submit", saveMeta);
 $("collection-form").addEventListener("submit", saveCollection);
-$("meta-cancel").addEventListener("click", () => ($("meta-modal").hidden = true));
+$("meta-cancel").addEventListener("click", () => {
+  locationPicker.reset();
+  $("meta-modal").hidden = true;
+});
 $("collection-cancel").addEventListener("click", () => ($("collection-modal").hidden = true));
 $("upload-close").addEventListener("click", () => ($("upload-modal").hidden = true));
+// Optional chaining: the e2e fake DOM may lack the tag-rename ids.
+$("collection-cover-picker")?.addEventListener("click", onCoverPickerClick);
+$("tag-rename-form")?.addEventListener("submit", submitTagRename);
+$("tag-rename-input")?.addEventListener("input", updateTagRenameMerge);
+$("tag-rename-cancel")?.addEventListener("click", () => ($("tag-rename-modal").hidden = true));
 
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => {

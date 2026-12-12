@@ -27,6 +27,26 @@
     <!-- Upload Section -->
     <section class="admin-card" id="upload-section">
       <h2>📤 Upload Photos</h2>
+      <div class="upload-meta">
+        <div class="field">
+          <span class="field-label">Tags</span>
+          <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" placeholder="Add tag…" /></div>
+        </div>
+        <label class="field">Collection
+          <select id="upload-collection"></select>
+        </label>
+        <label class="field">Description
+          <textarea id="upload-desc" rows="2" maxlength="2000" placeholder="Photo caption or story (#hashtags automatically become tags)"></textarea>
+        </label>
+        <div class="field">
+          <span class="field-label">Location (GPS)</span>
+          <div class="upload-gps">
+            <input type="number" id="upload-lat" step="any" min="-90" max="90" placeholder="Latitude" />
+            <input type="number" id="upload-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+          </div>
+        </div>
+        <button type="button" id="upload-meta-clear" class="ghost sm">Clear</button>
+      </div>
       <div class="dropzone" id="admin-dropzone">
         <div class="icon">🖼️</div>
         <p><strong>Drag & drop images here</strong> or click to browse</p>
@@ -97,9 +117,20 @@
         </label>
         <div class="field">
           <span class="field-label">Location (GPS)</span>
-          <div style="display: flex; gap: 0.5rem; align-items: center;">
-            <input type="number" id="meta-lat" step="any" min="-90" max="90" placeholder="Latitude" style="flex: 1;" />
-            <input type="number" id="meta-lng" step="any" min="-180" max="180" placeholder="Longitude" style="flex: 1;" />
+          <div class="location-picker" id="meta-location-picker">
+            <div class="location-search-wrap">
+              <input type="text" id="meta-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
+              <button type="button" id="meta-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
+              <ul id="meta-location-results" class="location-results"></ul>
+            </div>
+            <small id="meta-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
+            <div class="location-coords">
+              <input type="number" id="meta-lat" step="any" min="-90" max="90" placeholder="Latitude" />
+              <input type="number" id="meta-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+              <button type="button" id="meta-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
+            </div>
+            <div id="meta-location-map" class="location-picker-map" hidden></div>
+            <div id="meta-location-recent" class="recent-locations"></div>
           </div>
         </div>
         <div class="modal-actions">
@@ -122,9 +153,31 @@
         <label class="field">Description
           <textarea id="collection-desc" rows="3" maxlength="2000" placeholder="Collection notes"></textarea>
         </label>
+        <div class="field" id="collection-cover-field" hidden>
+          <span class="field-label">Cover Photo</span>
+          <div id="collection-cover-picker" class="cover-picker"></div>
+        </div>
         <div class="modal-actions">
           <button type="button" id="collection-cancel" class="ghost">Cancel</button>
           <button type="submit" class="primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Tag Rename / Merge Modal -->
+  <div id="tag-rename-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h3 id="tag-rename-title"></h3>
+      <form id="tag-rename-form">
+        <input type="hidden" id="tag-rename-old" />
+        <label class="field">New name
+          <input type="text" id="tag-rename-input" maxlength="64" />
+        </label>
+        <p id="tag-rename-merge-warning" hidden></p>
+        <div class="modal-actions">
+          <button type="button" id="tag-rename-cancel" class="ghost">Cancel</button>
+          <button type="submit" id="tag-rename-save" class="primary">Save</button>
         </div>
       </form>
     </div>

@@ -5,8 +5,10 @@ Lives in tests/, not in lambda/api/, so it stays out of the deploy zip.
 
 import json
 import os
+import re
 import sys
 import unittest
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 for _mod in ("boto3", "boto3.dynamodb", "boto3.dynamodb.conditions", "botocore", "botocore.config"):
@@ -192,6 +194,443 @@ class AdminAiTagsListingTest(unittest.TestCase):
         self.assertEqual(by_id[a]["ai_tags"], ["conifer", "pine"])
         self.assertNotIn("ai_tags", by_id[b])
         self.assertNotIn("ai_tags", by_id[c])
+
+
+class MultiItemFakeTable:
+    """In-memory multi-item DynamoDB table for the bulk tag routes.
+
+    query returns every PHOTO item (the Key condition is ignored). update_item
+    applies SET x = :v, REMOVE x, ADD x :v and DELETE x :v with DynamoDB set
+    semantics (an emptied set drops the attribute) and raises AssertionError
+    with DynamoDB's message when one UpdateExpression targets the same
+    document path in more than one clause.
+    """
+
+    def __init__(self, items):
+        self.items = {i["sk"]: {k: (set(v) if isinstance(v, set) else v) for k, v in i.items()}
+                      for i in items}
+        self.update_calls = []
+
+    def query(self, **kw):
+        return {"Items": [{k: (set(v) if isinstance(v, set) else v) for k, v in i.items()}
+                          for i in self.items.values()]}
+
+    def update_item(self, **kw):
+        import re
+        self.update_calls.append(kw)
+        expr = kw["UpdateExpression"]
+        vals = kw.get("ExpressionAttributeValues", {})
+        parts = re.split(r"\b(SET|REMOVE|ADD|DELETE)\b", expr)
+        clauses = [(parts[i], parts[i + 1].strip()) for i in range(1, len(parts) - 1, 2)]
+        seen = []
+        for action, body in clauses:
+            for piece in body.split(","):
+                piece = piece.strip()
+                if piece:
+                    seen.append(piece.split()[0])
+        if len(seen) != len(set(seen)):
+            raise AssertionError(
+                "ValidationException: Two document paths overlap with each other: " + expr)
+        item = self.items[kw["Key"]["sk"]]
+        for action, body in clauses:
+            for piece in [x.strip() for x in body.split(",") if x.strip()]:
+                if action == "SET":
+                    name, _, ph = piece.partition(" = ")
+                    value = vals[ph.strip()]
+                    item[name.strip()] = set(value) if isinstance(value, set) else value
+                elif action == "REMOVE":
+                    item.pop(piece, None)
+                else:
+                    name, ph = piece.split()
+                    cur = set(item.get(name, set()))
+                    cur = cur | vals[ph] if action == "ADD" else cur - vals[ph]
+                    if cur:
+                        item[name] = cur
+                    else:
+                        item.pop(name, None)
+        return {"Attributes": dict(item)}
+
+
+class AdminBulkTagsTest(unittest.TestCase):
+    def setUp(self):
+        self._orig_ddb = handler._ddb
+        self.addCleanup(setattr, handler, "_ddb", self._orig_ddb)
+
+    def use(self, *items):
+        self.table = MultiItemFakeTable([{"pk": "PHOTO", **i} for i in items])
+        handler._ddb = self.table
+
+    def call(self, method, path, body=None, claims=CLAIMS):
+        resp = handler._route(method, path, body or {}, claims)
+        return resp
+
+    def test_tag_routes_without_claims_are_401_and_write_nothing(self):
+        self.use({"sk": "p1", "categories": {"nature"}})
+        for method, body in [("DELETE", {}), ("PUT", {"newName": "x"})]:
+            with self.subTest(method=method):
+                resp = self.call(method, "/api//admin/tags/nature", body, claims=None)
+                self.assertEqual(resp["statusCode"], 401, resp)
+                self.assertEqual(json.loads(resp["body"]), {"error": "unauthorized"})
+                self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(self.table.update_calls, [])
+
+    def test_rename_moves_every_fold_variant_across_ready_and_unready_photos(self):
+        self.use(
+            {"sk": "p1", "categories": {"iss", "space"}, "description": "Orbit #iss", "ready": True},
+            {"sk": "p2", "categories": {"ISS", "night"}, "ready": False},
+            {"sk": "p3", "categories": {"urban"}, "ready": True},
+        )
+        resp = self.call("PUT", "/api/admin/tags/iss", {"newName": "night"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"renamed": 2, "from": "iss", "to": "night"})
+        items = self.table.items
+        self.assertEqual(items["p1"]["categories"], {"night", "space"})
+        self.assertEqual(items["p1"]["description"], "Orbit #iss")
+        self.assertEqual(items["p2"]["categories"], {"night"})
+        self.assertEqual(items["p3"]["categories"], {"urban"})
+        self.assertNotIn("p3", [c["Key"]["sk"] for c in self.table.update_calls])
+
+    def test_rename_to_case_variant_already_stored_dedupes(self):
+        self.use({"sk": "p1", "categories": {"ISS", "iss"}, "ready": True})
+        resp = self.call("PUT", "/api/admin/tags/iss", {"newName": "ISS"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"renamed": 1, "from": "iss", "to": "ISS"})
+        self.assertEqual(self.table.items["p1"]["categories"], {"ISS"})
+
+    def test_rename_skips_photo_whose_only_variant_is_already_the_target(self):
+        self.use(
+            {"sk": "p1", "categories": {"ISS"}, "ready": True},
+            {"sk": "p2", "categories": {"iss", "space"}, "ready": True},
+        )
+        resp = self.call("PUT", "/api/admin/tags/iss", {"newName": "ISS"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"renamed": 1, "from": "iss", "to": "ISS"})
+        self.assertEqual([c["Key"]["sk"] for c in self.table.update_calls], ["p2"])
+        self.assertEqual(self.table.items["p1"]["categories"], {"ISS"})
+        self.assertEqual(self.table.items["p2"]["categories"], {"ISS", "space"})
+
+    def test_rename_via_categories_alias_decodes_percent_encoded_name(self):
+        self.use({"sk": "p1", "categories": {"still life", "münchen"}, "ready": True})
+        resp = self.call("PUT", "/api/admin/categories/still%20life", {"newName": "tabletop"})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]),
+                         {"renamed": 1, "from": "still life", "to": "tabletop"})
+        self.assertEqual(self.table.items["p1"]["categories"], {"münchen", "tabletop"})
+
+    def test_delete_removes_tag_and_attribute_when_emptied_keeping_description(self):
+        self.use({"sk": "p1", "categories": {"nature"}, "description": "Trees #nature", "ready": True})
+        resp = self.call("DELETE", "/api/admin/tags/nature")
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"removed": 1, "category": "nature"})
+        self.assertNotIn("categories", self.table.items["p1"])
+        self.assertEqual(self.table.items["p1"]["description"], "Trees #nature")
+
+    def test_delete_via_categories_alias_is_fold_insensitive(self):
+        self.use(
+            {"sk": "p1", "categories": {"München", "forest"}, "ready": True},
+            {"sk": "p2", "categories": {"urban"}, "ready": True},
+        )
+        resp = self.call("DELETE", "/api/admin/categories/m%C3%BCnchen")
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"removed": 1, "category": "münchen"})
+        self.assertEqual(self.table.items["p1"]["categories"], {"forest"})
+        self.assertEqual(self.table.items["p2"]["categories"], {"urban"})
+
+
+class CollectionCoverTest(unittest.TestCase):
+    CID = "aabbccdd"
+    A, B, C = "a" * 64, "b" * 64, "c" * 64
+
+    def setUp(self):
+        self._orig = (handler._all_photos, handler._all_collections, handler._ddb, handler.IMAGE_HOST)
+        self.addCleanup(self._restore)
+        handler.IMAGE_HOST = ""
+        handler._all_photos = lambda: []
+        handler._all_collections = lambda: []
+
+    def _restore(self):
+        handler._all_photos, handler._all_collections, handler._ddb, handler.IMAGE_HOST = self._orig
+
+    def given(self, photos, cover=None, title="Summer Alps"):
+        coll = {"pk": "COLLECTION", "sk": self.CID, "title": title}
+        if cover:
+            coll["coverPhotoId"] = cover
+        items = [{"pk": "PHOTO", "sk": pid, "ready": ready, "ext": ext,
+                  "collectionId": self.CID, "collectionOrder": order}
+                 for pid, ready, ext, order in photos]
+        handler._all_photos = lambda: items
+        handler._all_collections = lambda: [coll]
+        self.table = FakeTable(coll)
+        handler._ddb = self.table
+
+    def get(self, path):
+        resp = handler._route("GET", path, {}, None)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        return resp, json.loads(resp["body"])
+
+    def entry(self, path):
+        _, body = self.get(path)
+        return next(c for c in body["collections"] if c["id"] == self.CID)
+
+    def test_chosen_ready_cover_is_reported_in_catalog_and_collections(self):
+        self.given([(self.A, True, "jpg", 0), (self.B, True, "png", 1)], cover=self.B)
+        for path in ("/api/catalog", "/api/collections"):
+            with self.subTest(path=path):
+                e = self.entry(path)
+                self.assertEqual(e["coverPhotoId"], self.B)
+                self.assertEqual(e["cover"], f"/thumbs/{self.B}.png")
+                self.assertEqual(e["coverFallback"], f"/images/{self.B}.png")
+                self.assertEqual(e["count"], 2)
+
+    def test_unset_cover_reports_null_and_falls_back_to_first_ready(self):
+        self.given([(self.A, True, "jpg", 0)])
+        e = self.entry("/api/collections")
+        self.assertIsNone(e["coverPhotoId"])
+        self.assertEqual(e["cover"], f"/thumbs/{self.A}.jpg")
+        self.assertEqual(e["coverFallback"], f"/images/{self.A}.jpg")
+
+    def test_fallback_is_lowest_collection_order_ready_member(self):
+        # B sorts after A by id but has the lower collectionOrder; the stored cover is stale.
+        self.given([(self.A, True, "jpg", 1), (self.B, True, "png", 0)], cover=self.C)
+        for path in ("/api/catalog", "/api/collections"):
+            with self.subTest(path=path):
+                e = self.entry(path)
+                self.assertIsNone(e["coverPhotoId"])
+                self.assertEqual(e["cover"], f"/thumbs/{self.B}.png")
+                self.assertEqual(e["coverFallback"], f"/images/{self.B}.png")
+                self.assertEqual(e["count"], 2)
+
+    def test_no_ready_members_reports_null_cover(self):
+        for photos in ([], [(self.C, False, "jpg", 0)]):
+            with self.subTest(members=len(photos)):
+                self.given(photos, cover=self.C)
+                for path in ("/api/catalog", "/api/collections"):
+                    e = self.entry(path)
+                    self.assertIsNone(e["coverPhotoId"])
+                    self.assertIsNone(e["cover"])
+                    self.assertIsNone(e["coverFallback"])
+                    self.assertEqual(e["count"], 0)
+
+    def test_not_ready_cover_is_ignored_in_catalog(self):
+        self.given([(self.C, False, "jpg", 0), (self.A, True, "jpg", 1)], cover=self.C)
+        e = self.entry("/api/catalog")
+        self.assertIsNone(e["coverPhotoId"])
+        self.assertEqual(e["cover"], f"/thumbs/{self.A}.jpg")
+        self.assertEqual(e["coverFallback"], f"/images/{self.A}.jpg")
+        self.assertEqual(e["count"], 1)
+        self.assertNotIn(self.C, json.dumps(e))
+
+    def test_detail_reports_chosen_ready_cover(self):
+        self.given([(self.B, True, "png", 0)], cover=self.B)
+        resp, body = self.get(f"/api/collections/{self.CID}")
+        self.assertEqual(resp["headers"]["cache-control"], "public, max-age=60")
+        self.assertEqual(body["id"], self.CID)
+        self.assertEqual(body["title"], "Summer Alps")
+        self.assertIsNone(body["description"])
+        self.assertEqual(body["coverPhotoId"], self.B)
+        self.assertIn(self.B, [i["id"] for i in body["images"]])
+
+    def test_detail_not_ready_cover_is_null(self):
+        self.given([(self.C, False, "jpg", 0)], cover=self.C)
+        _, body = self.get(f"/api/collections/{self.CID}")
+        self.assertIsNone(body["coverPhotoId"])
+
+    def test_detail_stale_cover_is_null(self):
+        self.given([(self.A, True, "jpg", 0)], cover=self.C)
+        _, body = self.get(f"/api/collections/{self.CID}")
+        self.assertIsNone(body["coverPhotoId"])
+
+    def put(self, body, claims=CLAIMS, cover=None):
+        self.given([], cover=cover)
+        resp = handler._route("PUT", f"/api/admin/collections/{self.CID}", body, claims)
+        return resp
+
+    def test_put_valid_cover_persists_and_is_returned(self):
+        resp = self.put({"title": "Summer Alps", "description": "Ridge hikes", "coverPhotoId": self.B})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(self.table.item["coverPhotoId"], self.B)
+        self.assertEqual(json.loads(resp["body"]), {
+            "id": self.CID, "title": "Summer Alps", "description": "Ridge hikes",
+            "coverPhotoId": self.B})
+
+    def test_put_null_cover_clears_it(self):
+        resp = self.put({"title": "Summer Alps", "description": "Ridge hikes", "coverPhotoId": None},
+                        cover=self.B)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertNotIn("coverPhotoId", self.table.item)
+        self.assertEqual(json.loads(resp["body"]), {
+            "id": self.CID, "title": "Summer Alps", "description": "Ridge hikes",
+            "coverPhotoId": None})
+
+    def test_put_empty_or_invalid_cover_clears_it(self):
+        for value in ("", "not-a-hash"):
+            with self.subTest(value=value):
+                resp = self.put({"coverPhotoId": value}, cover=self.B)
+                self.assertEqual(resp["statusCode"], 200, resp)
+                self.assertIsNone(json.loads(resp["body"])["coverPhotoId"])
+                self.assertNotIn("coverPhotoId", self.table.item)
+
+    def test_put_without_claims_is_401_and_writes_nothing(self):
+        resp = self.put({"coverPhotoId": self.B}, claims=None)
+        self.assertEqual(resp["statusCode"], 401, resp)
+        self.assertEqual(json.loads(resp["body"]), {"error": "unauthorized"})
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(self.table.calls, [])
+
+
+def _split_top_level(text):
+    """Split on commas that sit outside parentheses."""
+    parts, depth, cur = [], 0, ""
+    for ch in text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            parts.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        parts.append(cur.strip())
+    return parts
+
+
+class UploadFakeTable:
+    """In-memory DynamoDB item: update_item applies SET (with if_not_exists)
+    and ADD (set union), resolving ExpressionAttributeNames."""
+
+    def __init__(self, item=None):
+        self.item = dict(item or {})
+        self.calls = []
+
+    def update_item(self, **kw):
+        self.calls.append(kw)
+        expr = kw["UpdateExpression"]
+        names = kw.get("ExpressionAttributeNames", {})
+        vals = kw.get("ExpressionAttributeValues", {})
+
+        def attr(token):
+            token = token.strip()
+            return names.get(token, token)
+
+        m_add = re.search(r"\bADD (.*)$", expr)
+        set_part = expr[len("SET "):] if expr.startswith("SET ") else ""
+        if m_add:
+            set_part = set_part[: set_part.index(" ADD ")] if " ADD " in set_part else set_part
+        for clause in _split_top_level(set_part):
+            target, _, rhs = clause.partition(" = ")
+            name = attr(target)
+            m = re.match(r"if_not_exists\(([^,]+),\s*([^)]+)\)$", rhs.strip())
+            if m:
+                if name not in self.item:
+                    self.item[name] = vals[m.group(2).strip()]
+            else:
+                self.item[name] = vals[rhs.strip()]
+        if m_add:
+            for clause in _split_top_level(m_add.group(1)):
+                target, _, placeholder = clause.partition(" ")
+                name = attr(target)
+                self.item[name] = set(self.item.get(name) or set()) | set(vals[placeholder.strip()])
+        return {"Attributes": dict(self.item)}
+
+
+H_UP = "a" * 64
+CID1 = "0123456789abcdef0123456789abcdef"
+CID2 = "fedcba9876543210fedcba9876543210"
+
+
+class UploadMetadataTest(unittest.TestCase):
+    """Characterization: POST /api/admin/uploads persists supplied metadata
+    and re-uploads merge/replace it (the rules the dev server mirrors)."""
+
+    def setUp(self):
+        self._orig = (handler._ddb, handler._s3)
+        self.addCleanup(self._restore)
+        self.table = UploadFakeTable()
+        handler._ddb = self.table
+        handler._s3 = MagicMock()
+        handler._s3.generate_presigned_post.return_value = {
+            "url": "https://test-bucket.s3.amazonaws.com/",
+            "fields": {"key": f"originals/{H_UP}.jpg"},
+        }
+
+    def _restore(self):
+        handler._ddb, handler._s3 = self._orig
+
+    def upload(self, **fields):
+        body = {"hash": H_UP, "contentType": "image/jpeg"}
+        body.update(fields)
+        return handler._route("POST", "/api/admin/uploads", body, CLAIMS)
+
+    def stored(self):
+        return {
+            "description": "Dawn #mist",
+            "collectionId": CID1,
+            "latitude": Decimal("46.5197"),
+            "longitude": Decimal("7.9597"),
+            "categories": {"nature"},
+        }
+
+    def test_persists_supplied_metadata_and_keeps_response_shape(self):
+        resp = self.upload(
+            filename="dawn.jpg",
+            categories=["nature", "Nature", "alpine"],
+            collectionId=CID1,
+            description="Dawn #mist",
+            latitude=46.5197,
+            longitude=7.9597,
+        )
+        self.assertEqual(resp["statusCode"], 200, resp)
+        body = json.loads(resp["body"])
+        self.assertEqual(set(body), {"url", "fields", "key", "id"})
+        self.assertEqual(body["id"], H_UP)
+        item = self.table.item
+        self.assertEqual(item["categories"], {"nature", "alpine"})
+        self.assertEqual(item["collectionId"], CID1)
+        self.assertEqual(item["description"], "Dawn #mist")
+        self.assertEqual(item["latitude"], Decimal("46.5197"))
+        self.assertEqual(item["longitude"], Decimal("7.9597"))
+
+    def test_reupload_merges_categories_and_keeps_omitted_fields(self):
+        self.table.item = self.stored()
+        resp = self.upload(categories=["winter"])
+        self.assertEqual(resp["statusCode"], 200, resp)
+        item = self.table.item
+        self.assertEqual(item["categories"], {"nature", "winter"})
+        self.assertEqual(item["description"], "Dawn #mist")
+        self.assertEqual(item["collectionId"], CID1)
+        self.assertEqual(item["latitude"], Decimal("46.5197"))
+        self.assertEqual(item["longitude"], Decimal("7.9597"))
+
+    def test_reupload_replaces_supplied_description_collection_and_gps(self):
+        self.table.item = self.stored()
+        resp = self.upload(
+            categories=["winter"],
+            description="Second shoot",
+            collectionId=CID2,
+            latitude=47.3769,
+            longitude=8.5417,
+        )
+        self.assertEqual(resp["statusCode"], 200, resp)
+        item = self.table.item
+        self.assertEqual(item["categories"], {"nature", "winter"})
+        self.assertEqual(item["description"], "Second shoot")
+        self.assertEqual(item["collectionId"], CID2)
+        self.assertEqual(item["latitude"], Decimal("47.3769"))
+        self.assertEqual(item["longitude"], Decimal("8.5417"))
+
+    def test_zero_zero_coordinates_are_stored(self):
+        resp = self.upload(latitude=0, longitude=0)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(self.table.item["latitude"], Decimal("0"))
+        self.assertEqual(self.table.item["longitude"], Decimal("0"))
+
+    def test_out_of_range_latitude_pair_is_dropped(self):
+        resp = self.upload(latitude=95, longitude=7.9597)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertNotIn("latitude", self.table.item)
+        self.assertNotIn("longitude", self.table.item)
 
 
 class ConfigTest(unittest.TestCase):

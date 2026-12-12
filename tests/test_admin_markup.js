@@ -80,3 +80,270 @@ test("admin.css gives .ai-tag-chip a readable foreground color", () => {
   assert.ok(rule, ".ai-tag-chip rule exists");
   assert.match(rule[2], /(^|[;\s])color:\s*var\(--fg\)\s*;?/);
 });
+
+// Markup of the <div> carrying id="<id>", up to its balanced closing </div>.
+function divBody(html, id) {
+  const open = openingTag(html, id);
+  if (!open || open.name !== "div") return null;
+  let depth = 1;
+  const re = /<(\/?)div\b[^>]*>/g;
+  re.lastIndex = open.end;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) return html.slice(open.end, m.index);
+  }
+  return null;
+}
+
+test("admin markup has a hidden tag rename modal with its form, input, warning and buttons", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the element with id tag-rename-modal is located
+  const modal = openingTag(html, "tag-rename-modal");
+  // THEN it is a <div class="modal"> carrying the hidden attribute
+  assert.ok(modal, 'element id="tag-rename-modal" exists');
+  assert.equal(modal.name, "div");
+  assert.match(modal.tag, /\bclass="modal"/);
+  assert.match(modal.tag, /\shidden(?=[\s>=])/);
+
+  // AND it encloses the title, the form and the form's fields and buttons
+  const body = divBody(html, "tag-rename-modal");
+  assert.ok(body, "tag-rename-modal is closed by a balanced </div>");
+  assert.ok(openingTag(body, "tag-rename-title"), "title inside the modal");
+  assert.equal(openingTag(body, "tag-rename-form")?.name, "form");
+  const old = openingTag(body, "tag-rename-old");
+  assert.equal(old?.name, "input");
+  assert.match(old.tag, /type="hidden"/);
+  const input = openingTag(body, "tag-rename-input");
+  assert.equal(input?.name, "input");
+  assert.match(input.tag, /type="text"/);
+  assert.match(input.tag, /maxlength="64"/);
+  const warning = openingTag(body, "tag-rename-merge-warning");
+  assert.ok(warning, "merge warning inside the modal");
+  assert.match(warning.tag, /\shidden(?=[\s>=])/);
+  const cancel = openingTag(body, "tag-rename-cancel");
+  assert.equal(cancel?.name, "button");
+  assert.match(cancel.tag, /type="button"/);
+  assert.match(cancel.tag, /class="ghost"/);
+  assert.equal(enclosed(body, "tag-rename-cancel", "</button>").trim(), "Cancel");
+  const save = openingTag(body, "tag-rename-save");
+  assert.equal(save?.name, "button");
+  assert.match(save.tag, /type="submit"/);
+  assert.match(save.tag, /class="primary"/);
+  assert.equal(enclosed(body, "tag-rename-save", "</button>").trim(), "Save");
+});
+
+test("admin markup has a hidden cover field with an empty picker inside the collection form", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the element with id collection-cover-field is located
+  const field = openingTag(html, "collection-cover-field");
+  // THEN it is a <div class="field"> carrying the hidden attribute
+  assert.ok(field, 'element id="collection-cover-field" exists');
+  assert.equal(field.name, "div");
+  assert.match(field.tag, /\bclass="field"/);
+  assert.match(field.tag, /\shidden(?=[\s>=])/);
+
+  // AND it sits inside #collection-form
+  const form = enclosed(html, "collection-form", "</form>");
+  assert.ok(form, "collection-form is closed by </form>");
+  assert.ok(openingTag(form, "collection-cover-field"), "cover field is inside collection-form");
+
+  // AND it encloses the label span and an empty picker div
+  const body = divBody(html, "collection-cover-field");
+  assert.ok(body, "collection-cover-field is closed by a balanced </div>");
+  assert.match(body, /<span class="field-label">Cover Photo<\/span>/);
+  const picker = openingTag(body, "collection-cover-picker");
+  assert.equal(picker?.name, "div");
+  assert.match(picker.tag, /\bclass="cover-picker"/);
+  assert.equal(enclosed(body, "collection-cover-picker", "</div>"), "");
+});
+
+// Attribute map of an opening tag string.
+function tagAttrs(tag) {
+  const out = {};
+  for (const m of tag.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) out[m[1]] = m[2] ?? true;
+  return out;
+}
+
+test("admin markup has the pre-upload metadata panel above the dropzone", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the upload section body up to its </section> is inspected
+  const body = enclosed(html, "upload-section", "</section>");
+  assert.ok(body, "upload-section is closed by </section>");
+  const dropzone = openingTag(body, "admin-dropzone");
+  assert.ok(dropzone, "dropzone is inside upload-section");
+  const before = body.slice(0, dropzone.start);
+
+  // THEN the panel elements appear before the dropzone in the documented order
+  const ids = ["upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng", "upload-meta-clear"];
+  const tags = ids.map((id) => {
+    const t = openingTag(before, id);
+    assert.ok(t, `#${id} precedes the dropzone`);
+    return t;
+  });
+  for (let i = 1; i < tags.length; i++) assert.ok(tags[i].start > tags[i - 1].start, `#${ids[i]} follows #${ids[i - 1]}`);
+
+  // AND the tag editor encloses the chips span and the text input
+  const [categories, chips, tagInput, collection, desc, lat, lng, clear] = tags;
+  assert.equal(categories.name, "div");
+  assert.equal(tagAttrs(categories.tag).class, "chips-input");
+  const editor = divBody(before, "upload-categories");
+  assert.ok(editor, "upload-categories is closed by a balanced </div>");
+  assert.equal(openingTag(editor, "upload-chips")?.name, "span");
+  assert.equal(openingTag(editor, "upload-tag-input")?.name, "input");
+  assert.equal(chips.name, "span");
+  assert.equal(tagInput.name, "input");
+  assert.equal(tagAttrs(tagInput.tag).type, "text");
+  assert.equal(tagAttrs(tagInput.tag).placeholder, "Add tag…");
+
+  // AND the select, textarea, number inputs and Clear button carry their attributes
+  assert.equal(collection.name, "select");
+  assert.equal(desc.name, "textarea");
+  assert.deepEqual(
+    { rows: tagAttrs(desc.tag).rows, maxlength: tagAttrs(desc.tag).maxlength, placeholder: tagAttrs(desc.tag).placeholder },
+    { rows: "2", maxlength: "2000", placeholder: "Photo caption or story (#hashtags automatically become tags)" },
+  );
+  assert.equal(lat.name, "input");
+  assert.deepEqual(
+    { type: tagAttrs(lat.tag).type, step: tagAttrs(lat.tag).step, min: tagAttrs(lat.tag).min, max: tagAttrs(lat.tag).max, placeholder: tagAttrs(lat.tag).placeholder },
+    { type: "number", step: "any", min: "-90", max: "90", placeholder: "Latitude" },
+  );
+  assert.equal(lng.name, "input");
+  assert.deepEqual(
+    { type: tagAttrs(lng.tag).type, step: tagAttrs(lng.tag).step, min: tagAttrs(lng.tag).min, max: tagAttrs(lng.tag).max, placeholder: tagAttrs(lng.tag).placeholder },
+    { type: "number", step: "any", min: "-180", max: "180", placeholder: "Longitude" },
+  );
+  assert.equal(clear.name, "button");
+  assert.deepEqual(
+    { type: tagAttrs(clear.tag).type, class: tagAttrs(clear.tag).class },
+    { type: "button", class: "ghost sm" },
+  );
+  assert.equal(enclosed(before, "upload-meta-clear", "</button>").trim(), "Clear");
+
+  // AND the field labels are present
+  for (const label of ["Tags", "Collection", "Description", "Location (GPS)"]) assert.ok(before.includes(label), `label ${label}`);
+
+  // AND Slice 1 shape is intact: a <section> around the dropzone and the hidden file input, AI section hidden
+  assert.equal(openingTag(html, "upload-section").name, "section");
+  assert.match(openingTag(body, "upload-file-input").tag, /style="display: none;"/);
+  assert.match(openingTag(html, "meta-ai-tags-section").tag, /\shidden(?=[\s>=])/);
+});
+
+// ---------------------------------------------------------------------------
+// Location picker in #meta-modal (admin-location-modal #1-#3)
+// ---------------------------------------------------------------------------
+const SITE_DIR = path.join(ADMIN_DIR, "..");
+const readSite = (name) => fs.readFileSync(path.join(SITE_DIR, name), "utf8");
+
+test("admin-location-modal #1: the #meta-modal Location (GPS) field holds the location picker markup in order", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN #meta-modal and the picker inside it are located
+  const modalBody = divBody(html, "meta-modal");
+  assert.ok(modalBody, "meta-modal is closed by a balanced </div>");
+  const picker = openingTag(modalBody, "meta-location-picker");
+  assert.ok(picker, "#meta-location-picker is inside #meta-modal");
+  assert.equal(picker.name, "div");
+  assert.equal(tagAttrs(picker.tag).class, "location-picker");
+  assert.match(modalBody.slice(0, picker.start), /<span class="field-label">Location \(GPS\)<\/span>\s*$/);
+
+  // THEN the picker encloses its parts in order
+  const body = divBody(modalBody, "meta-location-picker");
+  assert.ok(body, "#meta-location-picker is closed by a balanced </div>");
+  const search = openingTag(body, "meta-location-search");
+  assert.equal(search?.name, "input");
+  const searchAttrs = tagAttrs(search.tag);
+  assert.deepEqual(
+    { type: searchAttrs.type, class: searchAttrs.class, placeholder: searchAttrs.placeholder, autocomplete: searchAttrs.autocomplete },
+    { type: "text", class: "location-search", placeholder: "Search city or place…", autocomplete: "off" },
+  );
+  const searchBtn = openingTag(body, "meta-location-search-btn");
+  assert.equal(searchBtn?.name, "button");
+  assert.deepEqual(
+    { type: tagAttrs(searchBtn.tag).type, title: tagAttrs(searchBtn.tag).title },
+    { type: "button", title: "Search place" },
+  );
+  assert.equal(enclosed(body, "meta-location-search-btn", "</button>"), "🔍");
+  const results = openingTag(body, "meta-location-results");
+  assert.equal(results?.name, "ul");
+  assert.equal(tagAttrs(results.tag).class, "location-results");
+  const attribution = openingTag(body, "meta-location-attribution");
+  assert.equal(attribution?.name, "small");
+  assert.equal(enclosed(body, "meta-location-attribution", "</small>"), "Search © OpenStreetMap contributors");
+
+  const coordsOpen = /<div\b[^>]*class="location-coords"[^>]*>/.exec(body);
+  assert.ok(coordsOpen, ".location-coords exists");
+  const coordsBody = body.slice(coordsOpen.index + coordsOpen[0].length, body.indexOf("</div>", coordsOpen.index));
+  const lat = openingTag(coordsBody, "meta-lat");
+  const lng = openingTag(coordsBody, "meta-lng");
+  const mapBtn = openingTag(coordsBody, "meta-location-map-btn");
+  assert.ok(lat && lng && mapBtn, "lat, lng and map button are inside .location-coords");
+  assert.ok(lat.start < lng.start && lng.start < mapBtn.start, "lat, lng, map button order");
+  assert.deepEqual(
+    { type: tagAttrs(lat.tag).type, step: tagAttrs(lat.tag).step, min: tagAttrs(lat.tag).min, max: tagAttrs(lat.tag).max, placeholder: tagAttrs(lat.tag).placeholder },
+    { type: "number", step: "any", min: "-90", max: "90", placeholder: "Latitude" },
+  );
+  assert.deepEqual(
+    { type: tagAttrs(lng.tag).type, step: tagAttrs(lng.tag).step, min: tagAttrs(lng.tag).min, max: tagAttrs(lng.tag).max, placeholder: tagAttrs(lng.tag).placeholder },
+    { type: "number", step: "any", min: "-180", max: "180", placeholder: "Longitude" },
+  );
+  assert.equal(mapBtn.name, "button");
+  assert.deepEqual(
+    { type: tagAttrs(mapBtn.tag).type, title: tagAttrs(mapBtn.tag).title },
+    { type: "button", title: "Pick on map" },
+  );
+  assert.equal(enclosed(coordsBody, "meta-location-map-btn", "</button>"), "📍");
+
+  const map = openingTag(body, "meta-location-map");
+  assert.equal(map?.name, "div");
+  assert.equal(tagAttrs(map.tag).class, "location-picker-map");
+  assert.match(map.tag, /\shidden(?=[\s>=])/);
+  const recent = openingTag(body, "meta-location-recent");
+  assert.equal(recent?.name, "div");
+  assert.equal(tagAttrs(recent.tag).class, "recent-locations");
+
+  const order = [search, searchBtn, results, attribution, coordsOpen, map, recent].map((t) => t.start ?? t.index);
+  for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `picker part ${i} follows part ${i - 1}`);
+
+  // AND #meta-form has no novalidate and the Leaflet 1.9.4 tags keep their SRI
+  assert.ok(!/\bnovalidate\b/.test(openingTag(html, "meta-form").tag), "#meta-form has no novalidate");
+  const leaflet = [...html.matchAll(/<(link|script)\b[^>]*leaflet[^>]*>/g)].map((m) => m[0]);
+  assert.equal(leaflet.length, 2, "one Leaflet <link> and one <script>");
+  for (const tag of leaflet) {
+    assert.match(tag, /1\.9\.4/);
+    assert.match(tag, /\bintegrity="sha256-[^"]+"/);
+  }
+});
+
+test("admin-location-modal #2: admin.css styles the picker with isolation, z-index and the admin tokens only", () => {
+  // GIVEN the admin stylesheet
+  const css = read("admin.css");
+  // WHEN the picker rules are located
+  const rule = (sel) => new RegExp(`(^|[\\s,}])${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*\\{([^}]*)\\}`).exec(css);
+  const map = rule(".location-picker-map");
+  const results = rule(".location-results");
+  // THEN the map rule isolates and sets its height, the results rule sets z-index 50
+  assert.ok(map, ".location-picker-map rule exists");
+  assert.match(map[2], /(^|[;\s])isolation:\s*isolate\s*;?/);
+  assert.match(map[2], /(^|[;\s])height:\s*240px\s*;?/);
+  assert.ok(results, ".location-results rule exists");
+  assert.match(results[2], /(^|[;\s])z-index:\s*50\s*;?/);
+  // AND no .location- or .recent- rule uses --surface or --accent
+  const picked = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /\.location-|\.recent-/.test(m[1]));
+  assert.ok(picked.length > 0, "location rules exist");
+  for (const m of picked) assert.doesNotMatch(m[2], /var\(--(surface|accent)\)/, m[1].trim());
+  // AND the bare [hidden] rule is still present
+  assert.match(css, /(^|[\s,}/])\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/);
+});
+
+test("admin-location-modal #3: the visitor site ships no picker styles and never touches oc.recent-locations", () => {
+  // GIVEN the visitor stylesheet, scripts and page
+  const files = ["styles.css", "app.js", "flags.js", "plugins.js", "search.js", "sorter.js", "spatial.js", "tagcloud.js", "favorites.js", "index.html"];
+  // WHEN they are read
+  const texts = files.map((f) => [f, readSite(f)]);
+  // THEN styles.css has no .location-picker selector and no file mentions the recents key
+  assert.equal(readSite("styles.css").includes(".location-picker"), false);
+  for (const [f, text] of texts) assert.equal(text.includes("oc.recent-locations"), false, f);
+});
