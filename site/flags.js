@@ -110,6 +110,14 @@ export const FLAG_DEFINITIONS = {
     impact: "Visualizes geo-tagged photos on an interactive Leaflet map. When disabled, eliminates external CDN dependencies for offline/air-gapped operation.",
     default: true,
   },
+  spatialHome: {
+    id: "spatialHome",
+    label: "3D Spatial Lab Route",
+    category: "UI & Visuals",
+    purpose: "Enables the opt-in #/spatial 3D photo landscape lab route.",
+    impact: "Disabled by default so #/ renders the structured chronological photo stream; enable via ?flag:spatialHome=1 or ?beta=1.",
+    default: false,
+  },
 };
 
 export const DEFAULT_FLAGS = Object.fromEntries(

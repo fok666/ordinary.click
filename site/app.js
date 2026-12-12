@@ -25,6 +25,14 @@ import { Favorites } from "./favorites.js";
 import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getPhotosInVisualOrder } from "./sorter.js";
 import { tokenizeQuery, searchPhotos, highlightMatches } from "./search.js";
 import { initSpatialScene } from "./spatial.js";
+import {
+  HOME_PAGE_SIZE,
+  filterHomePhotos,
+  formatHomeSummary,
+  buildHomeControlsHtml,
+  buildHomeStreamHtml,
+  wireHomeGridKeyboard,
+} from "./home.js";
 
 const app = document.getElementById("app");
 
@@ -170,8 +178,7 @@ function wireHeaderMenu() {
 
   helpBtn?.addEventListener("click", () => {
     toggleMenu(false);
-    const helpModal = document.getElementById("help-modal");
-    if (helpModal) helpModal.hidden = false;
+    openHelpModal(menuBtn);
   });
 
   // Close on outside click
@@ -247,6 +254,7 @@ const lightboxBackdrop = lightbox.querySelector(".lightbox-backdrop");
 const lightboxFavBtn = lightbox.querySelector(".lightbox-fav");
 let lightboxItems = [];
 let lightboxIndex = 0;
+let lightboxOpener = null;
 
 function toggleLightboxFavorite() {
   if (!lightboxItems.length) return;
@@ -266,7 +274,8 @@ function toggleLightboxFavorite() {
   }
 }
 
-function openLightbox(items, index) {
+function openLightbox(items, index, openerEl = null) {
+  lightboxOpener = openerEl || (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
   lightboxItems = items;
   lightboxIndex = index;
   showLightbox();
@@ -274,7 +283,10 @@ function openLightbox(items, index) {
   document.body.style.overflow = "hidden";
 }
 
-function closeLightbox() {
+function closeLightbox({ restoreFocus = true } = {}) {
+  const activeId = lightboxItems[lightboxIndex]?.id || null;
+  const opener = lightboxOpener;
+  lightboxOpener = null;
   lightbox.hidden = true;
   lightboxImg.src = "";
   lightboxMeta.innerHTML = "";
@@ -283,6 +295,16 @@ function closeLightbox() {
     lightboxBackdrop.style.backgroundImage = "";
   }
   document.body.style.overflow = "";
+  if (restoreFocus) {
+    const activeTile = activeId
+      ? Array.from(document.querySelectorAll("#home-stream .photo-item[data-id]")).find((el) => el.dataset.id === activeId)
+      : null;
+    if (activeTile) {
+      activeTile.focus?.();
+    } else if (opener && opener.isConnected !== false) {
+      opener.focus?.();
+    }
+  }
 }
 
 function showLightbox() {
@@ -408,7 +430,7 @@ function photoTile(photo, i) {
     : "";
 
   return `
-    <div class="photo-item" data-index="${i}" data-id="${esc(photo.id)}">
+    <div class="photo-item" tabindex="0" data-index="${i}" data-id="${esc(photo.id)}">
       <div class="photo-frame">
         <img loading="lazy" decoding="async" src="${esc(photo.thumb || photo.url)}" alt="${esc(photo.filename)}"
              data-url="${esc(photo.url)}"
@@ -430,7 +452,7 @@ async function mountPhotoGrid(photos) {
       if (idx === -1) {
         idx = parseInt(itemEl?.dataset.index || "0", 10);
       }
-      openLightbox(activePhotos, Math.max(0, idx));
+      openLightbox(activePhotos, Math.max(0, idx), itemEl);
     });
   });
 
@@ -587,16 +609,198 @@ async function mountDrilldown(photos, baseTag = null, sortStrategy = null) {
 }
 
 // ---------------------------------------------------------------------------
-// Cover / home
+// Home (Chronological Photo Stream) & Demoted Spatial Lab Route (#/spatial)
 // ---------------------------------------------------------------------------
 let spatialCleanup = null;
+let homeCleanup = null;
+let homeRenderSeq = 0;
 
-async function renderCover() {
+function cleanupHome() {
+  if (homeCleanup) {
+    homeCleanup();
+    homeCleanup = null;
+  }
+}
+
+function isAnyOverlayOpen() {
+  const helpModal = document.getElementById("help-modal");
+  const themeModal = document.getElementById("theme-modal");
+  return (
+    (lightbox && !lightbox.hidden) ||
+    (helpModal && !helpModal.hidden) ||
+    (themeModal && !themeModal.hidden)
+  );
+}
+
+async function renderHome() {
+  const seq = ++homeRenderSeq;
   markActiveNav("/");
   if (spatialCleanup) {
     spatialCleanup();
     spatialCleanup = null;
   }
+  cleanupHome();
+  document.body.classList.remove("is-spatial");
+
+  render(`<section class="loading"><p>Loading photos…</p></section>`);
+
+  let photos;
+  let catalog = null;
+  try {
+    const [loadedPhotos, loadedCatalog] = await Promise.all([
+      getPhotos(),
+      getCatalog().catch(() => null),
+    ]);
+    if (seq !== homeRenderSeq) return;
+    photos = (loadedPhotos || []).filter((p) => p && p.ready !== false);
+    catalog = loadedCatalog;
+  } catch (err) {
+    if (seq !== homeRenderSeq) return;
+    render(`
+      <section class="empty" id="home-error">
+        <p>Couldn't load photos: ${esc(err.message)}</p>
+        <p><button type="button" id="home-retry" class="primary">Retry</button></p>
+      </section>
+    `);
+    document.getElementById("home-retry")?.addEventListener("click", () => {
+      photosPromise = null;
+      catalogPromise = null;
+      renderHome();
+    });
+    return;
+  }
+
+  if (!photos.length) {
+    render(`<section class="empty"><p>Nothing here yet. Visit the <a href="/admin/">Admin Portal</a> to upload your first photos.</p></section>`);
+    return;
+  }
+
+  let selectedCollection = "";
+  let selectedTag = "";
+  let pageSize = HOME_PAGE_SIZE;
+  let sortStrategy = currentSort;
+  let layoutStrategy = currentLayout;
+  let visiblePhotos = [];
+
+  const controlsHtml = buildHomeControlsHtml({
+    totalPhotos: photos.length,
+    matchedPhotos: photos.length,
+    isFiltered: false,
+    catalog,
+    selectedCollection,
+    selectedTag,
+    galleryControlsHtml: galleryControlsHtml(sortStrategy, layoutStrategy),
+  });
+
+  render(`${controlsHtml}<section id="home-stream" class="home-stream" aria-label="Photo stream"></section>`);
+
+  const summaryEl = document.getElementById("home-summary");
+  const collectionSelect = document.getElementById("home-filter-collection");
+  const tagSelect = document.getElementById("home-filter-tag");
+  const clearBtn = document.getElementById("home-filter-clear");
+  const streamEl = document.getElementById("home-stream");
+
+  async function renderStream() {
+    const isFiltered = Boolean(selectedCollection || selectedTag);
+    const filtered = filterHomePhotos(photos, { collectionId: selectedCollection, tag: selectedTag });
+    const sorted = Flags.isEnabled("photoSorting")
+      ? sortPhotos(filtered, sortStrategy)
+      : sortPhotos(filtered, "date-desc");
+    visiblePhotos = sorted.slice(0, pageSize);
+
+    if (summaryEl) {
+      summaryEl.textContent = formatHomeSummary({
+        totalPhotos: photos.length,
+        matchedPhotos: sorted.length,
+        isFiltered,
+        catalog,
+      });
+    }
+    if (clearBtn) {
+      clearBtn.hidden = !isFiltered;
+    }
+
+    if (streamEl) {
+      streamEl.innerHTML = buildHomeStreamHtml({
+        visiblePhotos,
+        totalMatched: sorted.length,
+        layout: layoutStrategy,
+        renderTile: photoTile,
+      });
+
+      const moreBtn = document.getElementById("home-stream-more");
+      moreBtn?.addEventListener("click", () => {
+        pageSize += HOME_PAGE_SIZE;
+        renderStream();
+      });
+
+      await mountPhotoGrid(visiblePhotos);
+    }
+  }
+
+  collectionSelect?.addEventListener("change", () => {
+    selectedCollection = collectionSelect.value;
+    pageSize = HOME_PAGE_SIZE;
+    renderStream();
+  });
+
+  tagSelect?.addEventListener("change", () => {
+    selectedTag = tagSelect.value;
+    pageSize = HOME_PAGE_SIZE;
+    renderStream();
+  });
+
+  clearBtn?.addEventListener("click", () => {
+    selectedCollection = "";
+    selectedTag = "";
+    if (collectionSelect) collectionSelect.value = "";
+    if (tagSelect) tagSelect.value = "";
+    pageSize = HOME_PAGE_SIZE;
+    renderStream();
+  });
+
+  const galleryControlsEl = document.querySelector("#home-controls .gallery-controls");
+  if (galleryControlsEl) {
+    wireGalleryControls(
+      galleryControlsEl,
+      (newSort) => {
+        currentSort = newSort;
+        sortStrategy = newSort;
+        pageSize = HOME_PAGE_SIZE;
+        renderStream();
+      },
+      (newLayout) => {
+        currentLayout = newLayout;
+        layoutStrategy = newLayout;
+        const grid = streamEl?.querySelector(".photo-grid");
+        if (grid) grid.className = `photo-grid${newLayout !== "grid" ? ` photo-grid-${newLayout}` : ""}`;
+      }
+    );
+  }
+
+  homeCleanup = wireHomeGridKeyboard({
+    container: streamEl,
+    isOverlayOpen: isAnyOverlayOpen,
+    onOpenTile: (tileEl) => {
+      const id = tileEl?.dataset.id;
+      const gridEl = tileEl?.closest(".photo-grid") || streamEl?.querySelector(".photo-grid");
+      const activePhotos = getPhotosInVisualOrder(gridEl, visiblePhotos);
+      let idx = id ? activePhotos.findIndex((p) => p.id === id) : -1;
+      if (idx === -1) idx = parseInt(tileEl?.dataset.index || "0", 10);
+      openLightbox(activePhotos, Math.max(0, idx), tileEl);
+    },
+  });
+
+  await renderStream();
+}
+
+async function renderSpatial() {
+  markActiveNav("/");
+  if (spatialCleanup) {
+    spatialCleanup();
+    spatialCleanup = null;
+  }
+  cleanupHome();
   document.body.classList.add("is-spatial");
 
   render(`
@@ -1336,6 +1540,26 @@ function syncNavWithFlags() {
   });
 }
 
+let helpOpener = null;
+
+function openHelpModal(openerEl = null) {
+  const helpModal = document.getElementById("help-modal");
+  if (!helpModal) return;
+  helpOpener = openerEl || (document.activeElement && document.activeElement !== document.body ? document.activeElement : null);
+  helpModal.hidden = false;
+}
+
+function closeHelpModal() {
+  const helpModal = document.getElementById("help-modal");
+  if (!helpModal) return;
+  helpModal.hidden = true;
+  const opener = helpOpener;
+  helpOpener = null;
+  if (opener && opener.isConnected !== false) {
+    opener.focus?.();
+  }
+}
+
 function wireHelpModal() {
   const helpModal = document.getElementById("help-modal");
   const helpToggle = document.getElementById("help-toggle");
@@ -1343,10 +1567,10 @@ function wireHelpModal() {
   const helpShowTips = document.getElementById("help-show-tips");
 
   if (helpToggle && helpModal) {
-    helpToggle.addEventListener("click", () => { helpModal.hidden = false; });
+    helpToggle.addEventListener("click", () => openHelpModal(helpToggle));
   }
-  helpClose?.addEventListener("click", () => { if (helpModal) helpModal.hidden = true; });
-  helpModal?.addEventListener("click", (e) => { if (e.target === helpModal) helpModal.hidden = true; });
+  helpClose?.addEventListener("click", () => closeHelpModal());
+  helpModal?.addEventListener("click", (e) => { if (e.target === helpModal) closeHelpModal(); });
 
   if (helpShowTips) {
     helpShowTips.checked = localStorage.getItem("oc.showTips") === "true";
@@ -1358,12 +1582,20 @@ function wireHelpModal() {
     });
   }
 
-  // Keyboard shortcut ? and /
+  // Keyboard shortcuts: Escape (close help modal), ? (toggle help), / (jump to search)
   document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && helpModal && !helpModal.hidden) {
+      e.preventDefault();
+      closeHelpModal();
+      return;
+    }
     const tag = (e.target.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || e.target.isContentEditable) return;
+    if (tag === "input" || tag === "textarea" || tag === "select" || e.target.isContentEditable) return;
     if (e.key === "?" && lightbox.hidden) {
-      if (helpModal) helpModal.hidden = !helpModal.hidden;
+      if (helpModal) {
+        if (helpModal.hidden) openHelpModal();
+        else closeHelpModal();
+      }
     } else if (e.key === "/" && lightbox.hidden) {
       e.preventDefault();
       location.hash = "#/search";
@@ -1378,12 +1610,16 @@ function route() {
   const fullHash = location.hash.replace(/^#/, "") || "/";
   events.emit("route:change", { hash: fullHash });
   const [hash] = fullHash.split("?");
-  if (hash !== "/" && spatialCleanup) {
+  const isSpatial = hash === "/spatial" && Flags.isEnabled("spatialHome");
+  if (!isSpatial && spatialCleanup) {
     spatialCleanup();
     spatialCleanup = null;
   }
-  document.body.classList.toggle("is-spatial", hash === "/" || !hash);
+  cleanupHome();
+  homeRenderSeq += 1;
+  document.body.classList.toggle("is-spatial", isSpatial);
 
+  if (isSpatial) return renderSpatial();
   if (hash === "/tags" || hash === "/categories") return renderTags();
   if (hash === "/cloud" && Flags.isEnabled("tagCloud")) return renderTagCloud();
   if (hash === "/collections") return renderCollections();
@@ -1400,13 +1636,13 @@ function route() {
   if (m) return renderTag(decodeURIComponent(m[1]));
   m = hash.match(/^\/collection\/(.+)$/);
   if (m) return renderCollection(decodeURIComponent(m[1]));
-  return renderCover();
+  return renderHome();
 }
 
 window.addEventListener("hashchange", () => {
   // In-lightbox links (tag chips, nearby) navigate under the overlay —
   // close it and reset scroll so the new page is actually visible.
-  if (!lightbox.hidden) closeLightbox();
+  if (!lightbox.hidden) closeLightbox({ restoreFocus: false });
   scrollTo(0, 0);
   route();
 });
