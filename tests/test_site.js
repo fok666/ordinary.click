@@ -850,7 +850,7 @@ test("Visitor Isolation: index.html has zero admin modals or auth forms", () => 
   assert.equal(indexHtml.includes('id="meta-modal"'), false, "index.html must not contain #meta-modal");
   assert.equal(indexHtml.includes('id="collection-modal"'), false, "index.html must not contain #collection-modal");
   assert.equal(indexHtml.includes('id="drag-drop-overlay"'), false, "index.html must not contain #drag-drop-overlay");
-  assert.ok(indexHtml.includes('id="spatial-viewport"'), "index.html must contain #spatial-viewport");
+  assert.equal(indexHtml.includes('id="spatial-viewport"'), false, "index.html must not hardcode #spatial-viewport");
   assert.ok(indexHtml.includes('href="/admin/"') || indexHtml.includes('href="/admin"'), "index.html must link to /admin/");
 });
 
@@ -1031,7 +1031,7 @@ test("Spatial HUD: golden ratio coarseness scales coordinates proportionally", (
 // Tests: Visitor read-only site (admin code lives only under /admin/)
 // ---------------------------------------------------------------------------
 const readSite = (name) => fs.readFileSync(new URL(`../site/${name}`, import.meta.url), "utf8");
-const VISITOR_SCRIPTS = ["app.js", "flags.js", "plugins.js", "favorites.js", "search.js", "sorter.js", "spatial.js", "tagcloud.js"];
+const VISITOR_SCRIPTS = ["app.js", "flags.js", "home.js", "plugins.js", "favorites.js", "search.js", "sorter.js", "spatial.js", "tagcloud.js"];
 
 test("Visitor Read-only: dragDropUpload flag is gone and the flag set is exactly the visitor flags", () => {
   const mockStorage = createMockStorage();
@@ -1040,8 +1040,9 @@ test("Visitor Read-only: dragDropUpload flag is gone and the flag set is exactly
     assert.equal(Flags.isEnabled("dragDropUpload"), false);
     assert.deepEqual(Object.keys(Flags.getDefinitions()).sort(), [
       "blurredLightbox", "contextHelp", "customLayouts", "customThemes", "favorites", "instantSearch",
-      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "tagCloud",
+      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "spatialHome", "tagCloud",
     ]);
+    assert.equal(Flags.isEnabled("spatialHome"), false);
   } finally {
     delete globalThis.localStorage;
   }
@@ -1108,15 +1109,16 @@ test("Visitor Read-only: styles.css drops admin-only selectors but keeps the sha
   }
 });
 
-test("Spatial Fullscreen Experience: index.html and styles.css configure full-bleed viewport and floating HUD", () => {
+test("Spatial Fullscreen Experience: demoted #/spatial lab route configures full-bleed viewport and floating HUD", () => {
   const indexHtml = fs.readFileSync(new URL("../site/index.html", import.meta.url), "utf8");
+  const appJs = fs.readFileSync(new URL("../site/app.js", import.meta.url), "utf8");
   const stylesCss = fs.readFileSync(new URL("../site/styles.css", import.meta.url), "utf8");
 
-  // Verify index.html contains is-spatial on body and fullscreen button in HUD
-  assert.ok(indexHtml.includes('<body class="is-spatial">'), "index.html must set is-spatial on body");
-  assert.ok(indexHtml.includes('id="hud-fullscreen-btn"'), "index.html HUD must contain #hud-fullscreen-btn");
+  // Default static HTML must NOT set is-spatial or hardcode HUD
+  assert.equal(indexHtml.includes('<body class="is-spatial">'), false, "index.html must not hardcode is-spatial on body");
+  assert.ok(appJs.includes('id="hud-fullscreen-btn"'), "app.js spatial lab route must render #hud-fullscreen-btn");
 
-  // Verify styles.css configures .spatial-viewport as fixed fullscreen
+  // Verify styles.css still configures .spatial-viewport for #/spatial lab route
   assert.ok(stylesCss.includes(".spatial-viewport {\n  position: fixed;"),
     "spatial-viewport must be fixed fullscreen in styles.css");
   assert.ok(stylesCss.includes("body.is-spatial"), "styles.css must style body.is-spatial");
@@ -1187,16 +1189,12 @@ test("Spatial DoF: calculateDepthShader brings past photos into focus and gracef
   assert.ok(upcomingPhoto.blur > 1, "upcoming photo must have gentle optical DoF blur");
 });
 
-test("Spatial Timeline Navigation: HTML and CSS support stepper buttons, counter and inverse world Z transform", () => {
-  const indexHtml = fs.readFileSync(new URL("../site/index.html", import.meta.url), "utf8");
+test("Spatial Timeline Navigation: app.js and CSS support stepper buttons, counter and inverse world Z transform", () => {
   const appJs = fs.readFileSync(new URL("../site/app.js", import.meta.url), "utf8");
   const stylesCss = fs.readFileSync(new URL("../site/styles.css", import.meta.url), "utf8");
   const spatialJs = fs.readFileSync(new URL("../site/spatial.js", import.meta.url), "utf8");
 
-  // Verify stepper buttons and position counter in HTML and app.js
-  assert.ok(indexHtml.includes('id="hud-prev-photo"'), "index.html must have #hud-prev-photo");
-  assert.ok(indexHtml.includes('id="hud-next-photo"'), "index.html must have #hud-next-photo");
-  assert.ok(indexHtml.includes('id="hud-photo-counter"'), "index.html must have #hud-photo-counter");
+  // Verify stepper buttons and position counter in app.js spatial lab route
   assert.ok(appJs.includes('id="hud-prev-photo"'), "app.js must render #hud-prev-photo");
   assert.ok(appJs.includes('id="hud-next-photo"'), "app.js must render #hud-next-photo");
   assert.ok(appJs.includes('id="hud-photo-counter"'), "app.js must render #hud-photo-counter");
