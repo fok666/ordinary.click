@@ -348,12 +348,10 @@ def _collections_from(photos: list[dict], coll_items: list[dict]) -> list[dict]:
         cid = c["sk"]
         mem = sorted(members.get(cid, []))
         ready_mem = [m for m in mem if m[3]]
-        cover = None
-        cover_id = c.get("coverPhotoId")
-        if cover_id:
-            cover = next((m[2] for m in mem if m[1] == cover_id), None)
-        if not cover and ready_mem:
-            cover = ready_mem[0][2]
+        # The stored cover counts only while it is still a ready member.
+        stored = next((m for m in ready_mem if m[1] == c.get("coverPhotoId")), None)
+        chosen = stored or (ready_mem[0] if ready_mem else None)
+        cover = chosen[2] if chosen else None
         result.append({
             "id": cid,
             "title": str(c.get("title", cid)),
@@ -361,6 +359,7 @@ def _collections_from(photos: list[dict], coll_items: list[dict]) -> list[dict]:
             "count": len(ready_mem),
             "cover": _thumb_url(cover) if cover else None,
             "coverFallback": _display_url(cover) if cover else None,
+            "coverPhotoId": stored[1] if stored else None,
         })
     result.sort(key=lambda x: x["title"].lower())
     return result
@@ -410,10 +409,12 @@ def _collection_detail(cid: str) -> dict | None:
     photos = _all_photos()
     mem = [p for p in photos if p.get("collectionId") == safe]
     mem.sort(key=lambda p: (not p.get("ready"), int(p.get("collectionOrder", 0)), p["sk"]))
+    cover_id = citem.get("coverPhotoId")
     return {
         "id": safe,
         "title": str(citem.get("title", safe)),
         "description": str(citem.get("description", "")) or None,
+        "coverPhotoId": cover_id if any(p["sk"] == cover_id and p.get("ready") for p in mem) else None,
         "images": [_photo_public(p) for p in mem],
     }
 

@@ -516,5 +516,133 @@ class BulkTagParityTest(DevServerTestCase):
         self.assertEqual(p1["tags"], ["ISS"])
 
 
+_COVER_KEYS = ("count", "coverPhotoId", "cover", "coverFallback")
+_ABSENT = "<absent>"
+
+
+def _cover_view(row):
+    """Project a collection row to its cover keys; a missing key reads as <absent>."""
+    return {k: row.get(k, _ABSENT) for k in _COVER_KEYS}
+
+
+def _listed(response, key, coll_id):
+    rows = response.json()[key]
+    return next(c for c in rows if c["id"] == coll_id)
+
+
+TRAVEL_SEEDED = {
+    "count": 3,
+    "coverPhotoId": "mock_photo_2",
+    "cover": "/thumbs/mock_photo_2.jpg",
+    "coverFallback": "/images/mock_photo_2.jpg",
+}
+WATER_SEEDED = {
+    "count": 1,
+    "coverPhotoId": None,
+    "cover": "/thumbs/mock_photo_3.jpg",
+    "coverFallback": "/images/mock_photo_3.jpg",
+}
+TRAVEL_FIRST_MEMBER = {
+    "count": 3,
+    "coverPhotoId": None,
+    "cover": "/thumbs/mock_photo_1.jpg",
+    "coverFallback": "/images/mock_photo_1.jpg",
+}
+
+
+class CollectionCoverParityTest(DevServerTestCase):
+    def _travel(self):
+        return next(c for c in dev_server.MOCK_COLLECTIONS if c["id"] == "c_travel")
+
+    def test_seeded_catalog_and_collections_list_cover_and_count(self):
+        for path, key in (("/api/catalog", "collections"), ("/api/collections", "collections")):
+            r = send("GET", path)
+            self.assertEqual(r.status, 200)
+            self.assertEqual(_cover_view(_listed(r, key, "c_travel")), TRAVEL_SEEDED, path)
+            self.assertEqual(_cover_view(_listed(r, key, "c_water")), WATER_SEEDED, path)
+
+    def test_put_cover_persists_and_is_listed_everywhere(self):
+        r = send(
+            "PUT",
+            "/api/admin/collections/c_travel",
+            {"title": "Urban Exploration", "description": "City walks", "coverPhotoId": "mock_photo_5"},
+        )
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json().get("coverPhotoId", _ABSENT), "mock_photo_5")
+        expected = {
+            "count": 3,
+            "coverPhotoId": "mock_photo_5",
+            "cover": "/thumbs/mock_photo_5.jpg",
+            "coverFallback": "/images/mock_photo_5.jpg",
+        }
+        for path in ("/api/catalog", "/api/collections"):
+            listing = send("GET", path)
+            self.assertEqual(_cover_view(_listed(listing, "collections", "c_travel")), expected, path)
+        detail = send("GET", "/api/collections/c_travel")
+        self.assertEqual(detail.status, 200)
+        self.assertEqual(detail.json().get("coverPhotoId", _ABSENT), "mock_photo_5")
+
+    def test_put_null_cover_clears_to_first_member(self):
+        self._travel()["coverPhotoId"] = "mock_photo_5"
+        r = send("PUT", "/api/admin/collections/c_travel", {"title": "Urban Exploration", "coverPhotoId": None})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json().get("coverPhotoId", _ABSENT), None)
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(_cover_view(_listed(listing, "collections", "c_travel")), TRAVEL_FIRST_MEMBER)
+
+    def test_post_collection_returns_201_with_empty_cover_view(self):
+        with mock.patch.object(dev_server.time, "time", return_value=1700000000):
+            r = send("POST", "/api/admin/collections", {"title": "Empty Set", "description": ""})
+        self.assertEqual(r.status, 201)
+        body = r.json()
+        self.assertEqual(body.get("id"), "c_1700000000")
+        expected = {"count": 0, "coverPhotoId": None, "cover": None, "coverFallback": None}
+        self.assertEqual(_cover_view(body), expected)
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(_cover_view(_listed(listing, "collections", "c_1700000000")), expected)
+
+    def test_unready_cover_photo_falls_back_to_first_ready_member(self):
+        self._travel()["coverPhotoId"] = "mock_photo_5"
+        _by_id("mock_photo_5")["ready"] = False
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(
+            _cover_view(_listed(listing, "collections", "c_travel")),
+            {
+                "count": 2,
+                "coverPhotoId": None,
+                "cover": "/thumbs/mock_photo_1.jpg",
+                "coverFallback": "/images/mock_photo_1.jpg",
+            },
+        )
+        detail = send("GET", "/api/collections/c_travel")
+        self.assertEqual(detail.status, 200)
+        self.assertEqual(detail.json().get("coverPhotoId", _ABSENT), None)
+
+    def test_put_accepts_64_hex_cover_id(self):
+        photo = {
+            "id": H1,
+            "url": f"/images/{H1}.jpg",
+            "thumb": f"/thumbs/{H1}.jpg",
+            "ready": True,
+            "collectionId": "c_travel",
+            "categories": [],
+            "tags": [],
+            "description": "",
+        }
+        self.set_photos([photo])
+        r = send("PUT", "/api/admin/collections/c_travel", {"coverPhotoId": H1})
+        self.assertEqual(r.status, 200)
+        body = r.json()
+        self.assertEqual(body.get("coverPhotoId", _ABSENT), H1)
+        self.assertEqual(body.get("cover", _ABSENT), f"/thumbs/{H1}.jpg")
+
+    def test_put_unknown_cover_id_is_stored_as_null(self):
+        r = send("PUT", "/api/admin/collections/c_travel", {"coverPhotoId": "not-a-photo"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json().get("coverPhotoId", _ABSENT), None)
+        listing = send("GET", "/api/catalog")
+        self.assertEqual(_cover_view(_listed(listing, "collections", "c_travel")), TRAVEL_FIRST_MEMBER)
+
+
 if __name__ == "__main__":
     unittest.main()

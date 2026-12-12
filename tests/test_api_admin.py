@@ -335,6 +335,147 @@ class AdminBulkTagsTest(unittest.TestCase):
         self.assertEqual(self.table.items["p2"]["categories"], {"urban"})
 
 
+class CollectionCoverTest(unittest.TestCase):
+    CID = "aabbccdd"
+    A, B, C = "a" * 64, "b" * 64, "c" * 64
+
+    def setUp(self):
+        self._orig = (handler._all_photos, handler._all_collections, handler._ddb, handler.IMAGE_HOST)
+        self.addCleanup(self._restore)
+        handler.IMAGE_HOST = ""
+        handler._all_photos = lambda: []
+        handler._all_collections = lambda: []
+
+    def _restore(self):
+        handler._all_photos, handler._all_collections, handler._ddb, handler.IMAGE_HOST = self._orig
+
+    def given(self, photos, cover=None, title="Summer Alps"):
+        coll = {"pk": "COLLECTION", "sk": self.CID, "title": title}
+        if cover:
+            coll["coverPhotoId"] = cover
+        items = [{"pk": "PHOTO", "sk": pid, "ready": ready, "ext": ext,
+                  "collectionId": self.CID, "collectionOrder": order}
+                 for pid, ready, ext, order in photos]
+        handler._all_photos = lambda: items
+        handler._all_collections = lambda: [coll]
+        self.table = FakeTable(coll)
+        handler._ddb = self.table
+
+    def get(self, path):
+        resp = handler._route("GET", path, {}, None)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        return resp, json.loads(resp["body"])
+
+    def entry(self, path):
+        _, body = self.get(path)
+        return next(c for c in body["collections"] if c["id"] == self.CID)
+
+    def test_chosen_ready_cover_is_reported_in_catalog_and_collections(self):
+        self.given([(self.A, True, "jpg", 0), (self.B, True, "png", 1)], cover=self.B)
+        for path in ("/api/catalog", "/api/collections"):
+            with self.subTest(path=path):
+                e = self.entry(path)
+                self.assertEqual(e["coverPhotoId"], self.B)
+                self.assertEqual(e["cover"], f"/thumbs/{self.B}.png")
+                self.assertEqual(e["coverFallback"], f"/images/{self.B}.png")
+                self.assertEqual(e["count"], 2)
+
+    def test_unset_cover_reports_null_and_falls_back_to_first_ready(self):
+        self.given([(self.A, True, "jpg", 0)])
+        e = self.entry("/api/collections")
+        self.assertIsNone(e["coverPhotoId"])
+        self.assertEqual(e["cover"], f"/thumbs/{self.A}.jpg")
+        self.assertEqual(e["coverFallback"], f"/images/{self.A}.jpg")
+
+    def test_fallback_is_lowest_collection_order_ready_member(self):
+        # B sorts after A by id but has the lower collectionOrder; the stored cover is stale.
+        self.given([(self.A, True, "jpg", 1), (self.B, True, "png", 0)], cover=self.C)
+        for path in ("/api/catalog", "/api/collections"):
+            with self.subTest(path=path):
+                e = self.entry(path)
+                self.assertIsNone(e["coverPhotoId"])
+                self.assertEqual(e["cover"], f"/thumbs/{self.B}.png")
+                self.assertEqual(e["coverFallback"], f"/images/{self.B}.png")
+                self.assertEqual(e["count"], 2)
+
+    def test_no_ready_members_reports_null_cover(self):
+        for photos in ([], [(self.C, False, "jpg", 0)]):
+            with self.subTest(members=len(photos)):
+                self.given(photos, cover=self.C)
+                for path in ("/api/catalog", "/api/collections"):
+                    e = self.entry(path)
+                    self.assertIsNone(e["coverPhotoId"])
+                    self.assertIsNone(e["cover"])
+                    self.assertIsNone(e["coverFallback"])
+                    self.assertEqual(e["count"], 0)
+
+    def test_not_ready_cover_is_ignored_in_catalog(self):
+        self.given([(self.C, False, "jpg", 0), (self.A, True, "jpg", 1)], cover=self.C)
+        e = self.entry("/api/catalog")
+        self.assertIsNone(e["coverPhotoId"])
+        self.assertEqual(e["cover"], f"/thumbs/{self.A}.jpg")
+        self.assertEqual(e["coverFallback"], f"/images/{self.A}.jpg")
+        self.assertEqual(e["count"], 1)
+        self.assertNotIn(self.C, json.dumps(e))
+
+    def test_detail_reports_chosen_ready_cover(self):
+        self.given([(self.B, True, "png", 0)], cover=self.B)
+        resp, body = self.get(f"/api/collections/{self.CID}")
+        self.assertEqual(resp["headers"]["cache-control"], "public, max-age=60")
+        self.assertEqual(body["id"], self.CID)
+        self.assertEqual(body["title"], "Summer Alps")
+        self.assertIsNone(body["description"])
+        self.assertEqual(body["coverPhotoId"], self.B)
+        self.assertIn(self.B, [i["id"] for i in body["images"]])
+
+    def test_detail_not_ready_cover_is_null(self):
+        self.given([(self.C, False, "jpg", 0)], cover=self.C)
+        _, body = self.get(f"/api/collections/{self.CID}")
+        self.assertIsNone(body["coverPhotoId"])
+
+    def test_detail_stale_cover_is_null(self):
+        self.given([(self.A, True, "jpg", 0)], cover=self.C)
+        _, body = self.get(f"/api/collections/{self.CID}")
+        self.assertIsNone(body["coverPhotoId"])
+
+    def put(self, body, claims=CLAIMS, cover=None):
+        self.given([], cover=cover)
+        resp = handler._route("PUT", f"/api/admin/collections/{self.CID}", body, claims)
+        return resp
+
+    def test_put_valid_cover_persists_and_is_returned(self):
+        resp = self.put({"title": "Summer Alps", "description": "Ridge hikes", "coverPhotoId": self.B})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(self.table.item["coverPhotoId"], self.B)
+        self.assertEqual(json.loads(resp["body"]), {
+            "id": self.CID, "title": "Summer Alps", "description": "Ridge hikes",
+            "coverPhotoId": self.B})
+
+    def test_put_null_cover_clears_it(self):
+        resp = self.put({"title": "Summer Alps", "description": "Ridge hikes", "coverPhotoId": None},
+                        cover=self.B)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertNotIn("coverPhotoId", self.table.item)
+        self.assertEqual(json.loads(resp["body"]), {
+            "id": self.CID, "title": "Summer Alps", "description": "Ridge hikes",
+            "coverPhotoId": None})
+
+    def test_put_empty_or_invalid_cover_clears_it(self):
+        for value in ("", "not-a-hash"):
+            with self.subTest(value=value):
+                resp = self.put({"coverPhotoId": value}, cover=self.B)
+                self.assertEqual(resp["statusCode"], 200, resp)
+                self.assertIsNone(json.loads(resp["body"])["coverPhotoId"])
+                self.assertNotIn("coverPhotoId", self.table.item)
+
+    def test_put_without_claims_is_401_and_writes_nothing(self):
+        resp = self.put({"coverPhotoId": self.B}, claims=None)
+        self.assertEqual(resp["statusCode"], 401, resp)
+        self.assertEqual(json.loads(resp["body"]), {"error": "unauthorized"})
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(self.table.calls, [])
+
+
 class ConfigTest(unittest.TestCase):
     def test_config_cognito_uris_point_at_admin(self):
         resp = handler._route("GET", "/api/config", {}, None)

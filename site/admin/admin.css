@@ -391,3 +391,37 @@ main.admin-main {
   color: var(--fg-muted);
   font-size: 0.85rem;
 }
+
+.cover-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  gap: 0.5rem;
+}
+
+.cover-option {
+  padding: 0;
+  aspect-ratio: 1;
+  overflow: hidden;
+  background: transparent;
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.cover-option img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cover-option.is-selected {
+  border-color: var(--accent, currentColor);
+}
+
+.cover-picker-empty {
+  grid-column: 1 / -1;
+  color: var(--fg-muted);
+  font-size: 0.85rem;
+  margin: 0;
+}

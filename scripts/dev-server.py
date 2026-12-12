@@ -177,8 +177,7 @@ MOCK_COLLECTIONS = [
         "id": "c_travel",
         "title": "Urban Exploration",
         "description": "Architecture, streets, and quiet corners from recent travels.",
-        "cover": "/thumbs/mock_photo_2.jpg",
-        "count": 3,
+        "coverPhotoId": "mock_photo_2",
         "createdAt": 1710000000,
         "updatedAt": 1710400000,
     },
@@ -186,12 +185,36 @@ MOCK_COLLECTIONS = [
         "id": "c_water",
         "title": "By the Water",
         "description": "Lakes, rivers, and coastal moods.",
-        "cover": "/thumbs/mock_photo_3.jpg",
-        "count": 1,
+        "coverPhotoId": None,
         "createdAt": 1710200000,
         "updatedAt": 1710200000,
     },
 ]
+
+
+def _collection_resolve(coll: dict) -> tuple[list, str | None, dict | None]:
+    """Return (members, valid coverPhotoId, cover photo) for a stored collection."""
+    members = sorted(
+        (p for p in MOCK_PHOTOS if p.get("collectionId") == coll["id"] and p.get("ready")),
+        key=lambda p: (p.get("collectionOrder") or 0, p["id"]),
+    )
+    chosen = next((p for p in members if p["id"] == coll.get("coverPhotoId")), None)
+    photo = chosen or (members[0] if members else None)
+    return members, (chosen["id"] if chosen else None), photo
+
+
+def _collection_view(coll: dict) -> dict:
+    """Project a stored collection like the Lambda's _collections_from."""
+    members, cover_id, photo = _collection_resolve(coll)
+    return {
+        "id": coll["id"],
+        "title": coll["title"],
+        "description": coll.get("description") or None,
+        "count": len(members),
+        "cover": (photo["thumb"] or None) if photo else None,
+        "coverFallback": (photo["url"] or None) if photo else None,
+        "coverPhotoId": cover_id,
+    }
 
 
 def _make_mock_jwt(email: str = "dev@ordinary.click") -> str:
@@ -379,7 +402,7 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             tags = _catalog_tags()
             return self._send_json({
                 "tags": tags,
-                "collections": MOCK_COLLECTIONS,
+                "collections": [_collection_view(c) for c in MOCK_COLLECTIONS],
                 "totals": {
                     "photos": sum(1 for p in MOCK_PHOTOS if p.get("ready")),
                     "tags": len(tags),
@@ -414,7 +437,7 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
 
         # 7. API: Collections list
         if path == "/api/collections":
-            return self._send_json({"collections": MOCK_COLLECTIONS})
+            return self._send_json({"collections": [_collection_view(c) for c in MOCK_COLLECTIONS]})
 
         # 8. API: Single collection photos
         m_coll = re.match(r"^/api/collections/([^/]+)$", path)
@@ -428,6 +451,7 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 "id": coll["id"],
                 "title": coll["title"],
                 "description": coll.get("description", ""),
+                "coverPhotoId": _collection_resolve(coll)[1],
                 "images": matching,
             })
 
@@ -512,13 +536,12 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 "id": new_id,
                 "title": body.get("title", "New Collection"),
                 "description": body.get("description", ""),
-                "cover": "/thumbs/mock_photo_1.jpg",
-                "count": 0,
+                "coverPhotoId": None,
                 "createdAt": int(time.time()),
                 "updatedAt": int(time.time()),
             }
             MOCK_COLLECTIONS.append(coll)
-            return self._send_json(coll, 201)
+            return self._send_json(_collection_view(coll), 201)
 
         # Admin: Edit photo metadata
         m_photo = re.match(r"^/api/admin/photos/([^/]+)$", path)
@@ -621,8 +644,13 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 coll["title"] = body["title"]
             if "description" in body:
                 coll["description"] = body["description"]
+            if "coverPhotoId" in body:
+                cid = body["coverPhotoId"]
+                ok = isinstance(cid, str) and (
+                    _HASH_RE.match(cid) or any(p["id"] == cid for p in MOCK_PHOTOS))
+                coll["coverPhotoId"] = cid if ok else None
             coll["updatedAt"] = int(time.time())
-            return self._send_json(coll)
+            return self._send_json(_collection_view(coll))
 
         return self.do_POST()
 
