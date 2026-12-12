@@ -351,8 +351,16 @@ function makeServer({ photos = [], tags = [], collections = [] } = {}) {
   return s;
 }
 
+function clearEnvTimers() {
+  if (env?.timers) {
+    for (const id of env.timers) REAL_CLEAR_TIMEOUT(id);
+    env.timers.clear();
+  }
+}
+
 // opts: signedIn, href, routes (extra / overriding "<METHOD> <url>" -> response | fn(init)), confirmAnswer.
 function installFakes({ signedIn = true, href = "https://ordinary.click/admin/", routes = {}, confirmAnswer = true, tagBar = true } = {}) {
+  clearEnvTimers();
   env = {
     calls: [],
     pending: 0,
@@ -617,10 +625,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (env?.timers) {
-    for (const id of env.timers) REAL_CLEAR_TIMEOUT(id);
-    env.timers.clear();
-  }
+  clearEnvTimers();
   Date.now = saved.dateNow;
   for (const name of GLOBAL_NAMES) {
     if (saved[name]) Object.defineProperty(globalThis, name, saved[name]);
