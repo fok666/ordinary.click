@@ -6,6 +6,8 @@
 import { startLogin, logout, handleAuthRedirect, isLoggedIn, currentUserEmail, fetchAuthed, fetchJSON } from "./auth.js";
 import { uploadFile, uploadContentType } from "./upload.js";
 import { createLocationPicker } from "./location-picker.js";
+import { createTagBar } from "./tag-bar.js";
+import { foldTag } from "./tag-rules.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -44,9 +46,6 @@ const jsonRequest = (method, body) => ({
   body: JSON.stringify(body),
 });
 
-// Fold key: lowercase, NFKD, combining marks stripped (mirrors site/app.js and the API).
-const foldTag = (s) => s.toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "");
-
 let photos = [];
 let collections = [];
 let catalogTags = []; // catalog tags from the last dashboard load
@@ -67,21 +66,72 @@ function renderAuthNav() {
     : `<button type="button" class="primary sm" data-action="login">Sign in</button>`;
 }
 
-function renderPhotos() {
-  $("photos-grid").innerHTML = photos.length
-    ? photos.map((p) => `<div class="photo-card" data-id="${esc(p.id)}">
-      ${p.ready ? `<img src="${esc(p.thumb)}" alt="${esc(p.description || p.id)}" loading="lazy" />` : `<p class="photo-status">${esc(p.processingError || "Pending processing")}</p>`}
+const tileTagsHtml = (p) =>
+  (p.categories || []).length
+    ? p.categories
+        .map(
+          (t) =>
+            `<span class="tile-tag" data-name="${esc(t)}" title="Select every photo tagged \u201c${esc(t)}\u201d">${esc(t)}<button type="button" class="tile-tag-del" aria-label="Remove ${esc(t)}">\u00d7</button></span>`,
+        )
+        .join("")
+    : `<span class="tile-tags-empty">untagged</span>`;
+
+function photoCardHtml(p) {
+  const actions = `<div class="photo-actions">
+        <button type="button" class="ghost sm" data-action="edit-photo" data-id="${esc(p.id)}">Edit</button>
+        <button type="button" class="danger sm" data-action="delete-photo" data-id="${esc(p.id)}">Delete</button>
+      </div>`;
+  if (!p.ready) {
+    return `<div class="photo-card" data-id="${esc(p.id)}">
+      <p class="photo-status">${esc(p.processingError || "Pending processing")}</p>
       <div class="photo-info">
         <p class="photo-desc">${esc(p.description || "No description")}</p>
         <div class="photo-meta-tags">${(p.tags || []).map((t) => `<span class="tag-badge">#${esc(t)}</span>`).join("")}</div>
       </div>
-      <div class="photo-actions">
-        <button type="button" class="ghost sm" data-action="edit-photo" data-id="${esc(p.id)}">Edit</button>
-        <button type="button" class="danger sm" data-action="delete-photo" data-id="${esc(p.id)}">Delete</button>
+      ${actions}
+    </div>`;
+  }
+  const sel = tagBar.isSelected(p.id);
+  return `<div class="photo-card${sel ? " selected" : ""}" data-id="${esc(p.id)}">
+      <button type="button" class="photo-select" title="Select (shift-click for a range)" aria-pressed="${sel}">\u2713</button>
+      <img src="${esc(p.thumb)}" alt="${esc(p.description || p.id)}" loading="lazy" />
+      <div class="photo-info">
+        <p class="photo-desc">${esc(p.description || "No description")}</p>
+        <div class="tile-tags">${tileTagsHtml(p)}</div>
       </div>
-    </div>`).join("")
+      ${actions}
+    </div>`;
+}
+
+function renderPhotos() {
+  $("photos-grid").innerHTML = photos.length
+    ? photos.map(photoCardHtml).join("")
     : mutedNote("No photos found. Drop files above to upload!");
 }
+
+async function refreshTagsList() {
+  try {
+    const catalog = await fetchJSON(`/api/catalog?t=${Date.now()}`);
+    catalogTags = catalog.tags || [];
+    renderTags(catalogTags);
+  } catch (err) {
+    console.error("Failed to refresh tags", err);
+  }
+}
+
+const tagBarEl = $("tag-bar");
+const tagBar = tagBarEl
+  ? createTagBar({
+      bar: tagBarEl,
+      grid: $("photos-grid"),
+      esc,
+      savePhotoTags: (id, categories) =>
+        fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { categories })),
+      afterWrite: refreshTagsList,
+      alert: (m) => alert(m),
+      onChange: renderPhotos,
+    })
+  : { load() {}, reset() {}, isSelected: () => false };
 
 function renderCollections() {
   $("collections-list").innerHTML = collections.length
@@ -188,6 +238,7 @@ export async function loadAdminDashboard() {
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
     $("tags-list").innerHTML = "";
+    tagBar.reset();
     $("photos-grid").innerHTML = mutedNote("Please sign in above to manage photos, uploads, and collections.");
     return;
   }
@@ -199,6 +250,7 @@ export async function loadAdminDashboard() {
     photos = adminPhotos.photos || [];
     collections = catalog.collections || [];
     catalogTags = catalog.tags || [];
+    tagBar.load(photos, catalogTags);
     renderPhotos();
     renderCollections();
     renderUploadCollections();

@@ -53,7 +53,7 @@ const IDS = [
   "tag-rename-modal", "tag-rename-title", "tag-rename-form", "tag-rename-old", "tag-rename-input",
   "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
   "upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc",
-  "upload-lat", "upload-lng", "upload-meta-clear",
+  "upload-lat", "upload-lng", "upload-meta-clear", "tag-bar",
 ];
 
 let saved;
@@ -737,4 +737,86 @@ test("admin-location-e2e #2: a description-only edit leaves coordinates and rece
   assert.equal(photo.longitude, 8.5417);
   assert.equal(localStorage.getItem(RECENT_KEY), seeded);
   assert.equal(nominatim.length, 0);
+});
+
+// --- Batch tag bar (admin-batch-tagging-e2e) -----------------------------------------------------
+
+// Grid click targets: closest(sel) answers from a map and is null otherwise.
+function gridTarget(map) {
+  return { closest: (sel) => map[sel] ?? null };
+}
+
+function selectPhoto(id) {
+  const box = {};
+  els["photos-grid"].dispatch("click", {
+    target: gridTarget({ ".photo-select": box, ".photo-card": { dataset: { id } } }),
+  });
+}
+
+function clickTileTagDel(id, name) {
+  els["photos-grid"].dispatch("click", {
+    target: gridTarget({
+      ".tile-tag-del": {},
+      ".tile-tag": { dataset: { name } },
+      ".photo-card": { dataset: { id } },
+    }),
+  });
+}
+
+function clickChip(name) {
+  els["tag-bar"].dispatch("click", { target: gridTarget({ ".tag-chip": { dataset: { name } } }) });
+}
+
+function cardHtml(id) {
+  const html = els["photos-grid"].innerHTML;
+  const start = html.indexOf(`data-id="${id}"`);
+  assert.ok(start >= 0, `card for ${id}`);
+  const next = html.indexOf('class="photo-card', start);
+  return html.slice(start, next < 0 ? undefined : next);
+}
+
+test("admin-batch-tagging-e2e #1: painting a tag on two selected photos PUTs only the photo that changes", async () => {
+  // GIVEN the dev server and a signed-in admin.js with mock_photo_1 and mock_photo_2 selected
+  await signIn();
+  assert.equal(els["tag-bar"].hidden, false);
+  selectPhoto("mock_photo_1");
+  selectPhoto("mock_photo_2");
+  assert.match(els["tag-bar"].innerHTML, /2 photos selected/);
+
+  // WHEN the "nature" chip is clicked and the tag list refresh settles
+  clickChip("nature");
+  await eventually(() => assert.match(els["tags-list"].innerHTML, /#nature \(3\)/), "refreshed tags list");
+
+  // THEN mock_photo_2 gained the tag with every other field untouched and mock_photo_1 was not written
+  const two = await adminPhoto("mock_photo_2");
+  assert.deepEqual(two.categories, ["architecture", "street", "nature"]);
+  assert.equal(two.description, "Geometric facade on a cloudy afternoon. #brutalist");
+  assert.equal(two.collectionId, "c_travel");
+  assert.equal(two.latitude, 47.3686);
+  assert.equal(two.longitude, 8.5392);
+  assert.deepEqual(two.ai_tags, ["facade", "monochrome", "urban"]);
+  const one = await adminPhoto("mock_photo_1");
+  assert.deepEqual(one.categories, ["nature", "forest"]);
+  assert.equal(one.updatedAt, 1710000000);
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-batch-tagging-e2e #2: an inline tag removal PUTs that photo alone and leaves its other fields", async () => {
+  // GIVEN the dev server and a signed-in admin.js
+  await signIn();
+
+  // WHEN the x of mock_photo_4's "minimal" tile tag is clicked and the refresh settles
+  clickTileTagDel("mock_photo_4", "minimal");
+  await eventually(() => {
+    assert.doesNotMatch(els["tags-list"].innerHTML, /data-name="minimal"/);
+    assert.doesNotMatch(cardHtml("mock_photo_4"), /class="tile-tag" data-name="minimal"/);
+  }, "refreshed tags list and card");
+
+  // THEN the server keeps the other tag, description and coordinates
+  const photo = await adminPhoto("mock_photo_4");
+  assert.deepEqual(photo.categories, ["street"]);
+  assert.equal(photo.description, "Lone cyclist crossing the empty plaza at dawn. #shadows");
+  assert.equal(photo.latitude, 47.378);
+  assert.equal(photo.longitude, 8.54);
+  assert.deepEqual(alerts, []);
 });

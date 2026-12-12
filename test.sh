@@ -29,7 +29,9 @@ echo "=== 4. Frontend SPA & Admin Tests (site/) ==="
 node --test tests/test_site.js tests/test_admin_auth.js tests/test_admin_upload.js \
     tests/test_admin_dashboard.js tests/test_admin_markup.js tests/test_admin_rewrite.js \
     tests/test_admin_e2e.js tests/test_admin_recent_locations.js tests/test_admin_place_search.js \
-    tests/test_admin_location_map.js tests/test_admin_location_picker.js
+    tests/test_admin_location_map.js tests/test_admin_location_picker.js \
+    tests/test_admin_tag_rules.js tests/test_admin_photo_selection.js tests/test_admin_tag_paint.js \
+    tests/test_admin_tag_bar.js
 
 echo ""
 echo "=========================================="
