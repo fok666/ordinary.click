@@ -447,3 +447,94 @@ main.admin-main {
   flex: 1;
   min-width: 0;
 }
+
+/* Location picker (#meta-modal) */
+.location-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.location-search-wrap {
+  position: relative;
+  display: flex;
+  gap: 0.5rem;
+}
+
+.location-search-wrap .location-search {
+  flex: 1;
+  min-width: 0;
+}
+
+.location-results {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.location-results:empty {
+  display: none;
+}
+
+.location-results li {
+  padding: 0.4rem 0.6rem;
+  cursor: pointer;
+  color: var(--fg);
+}
+
+.location-results li:hover {
+  background: var(--bg-surface);
+}
+
+.location-attribution {
+  color: var(--fg-muted);
+}
+
+.location-coords {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.location-coords input {
+  flex: 1;
+  min-width: 0;
+}
+
+.location-picker-map {
+  height: 240px;
+  isolation: isolate;
+  border-radius: var(--radius-sm);
+}
+
+.recent-locations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.recent-locations .recent-label {
+  color: var(--fg-muted);
+}
+
+.recent-loc-chip {
+  padding: 0.2rem 0.6rem;
+  background: var(--bg-card);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.recent-loc-chip:hover {
+  border-color: var(--primary);
+}

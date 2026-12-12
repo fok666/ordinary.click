@@ -5,6 +5,7 @@
 
 import { startLogin, logout, handleAuthRedirect, isLoggedIn, currentUserEmail, fetchAuthed, fetchJSON } from "./auth.js";
 import { uploadFile, uploadContentType } from "./upload.js";
+import { createLocationPicker } from "./location-picker.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -17,6 +18,22 @@ const esc = (s) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+
+const locationPicker = createLocationPicker({
+  els: {
+    modal: $("meta-modal"),
+    search: $("meta-location-search"),
+    searchBtn: $("meta-location-search-btn"),
+    results: $("meta-location-results"),
+    lat: $("meta-lat"),
+    lng: $("meta-lng"),
+    mapBtn: $("meta-location-map-btn"),
+    map: $("meta-location-map"),
+    recent: $("meta-location-recent"),
+  },
+  esc,
+  storage: localStorage,
+});
 
 const mutedNote = (text) => `<p style="color: var(--fg-muted);">${text}</p>`;
 
@@ -257,6 +274,7 @@ function openMetaModal(id) {
     collections.map((c) => `<option value="${esc(c.id)}"${c.id === photo.collectionId ? " selected" : ""}>${esc(c.title)}</option>`).join("");
   renderChips();
   renderAiTags();
+  locationPicker.open();
   $("meta-modal").hidden = false;
 }
 
@@ -283,7 +301,9 @@ async function saveMeta(e) {
       longitude: lng ? parseFloat(lng) : null,
       ...(aiTouched && { ai_tags: [...pendingAiTags] }),
     }));
+    locationPicker.recordSave(lat, lng);
     $("meta-modal").hidden = true;
+    locationPicker.reset();
     await loadAdminDashboard();
   } catch (err) {
     alert(`Failed to save metadata: ${err.message}`);
@@ -497,7 +517,10 @@ $("btn-new-collection").addEventListener("click", () => openCollectionModal());
 onTagEntry("meta-tag-input", commitTagInput);
 $("meta-form").addEventListener("submit", saveMeta);
 $("collection-form").addEventListener("submit", saveCollection);
-$("meta-cancel").addEventListener("click", () => ($("meta-modal").hidden = true));
+$("meta-cancel").addEventListener("click", () => {
+  locationPicker.reset();
+  $("meta-modal").hidden = true;
+});
 $("collection-cancel").addEventListener("click", () => ($("collection-modal").hidden = true));
 $("upload-close").addEventListener("click", () => ($("upload-modal").hidden = true));
 // Optional chaining: the e2e fake DOM may lack the tag-rename ids.

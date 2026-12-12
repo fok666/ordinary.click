@@ -230,3 +230,120 @@ test("admin markup has the pre-upload metadata panel above the dropzone", () => 
   assert.match(openingTag(body, "upload-file-input").tag, /style="display: none;"/);
   assert.match(openingTag(html, "meta-ai-tags-section").tag, /\shidden(?=[\s>=])/);
 });
+
+// ---------------------------------------------------------------------------
+// Location picker in #meta-modal (admin-location-modal #1-#3)
+// ---------------------------------------------------------------------------
+const SITE_DIR = path.join(ADMIN_DIR, "..");
+const readSite = (name) => fs.readFileSync(path.join(SITE_DIR, name), "utf8");
+
+test("admin-location-modal #1: the #meta-modal Location (GPS) field holds the location picker markup in order", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN #meta-modal and the picker inside it are located
+  const modalBody = divBody(html, "meta-modal");
+  assert.ok(modalBody, "meta-modal is closed by a balanced </div>");
+  const picker = openingTag(modalBody, "meta-location-picker");
+  assert.ok(picker, "#meta-location-picker is inside #meta-modal");
+  assert.equal(picker.name, "div");
+  assert.equal(tagAttrs(picker.tag).class, "location-picker");
+  assert.match(modalBody.slice(0, picker.start), /<span class="field-label">Location \(GPS\)<\/span>\s*$/);
+
+  // THEN the picker encloses its parts in order
+  const body = divBody(modalBody, "meta-location-picker");
+  assert.ok(body, "#meta-location-picker is closed by a balanced </div>");
+  const search = openingTag(body, "meta-location-search");
+  assert.equal(search?.name, "input");
+  const searchAttrs = tagAttrs(search.tag);
+  assert.deepEqual(
+    { type: searchAttrs.type, class: searchAttrs.class, placeholder: searchAttrs.placeholder, autocomplete: searchAttrs.autocomplete },
+    { type: "text", class: "location-search", placeholder: "Search city or place…", autocomplete: "off" },
+  );
+  const searchBtn = openingTag(body, "meta-location-search-btn");
+  assert.equal(searchBtn?.name, "button");
+  assert.deepEqual(
+    { type: tagAttrs(searchBtn.tag).type, title: tagAttrs(searchBtn.tag).title },
+    { type: "button", title: "Search place" },
+  );
+  assert.equal(enclosed(body, "meta-location-search-btn", "</button>"), "🔍");
+  const results = openingTag(body, "meta-location-results");
+  assert.equal(results?.name, "ul");
+  assert.equal(tagAttrs(results.tag).class, "location-results");
+  const attribution = openingTag(body, "meta-location-attribution");
+  assert.equal(attribution?.name, "small");
+  assert.equal(enclosed(body, "meta-location-attribution", "</small>"), "Search © OpenStreetMap contributors");
+
+  const coordsOpen = /<div\b[^>]*class="location-coords"[^>]*>/.exec(body);
+  assert.ok(coordsOpen, ".location-coords exists");
+  const coordsBody = body.slice(coordsOpen.index + coordsOpen[0].length, body.indexOf("</div>", coordsOpen.index));
+  const lat = openingTag(coordsBody, "meta-lat");
+  const lng = openingTag(coordsBody, "meta-lng");
+  const mapBtn = openingTag(coordsBody, "meta-location-map-btn");
+  assert.ok(lat && lng && mapBtn, "lat, lng and map button are inside .location-coords");
+  assert.ok(lat.start < lng.start && lng.start < mapBtn.start, "lat, lng, map button order");
+  assert.deepEqual(
+    { type: tagAttrs(lat.tag).type, step: tagAttrs(lat.tag).step, min: tagAttrs(lat.tag).min, max: tagAttrs(lat.tag).max, placeholder: tagAttrs(lat.tag).placeholder },
+    { type: "number", step: "any", min: "-90", max: "90", placeholder: "Latitude" },
+  );
+  assert.deepEqual(
+    { type: tagAttrs(lng.tag).type, step: tagAttrs(lng.tag).step, min: tagAttrs(lng.tag).min, max: tagAttrs(lng.tag).max, placeholder: tagAttrs(lng.tag).placeholder },
+    { type: "number", step: "any", min: "-180", max: "180", placeholder: "Longitude" },
+  );
+  assert.equal(mapBtn.name, "button");
+  assert.deepEqual(
+    { type: tagAttrs(mapBtn.tag).type, title: tagAttrs(mapBtn.tag).title },
+    { type: "button", title: "Pick on map" },
+  );
+  assert.equal(enclosed(coordsBody, "meta-location-map-btn", "</button>"), "📍");
+
+  const map = openingTag(body, "meta-location-map");
+  assert.equal(map?.name, "div");
+  assert.equal(tagAttrs(map.tag).class, "location-picker-map");
+  assert.match(map.tag, /\shidden(?=[\s>=])/);
+  const recent = openingTag(body, "meta-location-recent");
+  assert.equal(recent?.name, "div");
+  assert.equal(tagAttrs(recent.tag).class, "recent-locations");
+
+  const order = [search, searchBtn, results, attribution, coordsOpen, map, recent].map((t) => t.start ?? t.index);
+  for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `picker part ${i} follows part ${i - 1}`);
+
+  // AND #meta-form has no novalidate and the Leaflet 1.9.4 tags keep their SRI
+  assert.ok(!/\bnovalidate\b/.test(openingTag(html, "meta-form").tag), "#meta-form has no novalidate");
+  const leaflet = [...html.matchAll(/<(link|script)\b[^>]*leaflet[^>]*>/g)].map((m) => m[0]);
+  assert.equal(leaflet.length, 2, "one Leaflet <link> and one <script>");
+  for (const tag of leaflet) {
+    assert.match(tag, /1\.9\.4/);
+    assert.match(tag, /\bintegrity="sha256-[^"]+"/);
+  }
+});
+
+test("admin-location-modal #2: admin.css styles the picker with isolation, z-index and the admin tokens only", () => {
+  // GIVEN the admin stylesheet
+  const css = read("admin.css");
+  // WHEN the picker rules are located
+  const rule = (sel) => new RegExp(`(^|[\\s,}])${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css);
+  const map = rule(".location-picker-map");
+  const results = rule(".location-results");
+  // THEN the map rule isolates and sets its height, the results rule sets z-index 50
+  assert.ok(map, ".location-picker-map rule exists");
+  assert.match(map[2], /(^|[;\s])isolation:\s*isolate\s*;?/);
+  assert.match(map[2], /(^|[;\s])height:\s*240px\s*;?/);
+  assert.ok(results, ".location-results rule exists");
+  assert.match(results[2], /(^|[;\s])z-index:\s*50\s*;?/);
+  // AND no .location- or .recent- rule uses --surface or --accent
+  const picked = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => /\.location-|\.recent-/.test(m[1]));
+  assert.ok(picked.length > 0, "location rules exist");
+  for (const m of picked) assert.doesNotMatch(m[2], /var\(--(surface|accent)\)/, m[1].trim());
+  // AND the bare [hidden] rule is still present
+  assert.match(css, /(^|[\s,}/])\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/);
+});
+
+test("admin-location-modal #3: the visitor site ships no picker styles and never touches oc.recent-locations", () => {
+  // GIVEN the visitor stylesheet, scripts and page
+  const files = ["styles.css", "app.js", "flags.js", "plugins.js", "search.js", "sorter.js", "spatial.js", "tagcloud.js", "favorites.js", "index.html"];
+  // WHEN they are read
+  const texts = files.map((f) => [f, readSite(f)]);
+  // THEN styles.css has no .location-picker selector and no file mentions the recents key
+  assert.equal(readSite("styles.css").includes(".location-picker"), false);
+  for (const [f, text] of texts) assert.equal(text.includes("oc.recent-locations"), false, f);
+});

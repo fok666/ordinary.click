@@ -46,6 +46,8 @@ const IDS = [
   "upload-close", "meta-modal", "meta-form", "meta-id", "meta-desc", "meta-categories", "meta-chips",
   "meta-tag-input", "meta-ai-tags-section", "meta-ai-tags-list", "meta-ai-add-all", "meta-ai-dismiss",
   "meta-collection", "meta-lat", "meta-lng", "meta-cancel",
+  "meta-location-picker", "meta-location-search", "meta-location-search-btn", "meta-location-attribution",
+  "meta-location-results", "meta-location-map", "meta-location-map-btn", "meta-location-recent",
   "collection-modal", "collection-modal-title", "collection-form", "collection-id", "collection-title",
   "collection-desc", "collection-cancel", "drag-drop-overlay", "collection-cover-field", "collection-cover-picker",
   "tag-rename-modal", "tag-rename-title", "tag-rename-form", "tag-rename-old", "tag-rename-input",
@@ -60,6 +62,8 @@ let origin;
 let els;
 let caseNo = 0;
 let alerts;
+let nominatim; // requests the in-test Nominatim stub answered, as {url, init}
+let nominatimBody;
 
 function setGlobal(name, value) {
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
@@ -159,7 +163,13 @@ function loginControl() {
 function installEnvironment() {
   els = Object.fromEntries(IDS.map((id) => [id, new FakeEl(id)]));
   const winListeners = {};
+  nominatim = [];
+  nominatimBody = [];
   setGlobal("fetch", (url, init) => {
+    if (typeof url === "string" && url.startsWith("https://nominatim.openstreetmap.org/")) {
+      nominatim.push({ url, init });
+      return Promise.resolve({ ok: true, status: 200, json: async () => nominatimBody });
+    }
     const target = typeof url === "string" && url.startsWith("/") ? origin + url : url;
     return saved.fetch.value(target, init);
   });
@@ -674,4 +684,57 @@ test("admin-upload-meta-e2e #3: a partial GPS pair alerts and uploads nothing", 
   assert.deepEqual(alerts, ["Enter both latitude and longitude as numbers (lat -90..90, lng -180..180), or leave both blank."]);
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(await adminPhoto(sha256(bytes)), undefined);
+});
+
+// --- Admin location picker (admin-location-e2e) --------------------------------------------------
+
+const RECENT_KEY = "oc.recent-locations";
+
+test("admin-location-e2e #1: a place picked by name is saved to the server and recorded in recents", async () => {
+  // GIVEN the dev server, a signed-in admin.js, the edit modal open on mock_photo_1 and the Nominatim stub
+  nominatimBody = [{ display_name: "Lausanne, Switzerland", lat: "46.5196534", lon: "6.6322731" }];
+  await signIn();
+  clickEdit("mock_photo_1");
+
+  // WHEN "Lausanne" is searched with Enter, the rendered result is clicked and the form is submitted
+  els["meta-location-search"].value = "Lausanne";
+  els["meta-location-search"].dispatch("keydown", { key: "Enter" });
+  await eventually(() => assert.match(els["meta-location-results"].innerHTML, /Lausanne, Switzerland/), "rendered result");
+  els["meta-location-results"].dispatch("click", {
+    target: control({ dataset: { action: "pick-place", name: "Lausanne, Switzerland", lat: "46.5196534", lng: "6.6322731" } }),
+  });
+  await submitMeta();
+
+  // THEN one header-less Nominatim request was made, the server holds the coordinates and recents lead with the place
+  assert.equal(nominatim.length, 1);
+  assert.deepEqual(Object.keys(nominatim[0].init.headers).map((h) => h.toLowerCase()), ["accept"]);
+  const photo = await adminPhoto("mock_photo_1");
+  assert.equal(photo.latitude, 46.519653);
+  assert.equal(photo.longitude, 6.632273);
+  assert.deepEqual(JSON.parse(localStorage.getItem(RECENT_KEY))[0], {
+    name: "Lausanne, Switzerland",
+    lat: 46.519653,
+    lng: 6.632273,
+  });
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-location-e2e #2: a description-only edit leaves coordinates and recents untouched", async () => {
+  // GIVEN a signed-in admin.js with seeded recents and the edit modal open on mock_photo_1
+  const seeded = '[{"name":"Geneva","lat":46.2044,"lng":6.1432}]';
+  await signIn();
+  localStorage.setItem(RECENT_KEY, seeded);
+  clickEdit("mock_photo_1");
+
+  // WHEN only the description is set and the form is submitted
+  els["meta-desc"].value = "New";
+  await submitMeta();
+
+  // THEN the server keeps the coordinates, recents are byte-identical and Nominatim was never called
+  const photo = await adminPhoto("mock_photo_1");
+  assert.equal(photo.description, "New");
+  assert.equal(photo.latitude, 47.3769);
+  assert.equal(photo.longitude, 8.5417);
+  assert.equal(localStorage.getItem(RECENT_KEY), seeded);
+  assert.equal(nominatim.length, 0);
 });
