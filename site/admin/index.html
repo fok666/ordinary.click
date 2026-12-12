@@ -41,9 +41,20 @@
         </label>
         <div class="field">
           <span class="field-label">Location (GPS)</span>
-          <div class="upload-gps">
-            <input type="number" id="upload-lat" step="any" min="-90" max="90" placeholder="Latitude" />
-            <input type="number" id="upload-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+          <div class="location-picker" id="upload-location-picker">
+            <div class="location-search-wrap">
+              <input type="text" id="upload-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
+              <button type="button" id="upload-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
+              <ul id="upload-location-results" class="location-results"></ul>
+            </div>
+            <small id="upload-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
+            <div class="location-coords upload-gps">
+              <input type="number" id="upload-lat" step="any" min="-90" max="90" placeholder="Latitude" />
+              <input type="number" id="upload-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+              <button type="button" id="upload-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
+            </div>
+            <div id="upload-location-map" class="location-picker-map" hidden></div>
+            <div id="upload-location-recent" class="recent-locations"></div>
           </div>
         </div>
         <button type="button" id="upload-meta-clear" class="ghost sm">Clear</button>

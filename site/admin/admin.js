@@ -38,6 +38,24 @@ const locationPicker = createLocationPicker({
     map: $("meta-location-map"),
     recent: $("meta-location-recent"),
   },
+  pickerSelector: "#meta-location-picker",
+  esc,
+  storage: localStorage,
+});
+
+const uploadLocationPicker = createLocationPicker({
+  els: {
+    modal: $("upload-section"),
+    search: $("upload-location-search"),
+    searchBtn: $("upload-location-search-btn"),
+    results: $("upload-location-results"),
+    lat: $("upload-lat"),
+    lng: $("upload-lng"),
+    mapBtn: $("upload-location-map-btn"),
+    map: $("upload-location-map"),
+    recent: $("upload-location-recent"),
+  },
+  pickerSelector: "#upload-location-picker",
   esc,
   storage: localStorage,
 });
@@ -264,6 +282,9 @@ function clearUploadMeta() {
   uploadTags = new Set();
   $("upload-chips").innerHTML = "";
   for (const id of ["upload-tag-input", "upload-collection", "upload-desc", "upload-lat", "upload-lng"]) $(id).value = "";
+  uploadLocationPicker.reset();
+  if (isLoggedIn()) uploadLocationPicker.refreshRecents();
+  else $("upload-location-recent").innerHTML = "";
 }
 
 // Renders pending AI suggestions into #meta-ai-tags-list and toggles #meta-ai-tags-section.
@@ -330,6 +351,7 @@ export async function loadAdminDashboard() {
     renderCollections();
     renderUploadCollections();
     renderTags(catalogTags);
+    uploadLocationPicker.refreshRecents();
     loadedOnce = true;
   } catch (err) {
     console.error("Failed to load dashboard", err);
@@ -388,6 +410,9 @@ async function uploadFiles(files) {
     expireSession();
     uploadModal.close();
     return;
+  }
+  if (gps.length && batch.failedCount() < accepted.length) {
+    uploadLocationPicker.recordSave(gps[0], gps[1]);
   }
   $("upload-retry").hidden = batch.failedCount() === 0;
   await loadAdminDashboard();

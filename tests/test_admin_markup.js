@@ -476,3 +476,25 @@ test("admin-ux-wiring #2: admin.css has the focus, disabled, status, banner and 
   assert.match(body(".admin-banner-error"), /var\(--danger\)/);
   assert.match(body(".field input:focus"), /border-color/);
 });
+
+test("admin markup embeds the location picker inside #upload-section with hidden map", () => {
+  const html = read("index.html");
+  const uploadBody = enclosed(html, "upload-section", "</section>");
+  assert.ok(uploadBody, "upload-section exists");
+  const picker = openingTag(uploadBody, "upload-location-picker");
+  assert.ok(picker, "#upload-location-picker exists inside #upload-section");
+  for (const id of [
+    "upload-location-search",
+    "upload-location-search-btn",
+    "upload-location-results",
+    "upload-location-attribution",
+    "upload-lat",
+    "upload-lng",
+    "upload-location-map-btn",
+    "upload-location-map",
+    "upload-location-recent",
+  ]) {
+    assert.ok(openingTag(uploadBody, id), `#${id} exists inside #upload-section`);
+  }
+  assert.match(openingTag(uploadBody, "upload-location-map").tag, /\shidden(?=[\s>=])/);
+});

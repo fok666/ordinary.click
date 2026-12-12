@@ -266,6 +266,14 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("upload-desc");
   add("upload-lat");
   add("upload-lng");
+  add("upload-location-picker");
+  add("upload-location-search");
+  add("upload-location-search-btn");
+  add("upload-location-attribution");
+  add("upload-location-results");
+  add("upload-location-map", { hidden: true });
+  add("upload-location-map-btn");
+  add("upload-location-recent");
   add("upload-meta-clear");
   add("collections-list", { html: "Loading collections…" });
   add("tags-list", { html: "Loading tags…" });
