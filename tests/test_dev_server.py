@@ -336,5 +336,185 @@ class AiTagsParityTest(DevServerTestCase):
         self.assertEqual(photo["ai_tags"], ["conifer", "pine", "wilderness"])
 
 
+def _photo(pid, categories, description="", ready=True):
+    """A mock photo whose stored tags and effective tags start consistent."""
+    tags = list(categories)
+    seen = {t.casefold() for t in tags}
+    for word in description.split():
+        if word.startswith("#") and word[1:].casefold() not in seen:
+            seen.add(word[1:].casefold())
+            tags.append(word[1:])
+    return {
+        "id": pid,
+        "categories": list(categories),
+        "tags": tags,
+        "description": description,
+        "ready": ready,
+    }
+
+
+def _by_id(pid):
+    return next(p for p in dev_server.MOCK_PHOTOS if p["id"] == pid)
+
+
+def _catalog_tags(response):
+    """Project catalog tags to name/count/hidden, hidden only when true."""
+    out = []
+    for t in response.json()["tags"]:
+        row = {"name": t["name"], "count": t["count"]}
+        if t.get("hidden"):
+            row["hidden"] = True
+        out.append(row)
+    return out
+
+
+class BulkTagParityTest(DevServerTestCase):
+    def test_rename_merges_fold_variants_across_all_photos_and_updates_catalog(self):
+        self.set_photos(
+            [
+                _photo("p1", ["ISS", "space"], "Orbit #iss", ready=True),
+                _photo("p2", ["iss", "night"], "", ready=False),
+                _photo("p3", ["Night"], "", ready=True),
+            ]
+        )
+        r = send("PUT", "/api/admin/tags/iss", {"newName": "night"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 2, "from": "iss", "to": "night"})
+        p1, p2 = _by_id("p1"), _by_id("p2")
+        self.assertIn("night", p1["categories"])
+        self.assertIn("space", p1["categories"])
+        self.assertNotIn("ISS", p1["categories"])
+        self.assertIn("iss", p1["tags"])
+        self.assertEqual(p2["categories"], ["night"])
+        cat = send("GET", "/api/catalog")
+        self.assertEqual(cat.status, 200)
+        self.assertEqual(
+            _catalog_tags(cat),
+            [
+                {"name": "iss", "count": 1, "hidden": True},
+                {"name": "night", "count": 2},
+                {"name": "space", "count": 1, "hidden": True},
+            ],
+        )
+        self.assertEqual(cat.json()["totals"]["photos"], 2)
+
+    def test_catalog_counts_ready_photos_only_and_unhides_first_tag(self):
+        self.set_photos(
+            [
+                _photo("q1", ["coffee", "still-life"], "Cup #morning", ready=True),
+                _photo("q2", ["draft"], "", ready=False),
+            ]
+        )
+        r = send("GET", "/api/catalog")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(
+            _catalog_tags(r),
+            [
+                {"name": "coffee", "count": 1},
+                {"name": "morning", "count": 1, "hidden": True},
+                {"name": "still-life", "count": 1, "hidden": True},
+            ],
+        )
+        totals = r.json()["totals"]
+        self.assertEqual(totals["photos"], 1)
+        self.assertEqual(totals["tags"], 3)
+
+    def test_delete_drops_stored_tag_but_hashtag_survives_in_tags(self):
+        self.set_photos([_photo("p1", ["nature", "forest"], "Trees #nature #sunlight")])
+        r = send("DELETE", "/api/admin/tags/nature")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"removed": 1, "category": "nature"})
+        p1 = _by_id("p1")
+        self.assertEqual(p1["categories"], ["forest"])
+        self.assertEqual(p1["description"], "Trees #nature #sunlight")
+        for t in ("forest", "nature", "sunlight"):
+            self.assertIn(t, p1["tags"])
+
+    def test_rename_to_same_name_is_a_noop(self):
+        before = [list(p["categories"]) for p in dev_server.MOCK_PHOTOS]
+        r = send("PUT", "/api/admin/tags/nature", {"newName": "nature"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 0})
+        self.assertEqual([list(p["categories"]) for p in dev_server.MOCK_PHOTOS], before)
+
+    def test_rename_rejects_invalid_new_name(self):
+        r = send("PUT", "/api/admin/tags/nature", {"newName": "---"})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": "invalid category name(s)"})
+        self.assertEqual(_by_id("mock_photo_1")["categories"], ["nature", "forest"])
+
+    def test_delete_rejects_invalid_name(self):
+        r = send("DELETE", "/api/admin/tags/---")
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": "invalid category name"})
+
+    def test_categories_alias_rename_with_encoded_space(self):
+        self.set_photos([_photo("p1", ["still life", "münchen"])])
+        r = send("PUT", "/api/admin/categories/still%20life", {"newName": "tabletop"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 1, "from": "still life", "to": "tabletop"})
+        cats = _by_id("p1")["categories"]
+        self.assertIn("münchen", cats)
+        self.assertIn("tabletop", cats)
+        self.assertNotIn("still life", cats)
+
+    def test_categories_alias_delete_with_encoded_unicode(self):
+        self.set_photos([_photo("p1", ["münchen"])])
+        r = send("DELETE", "/api/admin/categories/m%C3%BCnchen")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"removed": 1, "category": "münchen"})
+        self.assertEqual(_by_id("p1")["categories"], [])
+
+    def test_delete_matches_by_fold_and_recomputes_tags(self):
+        self.set_photos([_photo("p1", ["München", "forest"])])
+        r = send("DELETE", "/api/admin/tags/m%C3%BCnchen")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"removed": 1, "category": "münchen"})
+        p1 = _by_id("p1")
+        self.assertEqual(p1["categories"], ["forest"])
+        self.assertEqual(p1["tags"], ["forest"])
+
+    def test_delete_matches_accent_only_variant(self):
+        self.set_photos([_photo("p1", ["Munchen", "forest"])])
+        r = send("DELETE", "/api/admin/tags/m%C3%BCnchen")
+        self.assertEqual(r.json(), {"removed": 1, "category": "münchen"})
+        self.assertEqual(_by_id("p1")["categories"], ["forest"])
+
+    def test_rename_matches_accent_only_variant(self):
+        self.set_photos([_photo("p1", ["Munchen"]), _photo("p2", ["forest"])])
+        r = send("PUT", "/api/admin/tags/m%C3%BCnchen", {"newName": "munich"})
+        self.assertEqual(r.json(), {"renamed": 1, "from": "münchen", "to": "munich"})
+        self.assertEqual(_by_id("p1")["categories"], ["munich"])
+        self.assertEqual(_by_id("p1")["tags"], ["munich"])
+        self.assertEqual(_by_id("p2")["categories"], ["forest"])
+
+    def test_decomposed_names_are_normalized_to_nfc(self):
+        nfd = "mu\u0308nchen"
+        nfc = "m\u00fcnchen"
+        self.set_photos([_photo("p1", ["forest"])])
+        r = send("PUT", "/api/admin/tags/forest", {"newName": nfd})
+        self.assertEqual(r.json(), {"renamed": 1, "from": "forest", "to": nfc})
+        self.assertEqual(_by_id("p1")["categories"], [nfc])
+        r = send("DELETE", "/api/admin/tags/mu%CC%88nchen")
+        self.assertEqual(r.json(), {"removed": 1, "category": nfc})
+        self.assertEqual(_by_id("p1")["categories"], [])
+
+    def test_rename_skips_photo_already_holding_exact_new_spelling(self):
+        self.set_photos([_photo("p1", ["Night"]), _photo("p2", ["night"])])
+        r = send("PUT", "/api/admin/tags/night", {"newName": "Night"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"renamed": 1, "from": "night", "to": "Night"})
+        self.assertEqual(_by_id("p1")["categories"], ["Night"])
+        self.assertEqual(_by_id("p2")["categories"], ["Night"])
+
+    def test_rename_onto_description_hashtag_keeps_stored_spelling_once(self):
+        self.set_photos([_photo("p1", ["x"], "#iss")])
+        r = send("PUT", "/api/admin/tags/x", {"newName": "ISS"})
+        self.assertEqual(r.json(), {"renamed": 1, "from": "x", "to": "ISS"})
+        p1 = _by_id("p1")
+        self.assertEqual(p1["categories"], ["ISS"])
+        self.assertEqual(p1["tags"], ["ISS"])
+
+
 if __name__ == "__main__":
     unittest.main()

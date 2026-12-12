@@ -48,6 +48,8 @@ const IDS = [
   "meta-collection", "meta-lat", "meta-lng", "meta-cancel",
   "collection-modal", "collection-modal-title", "collection-form", "collection-id", "collection-title",
   "collection-desc", "collection-cancel", "drag-drop-overlay",
+  "tag-rename-modal", "tag-rename-title", "tag-rename-form", "tag-rename-old", "tag-rename-input",
+  "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
 ];
 
 let saved;
@@ -55,6 +57,7 @@ let server;
 let origin;
 let els;
 let caseNo = 0;
+let alerts;
 
 function setGlobal(name, value) {
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
@@ -162,7 +165,8 @@ function installEnvironment() {
   setGlobal("sessionStorage", storage());
   setGlobal("location", { href: `${origin}/admin/`, pathname: "/admin/", assign() {} });
   setGlobal("history", { replaceState() {} });
-  setGlobal("alert", () => {});
+  alerts = [];
+  setGlobal("alert", (msg) => void alerts.push(msg));
   setGlobal("confirm", () => true);
   setGlobal("document", { readyState: "complete", getElementById: (id) => els[id] ?? null });
   setGlobal("window", {
@@ -366,4 +370,136 @@ test("admin-ai-tags-e2e #3: saving without AI interaction leaves ai_tags untouch
   const photo = await adminPhoto("mock_photo_1");
   assert.equal(photo.description, "New");
   assert.deepEqual(photo.ai_tags, ["conifer", "pine", "wilderness"]);
+});
+
+// --- Bulk tag management (admin-tags-e2e) --------------------------------------------------------
+
+function clickTag(action, name) {
+  els["tags-list"].dispatch("click", { target: control({ dataset: { action, name } }) });
+}
+
+function submitRename(value) {
+  els["tag-rename-input"].value = value;
+  els["tag-rename-form"].dispatch("submit");
+}
+
+async function tagsListEventually(check, what) {
+  await eventually(() => check(els["tags-list"].innerHTML), what);
+}
+
+const hasTagButton = (html, action, name) => html.includes(`data-action="${action}" data-name="${name}"`);
+
+async function catalogTags() {
+  const res = await fetch(`${origin}/api/catalog`);
+  assert.equal(res.status, 200);
+  return (await res.json()).tags;
+}
+
+test("admin-tags-e2e #1: tags list offers rename and delete for stored tags and a read-only badge for hashtag-only tags", async () => {
+  // GIVEN the real dev server and a signed-in admin.js
+  await signIn();
+
+  // WHEN the dashboard settles
+  await tagsListEventually((html) => assert.ok(html.includes("data-name="), "tags rendered"), "tags list");
+
+  // THEN stored tags carry both buttons and the hashtag-only tag is a read-only badge
+  const html = els["tags-list"].innerHTML;
+  assert.ok(hasTagButton(html, "rename-tag", "nature"), "rename-tag nature");
+  assert.ok(hasTagButton(html, "delete-tag", "nature"), "delete-tag nature");
+  assert.ok(
+    html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
+    "hashtag-only badge",
+  );
+  assert.ok(!html.includes('data-name="sunlight"'), "no controls for sunlight");
+});
+
+test("admin-tags-e2e #2: renaming water to lake updates the server and refreshes the list", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "water")), "water tag");
+
+  // WHEN Rename is clicked for water, the input set to lake and the form submitted
+  clickTag("rename-tag", "water");
+  submitRename("lake");
+
+  // THEN the modal closes, the server holds the new tag, and the list refreshes
+  await eventually(() => assert.equal(els["tag-rename-modal"].hidden, true), "modal closed");
+  const photo = await adminPhoto("mock_photo_3");
+  assert.deepEqual([...photo.categories].sort(), ["lake", "nature"]);
+  await tagsListEventually((html) => {
+    assert.ok(hasTagButton(html, "rename-tag", "lake"), "lake rename button");
+    assert.ok(!html.includes('data-name="water"'), "no water");
+  }, "refreshed tags list");
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-tags-e2e #3: renaming minimal to STREET merges into the canonical street tag", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "minimal")), "minimal tag");
+
+  // WHEN Rename is clicked for minimal and STREET is typed
+  clickTag("rename-tag", "minimal");
+  els["tag-rename-input"].value = "STREET";
+  els["tag-rename-input"].dispatch("input");
+
+  // THEN Save becomes Merge
+  assert.equal(els["tag-rename-save"].textContent, "Merge");
+
+  // WHEN the form is submitted
+  els["tag-rename-form"].dispatch("submit");
+
+  // THEN the modal closes and the server merged into street
+  await eventually(() => assert.equal(els["tag-rename-modal"].hidden, true), "modal closed");
+  const photo = await adminPhoto("mock_photo_4");
+  assert.deepEqual(photo.categories, ["street"]);
+  const tags = await catalogTags();
+  assert.equal(tags.find((t) => t.name === "street")?.count, 2);
+  assert.ok(!tags.some((t) => t.name === "minimal"), "no minimal in catalog");
+});
+
+test("admin-tags-e2e #4: deleting nature strips it from photos and keeps descriptions", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered and confirm answering true
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "nature")), "nature tag");
+  const before = {
+    p1: (await adminPhoto("mock_photo_1")).description,
+    p3: (await adminPhoto("mock_photo_3")).description,
+  };
+
+  // WHEN Delete is clicked for nature
+  clickTag("delete-tag", "nature");
+
+  // THEN the server dropped the tag from both photos, descriptions unchanged, and the list refreshed
+  await tagsListEventually((html) => assert.ok(!html.includes('data-name="nature"'), "no nature"), "refreshed tags list");
+  const p1 = await adminPhoto("mock_photo_1");
+  const p3 = await adminPhoto("mock_photo_3");
+  assert.deepEqual(p1.categories, ["forest"]);
+  assert.deepEqual(p3.categories, ["water"]);
+  assert.equal(p1.description, before.p1);
+  assert.equal(p3.description, before.p3);
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-tags-e2e #5: a tag with accents and a space renames and deletes through URL encoding", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "coffee")), "coffee tag");
+
+  // WHEN coffee is renamed to "Café Crème"
+  clickTag("rename-tag", "coffee");
+  submitRename("Café Crème");
+  await eventually(() => assert.equal(els["tag-rename-modal"].hidden, true), "modal closed");
+
+  // THEN the server holds the new spelling
+  assert.deepEqual([...(await adminPhoto("mock_photo_6")).categories].sort(), ["Café Crème", "still-life"]);
+
+  // WHEN the renamed tag is deleted
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "Café Crème")), "renamed tag listed");
+  clickTag("delete-tag", "Café Crème");
+
+  // THEN it is gone from the server and no alert fired
+  await tagsListEventually((html) => assert.ok(!html.includes("Café Crème"), "tag gone"), "refreshed tags list");
+  assert.deepEqual((await adminPhoto("mock_photo_6")).categories, ["still-life"]);
+  assert.deepEqual(alerts, []);
 });

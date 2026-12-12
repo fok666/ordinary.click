@@ -130,6 +130,24 @@
     </div>
   </div>
 
+  <!-- Tag Rename / Merge Modal -->
+  <div id="tag-rename-modal" class="modal" hidden>
+    <div class="modal-card">
+      <h3 id="tag-rename-title"></h3>
+      <form id="tag-rename-form">
+        <input type="hidden" id="tag-rename-old" />
+        <label class="field">New name
+          <input type="text" id="tag-rename-input" maxlength="64" />
+        </label>
+        <p id="tag-rename-merge-warning" hidden></p>
+        <div class="modal-actions">
+          <button type="button" id="tag-rename-cancel" class="ghost">Cancel</button>
+          <button type="submit" id="tag-rename-save" class="primary">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Drag & Drop Overlay -->
   <div id="drag-drop-overlay" class="drag-drop-overlay" hidden>
     <div class="drag-drop-box">

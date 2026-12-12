@@ -80,3 +80,55 @@ test("admin.css gives .ai-tag-chip a readable foreground color", () => {
   assert.ok(rule, ".ai-tag-chip rule exists");
   assert.match(rule[2], /(^|[;\s])color:\s*var\(--fg\)\s*;?/);
 });
+
+// Markup of the <div> carrying id="<id>", up to its balanced closing </div>.
+function divBody(html, id) {
+  const open = openingTag(html, id);
+  if (!open || open.name !== "div") return null;
+  let depth = 1;
+  const re = /<(\/?)div\b[^>]*>/g;
+  re.lastIndex = open.end;
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) return html.slice(open.end, m.index);
+  }
+  return null;
+}
+
+test("admin markup has a hidden tag rename modal with its form, input, warning and buttons", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the element with id tag-rename-modal is located
+  const modal = openingTag(html, "tag-rename-modal");
+  // THEN it is a <div class="modal"> carrying the hidden attribute
+  assert.ok(modal, 'element id="tag-rename-modal" exists');
+  assert.equal(modal.name, "div");
+  assert.match(modal.tag, /\bclass="modal"/);
+  assert.match(modal.tag, /\shidden(?=[\s>=])/);
+
+  // AND it encloses the title, the form and the form's fields and buttons
+  const body = divBody(html, "tag-rename-modal");
+  assert.ok(body, "tag-rename-modal is closed by a balanced </div>");
+  assert.ok(openingTag(body, "tag-rename-title"), "title inside the modal");
+  assert.equal(openingTag(body, "tag-rename-form")?.name, "form");
+  const old = openingTag(body, "tag-rename-old");
+  assert.equal(old?.name, "input");
+  assert.match(old.tag, /type="hidden"/);
+  const input = openingTag(body, "tag-rename-input");
+  assert.equal(input?.name, "input");
+  assert.match(input.tag, /type="text"/);
+  assert.match(input.tag, /maxlength="64"/);
+  const warning = openingTag(body, "tag-rename-merge-warning");
+  assert.ok(warning, "merge warning inside the modal");
+  assert.match(warning.tag, /\shidden(?=[\s>=])/);
+  const cancel = openingTag(body, "tag-rename-cancel");
+  assert.equal(cancel?.name, "button");
+  assert.match(cancel.tag, /type="button"/);
+  assert.match(cancel.tag, /class="ghost"/);
+  assert.equal(enclosed(body, "tag-rename-cancel", "</button>").trim(), "Cancel");
+  const save = openingTag(body, "tag-rename-save");
+  assert.equal(save?.name, "button");
+  assert.match(save.tag, /type="submit"/);
+  assert.match(save.tag, /class="primary"/);
+  assert.equal(enclosed(body, "tag-rename-save", "</button>").trim(), "Save");
+});

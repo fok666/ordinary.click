@@ -142,9 +142,8 @@ def demo():
     assert rename_res["statusCode"] == 200, rename_res
     assert mock_ddb.update_item.call_count == 1, f"Expected 1 atomic update, got {mock_ddb.update_item.call_count}"
     rename_args = mock_ddb.update_item.call_args.kwargs
-    assert rename_args["UpdateExpression"] == "DELETE categories :old ADD categories :new"
-    assert rename_args["ExpressionAttributeValues"][":old"] == {"nature"}
-    assert rename_args["ExpressionAttributeValues"][":new"] == {"wildlife"}
+    assert rename_args["UpdateExpression"] == "SET categories = :cats", rename_args
+    assert rename_args["ExpressionAttributeValues"][":cats"] == {"landscape", "wildlife"}, rename_args
 
     # Test _rename_tag no-op when names match
     mock_ddb.reset_mock()

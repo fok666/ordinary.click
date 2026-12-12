@@ -23,6 +23,8 @@ Features:
     POST /api/admin/collections
     PUT  /api/admin/collections/<id>
     DELETE /api/admin/collections/<id>
+    PUT  /api/admin/tags/<name>         (bulk stored-tag rename/merge; alias: categories)
+    DELETE /api/admin/tags/<name>       (bulk stored-tag removal; alias: categories)
     GET  /api/dev/auth  (provides a mock JWT token for offline admin testing)
 - Dynamic image generator for /images/<id>.<ext> and /thumbs/<id>.<ext>
   so local development does not require S3 or CloudFront.
@@ -38,6 +40,7 @@ import re
 import socketserver
 import sys
 import time
+import unicodedata
 import urllib.parse
 from typing import Any
 
@@ -49,6 +52,8 @@ CONTENT_TYPE_EXT = {
     "image/avif": "avif",
 }
 _HASH_RE = re.compile(r"^[a-f0-9]{64}$")
+_NAME_RE = re.compile(r"^[^\W_][\w .-]{0,63}$")
+_TAG_ROUTE_RE = re.compile(r"^/api/admin/(?:tags|categories)/([^/]+)$")
 _HASHTAG_RE = re.compile(r"(?<![&\w])#([^\W_](?:[\w.-]*[^\W_])?)")
 # hash -> (ext, filename) remembered from the presign for the receiver.
 PENDING_UPLOADS: dict[str, tuple[str, str]] = {}
@@ -204,6 +209,62 @@ def _make_mock_jwt(email: str = "dev@ordinary.click") -> str:
     return f"{header}.{payload_b64}."
 
 
+def _fold(name: str) -> str:
+    """Comparison key for tag names: casefold + strip accents."""
+    return "".join(c for c in unicodedata.normalize("NFKD", name.casefold())
+                   if not unicodedata.combining(c))
+
+
+def _safe_name(name: Any) -> str | None:
+    name = unicodedata.normalize("NFC", (name or "").strip()) if isinstance(name, str) else ""
+    if not name or not _NAME_RE.match(name):
+        return None
+    return name
+
+
+def _effective_tags(p: dict[str, Any]) -> list[str]:
+    """Stored categories plus description #hashtags (stored spelling wins)."""
+    tags = list(p.get("categories") or [])
+    keys = {_fold(t) for t in tags}
+    for t in _HASHTAG_RE.findall(str(p.get("description") or "")):
+        key = _fold(t)
+        if _NAME_RE.match(t) and key not in keys:
+            keys.add(key)
+            tags.append(t)
+    return tags
+
+
+def _catalog_tags() -> list[dict[str, Any]]:
+    """Literal port of the API handler's _tags_from (ready photos only)."""
+    cats: dict[str, dict[str, Any]] = {}
+    photo_keys: list[set[str]] = []
+    for p in MOCK_PHOTOS:
+        if not p.get("ready"):
+            continue
+        keys: set[str] = set()
+        for name in _effective_tags(p):
+            k = _fold(name)
+            keys.add(k)
+            entry = cats.setdefault(k, {"name": name, "count": 0})
+            entry["count"] += 1
+        if keys:
+            photo_keys.append(keys)
+    hidden = {k for keys in photo_keys if len(keys) > 1
+              for k in keys if cats[k]["count"] == 1}
+    for keys in photo_keys:
+        if keys <= hidden:
+            hidden.discard(min(keys, key=lambda k: cats[k]["name"].lower()))
+    return [
+        {
+            "name": e["name"],
+            "count": e["count"],
+            "cover": f"/thumbs/{e['name']}_cover.jpg",
+            **({"hidden": True} if k in hidden else {}),
+        }
+        for k, e in sorted(cats.items(), key=lambda kv: kv[1]["name"].lower())
+    ]
+
+
 def _tag_counts() -> dict[str, int]:
     counts: dict[str, int] = {}
     for p in MOCK_PHOTOS:
@@ -315,15 +376,12 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
 
         # 4. API: Catalog
         if path == "/api/catalog":
-            tags = [
-                {"name": name, "count": count, "cover": f"/thumbs/{name}_cover.jpg"}
-                for name, count in sorted(_tag_counts().items(), key=lambda x: (-x[1], x[0]))
-            ]
+            tags = _catalog_tags()
             return self._send_json({
                 "tags": tags,
                 "collections": MOCK_COLLECTIONS,
                 "totals": {
-                    "photos": len(MOCK_PHOTOS),
+                    "photos": sum(1 for p in MOCK_PHOTOS if p.get("ready")),
                     "tags": len(tags),
                     "collections": len(MOCK_COLLECTIONS),
                 },
@@ -505,10 +563,52 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
 
         return self._send_json({"error": "Not found"}, 404)
 
+    def _rename_tag(self, name: str, body: dict[str, Any]) -> None:
+        old = _safe_name(name)
+        new = _safe_name(body.get("newName", ""))
+        if not old or not new:
+            return self._send_json({"error": "invalid category name(s)"}, 400)
+        if old == new:
+            return self._send_json({"renamed": 0})
+        old_key = _fold(old)
+        count = 0
+        for p in MOCK_PHOTOS:
+            stored = list(p.get("categories") or [])
+            hits = [t for t in stored if _fold(t) == old_key]
+            if not hits or hits == [new]:
+                continue
+            cats = [t for t in stored if t not in hits]
+            if new not in cats:
+                cats.append(new)
+            p["categories"] = cats
+            p["tags"] = _effective_tags(p)
+            count += 1
+        return self._send_json({"renamed": count, "from": old, "to": new})
+
+    def _delete_tag(self, name: str) -> None:
+        old = _safe_name(name)
+        if not old:
+            return self._send_json({"error": "invalid category name"}, 400)
+        old_key = _fold(old)
+        count = 0
+        for p in MOCK_PHOTOS:
+            stored = list(p.get("categories") or [])
+            kept = [t for t in stored if _fold(t) != old_key]
+            if len(kept) != len(stored):
+                p["categories"] = kept
+                p["tags"] = _effective_tags(p)
+                count += 1
+        return self._send_json({"removed": count, "category": old})
+
     def do_PUT(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         body = self._json_body()
+
+        # Admin: Bulk rename/merge a stored tag
+        m_tag = _TAG_ROUTE_RE.match(path)
+        if m_tag:
+            return self._rename_tag(urllib.parse.unquote(m_tag.group(1)), body)
 
         # Admin: Edit collection
         m_coll = re.match(r"^/api/admin/collections/([^/]+)$", path)
@@ -529,6 +629,11 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        # Admin: Bulk delete a stored tag
+        m_tag = _TAG_ROUTE_RE.match(path)
+        if m_tag:
+            return self._delete_tag(urllib.parse.unquote(m_tag.group(1)))
 
         # Admin: Delete photo
         m_photo = re.match(r"^/api/admin/photos/([^/]+)$", path)
