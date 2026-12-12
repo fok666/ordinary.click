@@ -59,6 +59,7 @@ const IDS = [
   "upload-location-map-btn", "upload-location-recent",
   "dashboard-error", "meta-error", "collection-error", "tag-rename-error", "upload-retry",
   "upload-modal-title", "meta-modal-title", "meta-save", "collection-save",
+  "admin-help-modal", "admin-help-modal-title", "admin-help-close",
 ];
 
 let saved;

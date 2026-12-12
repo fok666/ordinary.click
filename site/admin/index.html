@@ -19,7 +19,7 @@
       <a href="/" class="back-link">← Return to Gallery</a>
     </div>
     <div class="auth-section">
-      <nav id="auth-nav" class="auth-nav"></nav>
+      <nav id="auth-nav" class="auth-nav" aria-label="Account"></nav>
     </div>
   </header>
 
@@ -31,7 +31,7 @@
       <div class="upload-meta">
         <div class="field">
           <span class="field-label">Tags</span>
-          <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" placeholder="Add tag…" /></div>
+          <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" aria-label="Add tag" placeholder="Add tag…" /></div>
         </div>
         <label class="field">Collection
           <select id="upload-collection"></select>
@@ -49,8 +49,8 @@
             </div>
             <small id="upload-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
             <div class="location-coords upload-gps">
-              <input type="number" id="upload-lat" step="any" min="-90" max="90" placeholder="Latitude" />
-              <input type="number" id="upload-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+              <input type="number" id="upload-lat" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Latitude" />
+              <input type="number" id="upload-lng" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Longitude" />
               <button type="button" id="upload-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
             </div>
             <div id="upload-location-map" class="location-picker-map" hidden></div>
@@ -62,7 +62,7 @@
       <div class="dropzone" id="admin-dropzone" role="button" tabindex="0" aria-label="Upload photos">
         <div class="icon">🖼️</div>
         <p><strong>Drag & drop images here</strong> or click to browse</p>
-        <p style="font-size: 0.85rem; color: var(--fg-muted); margin-top: 0.25rem;">Supports JPEG, PNG, WebP, AVIF</p>
+        <p style="font-size: 0.85rem; color: var(--fg-muted); margin-top: 0.25rem;">Supports JPEG, PNG, WebP, GIF, AVIF (max 25 MiB)</p>
         <input type="file" id="upload-file-input" multiple accept="image/*" style="display: none;" />
       </div>
       <div id="upload-status" style="margin-top: 1rem; display: none;"></div>
@@ -116,7 +116,7 @@
         </label>
         <div class="field">
           <span class="field-label">Tags</span>
-          <div class="chips-input" id="meta-categories"><span id="meta-chips"></span><input type="text" id="meta-tag-input" placeholder="Add tag…" /></div>
+          <div class="chips-input" id="meta-categories"><span id="meta-chips"></span><input type="text" id="meta-tag-input" aria-label="Add tag" placeholder="Add tag…" /></div>
         </div>
         <div class="field ai-tags-field" id="meta-ai-tags-section" hidden>
           <div class="ai-tags-header">
@@ -141,8 +141,8 @@
             </div>
             <small id="meta-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
             <div class="location-coords">
-              <input type="number" id="meta-lat" step="any" min="-90" max="90" placeholder="Latitude" />
-              <input type="number" id="meta-lng" step="any" min="-180" max="180" placeholder="Longitude" />
+              <input type="number" id="meta-lat" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Latitude" />
+              <input type="number" id="meta-lng" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Longitude" />
               <button type="button" id="meta-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
             </div>
             <div id="meta-location-map" class="location-picker-map" hidden></div>
@@ -198,6 +198,26 @@
           <button type="submit" id="tag-rename-save" class="primary">Save</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Admin Shortcuts Help Modal -->
+  <div id="admin-help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="admin-help-modal-title" hidden>
+    <div class="modal-card">
+      <h3 id="admin-help-modal-title" tabindex="-1">Admin Shortcuts</h3>
+      <table class="shortcut-table">
+        <tbody>
+          <tr><td><kbd>u</kbd></td><td>Choose photos to upload</td></tr>
+          <tr><td><kbd>n</kbd></td><td>New collection</td></tr>
+          <tr><td><kbd>r</kbd></td><td>Refresh dashboard</td></tr>
+          <tr><td><kbd>?</kbd></td><td>Toggle shortcuts help</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>Close open dialog</td></tr>
+          <tr><td><kbd>Backspace</kbd></td><td>Remove last tag chip when tag input is empty</td></tr>
+        </tbody>
+      </table>
+      <div class="modal-actions">
+        <button type="button" id="admin-help-close" class="primary">Close</button>
+      </div>
     </div>
   </div>
 

@@ -32,7 +32,7 @@ node --test tests/test_site.js tests/test_admin_auth.js tests/test_admin_upload.
     tests/test_admin_location_map.js tests/test_admin_location_picker.js \
     tests/test_admin_tag_rules.js tests/test_admin_photo_selection.js tests/test_admin_tag_paint.js \
     tests/test_admin_tag_bar.js tests/test_admin_feedback.js tests/test_admin_modal.js \
-    tests/test_admin_upload_batch.js
+    tests/test_admin_upload_batch.js tests/test_admin_pending_poll.js
 
 echo ""
 echo "=========================================="
