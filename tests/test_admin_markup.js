@@ -498,3 +498,15 @@ test("admin markup embeds the location picker inside #upload-section with hidden
   }
   assert.match(openingTag(uploadBody, "upload-location-map").tag, /\shidden(?=[\s>=])/);
 });
+
+test("admin markup and css include #photos-filter-bar, collection cover thumbnails, and AI pending badge styles", () => {
+  const html = read("index.html");
+  const filterBar = openingTag(html, "photos-filter-bar");
+  assert.ok(filterBar, "#photos-filter-bar exists");
+  assert.match(filterBar.tag, /\shidden(?=[\s>=])/);
+  const css = read("admin.css");
+  assert.match(css, /\.collection-cover-thumb/);
+  assert.match(css, /\.collection-cover-placeholder/);
+  assert.match(css, /\.ai-pending-badge/);
+  assert.match(css, /\.photos-filter-bar/);
+});
