@@ -3,23 +3,28 @@
 // Controller on top of auth.js and upload.js. Looks elements up with
 // document.getElementById only and uses delegated [data-action] click listeners.
 
-import { startLogin, logout, handleAuthRedirect, isLoggedIn, currentUserEmail, fetchAuthed, fetchJSON } from "./auth.js";
+import {
+  startLogin,
+  logout,
+  handleAuthRedirect,
+  isLoggedIn,
+  currentUserEmail,
+  fetchAuthed,
+  fetchJSON,
+  getTokens,
+  setTokens,
+} from "./auth.js";
 import { uploadFile, uploadContentType } from "./upload.js";
 import { createLocationPicker } from "./location-picker.js";
 import { createTagBar } from "./tag-bar.js";
 import { foldTag } from "./tag-rules.js";
+import { esc, SESSION_EXPIRED, errorText, isUnauthorized, showBanner, clearBanner, runBusy } from "./feedback.js";
+import { createModal } from "./modal.js";
+import { createUploadBatch } from "./upload-batch.js";
 
 const $ = (id) => document.getElementById(id);
 
 const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection"];
-
-const esc = (s) =>
-  String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
 
 const locationPicker = createLocationPicker({
   els: {
@@ -36,6 +41,66 @@ const locationPicker = createLocationPicker({
   esc,
   storage: localStorage,
 });
+
+const signInButton = () => $("auth-nav").querySelector?.('[data-action="login"]') ?? null;
+const focusAfterClose = (opener) => (isLoggedIn() ? opener : signInButton() ?? opener);
+
+const uploadModal = createModal({
+  el: $("upload-modal"),
+  cancel: $("upload-close"),
+  initialFocus: $("upload-modal-title"),
+  onClose: () => {
+    batch.reset();
+    $("upload-retry").hidden = true;
+  },
+  focusAfterClose,
+});
+const metaModal = createModal({
+  el: $("meta-modal"),
+  cancel: $("meta-cancel"),
+  initialFocus: $("meta-desc"),
+  onClose: () => {
+    locationPicker.reset();
+    clearBanner($("meta-error"));
+  },
+  focusAfterClose,
+});
+const collectionModal = createModal({
+  el: $("collection-modal"),
+  cancel: $("collection-cancel"),
+  initialFocus: $("collection-title"),
+  onClose: () => clearBanner($("collection-error")),
+  focusAfterClose,
+});
+const tagRenameModal = createModal({
+  el: $("tag-rename-modal"),
+  cancel: $("tag-rename-cancel"),
+  initialFocus: $("tag-rename-input"),
+  onClose: () => clearBanner($("tag-rename-error")),
+  focusAfterClose,
+});
+const batch = createUploadBatch({ list: $("upload-list"), upload: uploadFile });
+
+// A 401 or a client-side expired token: drop the tokens, render the signed-out view, tell the owner where they are.
+function expireSession() {
+  setTokens(null);
+  loadAdminDashboard();
+  showBanner($("dashboard-error"), SESSION_EXPIRED);
+  for (const [modal, banner] of [
+    [metaModal, $("meta-error")],
+    [collectionModal, $("collection-error")],
+    [tagRenameModal, $("tag-rename-error")],
+  ]) {
+    if (modal.isOpen) showBanner(banner, SESSION_EXPIRED);
+  }
+}
+
+// True when signed in; an expired stored token is surfaced as session expiry, no token stays silent.
+function requireSession() {
+  if (isLoggedIn()) return true;
+  if (getTokens()?.id_token) expireSession();
+  return false;
+}
 
 const mutedNote = (text) => `<p style="color: var(--fg-muted);">${text}</p>`;
 
@@ -82,7 +147,7 @@ function photoCardHtml(p) {
         <button type="button" class="danger sm" data-action="delete-photo" data-id="${esc(p.id)}">Delete</button>
       </div>`;
   if (!p.ready) {
-    return `<div class="photo-card" data-id="${esc(p.id)}">
+    return `<div class="photo-card" data-id="${esc(p.id)}" data-status="${p.processingError ? "error" : "pending"}">
       <p class="photo-status">${esc(p.processingError || "Pending processing")}</p>
       <div class="photo-info">
         <p class="photo-desc">${esc(p.description || "No description")}</p>
@@ -127,9 +192,16 @@ const tagBar = tagBarEl
       esc,
       savePhotoTags: (id, categories) =>
         fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { categories })),
-      afterWrite: refreshTagsList,
-      alert: (m) => alert(m),
-      onChange: renderPhotos,
+      afterWrite: async () => {
+        if (isLoggedIn()) await refreshTagsList();
+      },
+      onError: (err) =>
+        isUnauthorized(err)
+          ? expireSession()
+          : showBanner($("dashboard-error"), `Failed to update tags: ${errorText(err)}`),
+      onChange: () => {
+        if (isLoggedIn()) renderPhotos();
+      },
     })
   : { load() {}, reset() {}, isSelected: () => false };
 
@@ -229,6 +301,8 @@ function onAiTagsClick(e) {
 // ---------------------------------------------------------------------------
 // Dashboard
 // ---------------------------------------------------------------------------
+let loadedOnce = false;
+
 export async function loadAdminDashboard() {
   renderAuthNav();
   const loggedIn = isLoggedIn();
@@ -242,6 +316,7 @@ export async function loadAdminDashboard() {
     $("photos-grid").innerHTML = mutedNote("Please sign in above to manage photos, uploads, and collections.");
     return;
   }
+  clearBanner($("dashboard-error"));
   try {
     const [adminPhotos, catalog] = await Promise.all([
       fetchAuthed("/api/admin/photos"),
@@ -255,8 +330,19 @@ export async function loadAdminDashboard() {
     renderCollections();
     renderUploadCollections();
     renderTags(catalogTags);
+    loadedOnce = true;
   } catch (err) {
     console.error("Failed to load dashboard", err);
+    if (isUnauthorized(err)) {
+      expireSession();
+      return;
+    }
+    if (!loadedOnce) for (const id of ["collections-list", "tags-list", "photos-grid"]) $(id).innerHTML = "";
+    showBanner(
+      $("dashboard-error"),
+      `Failed to load dashboard: ${errorText(err)}`,
+      '<button type="button" class="ghost sm" data-action="retry-dashboard">Retry</button>',
+    );
   }
 }
 
@@ -275,7 +361,8 @@ function readUploadGps() {
 }
 
 async function uploadFiles(files) {
-  if (!isLoggedIn()) return;
+  if (uploadModal.busy) return;
+  if (!requireSession()) return;
   const accepted = Array.from(files || []).filter((f) => uploadContentType(f) !== null);
   if (!accepted.length) return;
   const gps = readUploadGps();
@@ -291,28 +378,40 @@ async function uploadFiles(files) {
   if ($("upload-desc").value.trim()) meta.description = $("upload-desc").value;
   if (gps.length) [meta.latitude, meta.longitude] = gps;
   const existing = new Set(photos.map((p) => p.id));
-  $("upload-modal").hidden = false;
-  const list = $("upload-list");
-  list.innerHTML = "";
-  for (const file of accepted) {
-    try {
-      let known = false;
-      await uploadFile(file, (hash) => ((known = existing.has(hash)) ? {} : meta));
-      list.innerHTML += known
-        ? `<p class="upload-ok">✓ ${esc(file.name)} already in gallery; pre-upload metadata not applied</p>`
-        : `<p class="upload-ok">✓ ${esc(file.name)} uploaded</p>`;
-    } catch (err) {
-      list.innerHTML += `<p class="upload-fail">✗ ${esc(file.name)}: ${esc(err.message)}</p>`;
-    }
-  }
+  $("upload-retry").hidden = true;
+  uploadModal.open($("admin-dropzone"));
+  uploadModal.setBusy(true);
+  const r = await batch.run(accepted, meta, existing);
+  uploadModal.setBusy(false);
   $("upload-file-input").value = "";
+  if (r.expired) {
+    expireSession();
+    uploadModal.close();
+    return;
+  }
+  $("upload-retry").hidden = batch.failedCount() === 0;
+  await loadAdminDashboard();
+}
+
+async function retryUploads() {
+  if (uploadModal.busy) return;
+  $("upload-retry").hidden = true;
+  uploadModal.setBusy(true);
+  const r = await batch.retry();
+  uploadModal.setBusy(false);
+  if (r.expired) {
+    expireSession();
+    uploadModal.close();
+    return;
+  }
+  $("upload-retry").hidden = batch.failedCount() === 0;
   await loadAdminDashboard();
 }
 
 // ---------------------------------------------------------------------------
 // Photo metadata
 // ---------------------------------------------------------------------------
-function openMetaModal(id) {
+function openMetaModal(id, opener) {
   const photo = photos.find((p) => p.id === id);
   if (!photo) return;
   editingPhoto = photo;
@@ -326,8 +425,9 @@ function openMetaModal(id) {
     collections.map((c) => `<option value="${esc(c.id)}"${c.id === photo.collectionId ? " selected" : ""}>${esc(c.title)}</option>`).join("");
   renderChips();
   renderAiTags();
+  clearBanner($("meta-error"));
   locationPicker.open();
-  $("meta-modal").hidden = false;
+  metaModal.open(opener);
 }
 
 function commitTagInput() {
@@ -340,43 +440,53 @@ function commitTagInput() {
 
 async function saveMeta(e) {
   e.preventDefault();
-  if (!editingPhoto) return;
+  if (!editingPhoto || $("meta-save").disabled) return;
+  clearBanner($("meta-error"));
   commitTagInput();
   const lat = $("meta-lat").value;
   const lng = $("meta-lng").value;
-  try {
-    await fetchAuthed(`/api/admin/photos/${encodeURIComponent(editingPhoto.id)}`, jsonRequest("PUT", {
-      description: $("meta-desc").value,
-      categories: [...editingTags],
-      collectionId: $("meta-collection").value || null,
-      latitude: lat ? parseFloat(lat) : null,
-      longitude: lng ? parseFloat(lng) : null,
-      ...(aiTouched && { ai_tags: [...pendingAiTags] }),
-    }));
+  const r = await runBusy(
+    $("meta-save"),
+    "Saving\u2026",
+    () =>
+      fetchAuthed(`/api/admin/photos/${encodeURIComponent(editingPhoto.id)}`, jsonRequest("PUT", {
+        description: $("meta-desc").value,
+        categories: [...editingTags],
+        collectionId: $("meta-collection").value || null,
+        latitude: lat ? parseFloat(lat) : null,
+        longitude: lng ? parseFloat(lng) : null,
+        ...(aiTouched && { ai_tags: [...pendingAiTags] }),
+      })),
+    (b) => metaModal.setBusy(b),
+  );
+  if (r.ok) {
     locationPicker.recordSave(lat, lng);
-    $("meta-modal").hidden = true;
-    locationPicker.reset();
+    metaModal.close();
     await loadAdminDashboard();
-  } catch (err) {
-    alert(`Failed to save metadata: ${err.message}`);
-  }
+  } else if (isUnauthorized(r.error)) expireSession();
+  else showBanner($("meta-error"), `Failed to save metadata: ${errorText(r.error)}`);
 }
 
-async function deletePhoto(id) {
+// Runs a delete through the busy-button guard; a 401 expires the session, other errors land in #dashboard-error.
+async function runDelete(control, what, path) {
+  if (control.disabled) return;
+  const r = await runBusy(control, "Deleting\u2026", () => fetchAuthed(path, { method: "DELETE" }));
+  if (r.ok) await loadAdminDashboard();
+  else if (isUnauthorized(r.error)) expireSession();
+  else showBanner($("dashboard-error"), `Failed to delete ${what}: ${errorText(r.error)}`);
+}
+
+async function deletePhoto(id, control) {
+  if (control.disabled) return;
   if (!confirm(`Are you sure you want to delete photo ${id}?`)) return;
-  try {
-    await fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await loadAdminDashboard();
-  } catch (err) {
-    alert(`Failed to delete photo: ${err.message}`);
-  }
+  await runDelete(control, "photo", `/api/admin/photos/${encodeURIComponent(id)}`);
 }
 
 // ---------------------------------------------------------------------------
 // Collections
 // ---------------------------------------------------------------------------
-function openCollectionModal(id = "") {
-  if (!isLoggedIn()) return;
+function openCollectionModal(opener, id = "") {
+  if (!requireSession()) return;
   const c = collections.find((x) => x.id === id);
   $("collection-id").value = id;
   $("collection-title").value = c?.title || "";
@@ -390,7 +500,8 @@ function openCollectionModal(id = "") {
   } else {
     coverChoices = [];
   }
-  $("collection-modal").hidden = false;
+  clearBanner($("collection-error"));
+  collectionModal.open(opener);
 }
 
 function renderCoverPicker() {
@@ -413,29 +524,32 @@ function onCoverPickerClick(e) {
 
 async function saveCollection(e) {
   e.preventDefault();
+  if ($("collection-save").disabled) return;
+  clearBanner($("collection-error"));
   const id = $("collection-id").value;
   const body = { title: $("collection-title").value.trim(), description: $("collection-desc").value.trim() };
   if (id && coverChoices.length) body.coverPhotoId = coverChoice || null;
-  try {
-    await fetchAuthed(
-      id ? `/api/admin/collections/${encodeURIComponent(id)}` : "/api/admin/collections",
-      jsonRequest(id ? "PUT" : "POST", body),
-    );
-    $("collection-modal").hidden = true;
+  const r = await runBusy(
+    $("collection-save"),
+    "Saving\u2026",
+    () =>
+      fetchAuthed(
+        id ? `/api/admin/collections/${encodeURIComponent(id)}` : "/api/admin/collections",
+        jsonRequest(id ? "PUT" : "POST", body),
+      ),
+    (b) => collectionModal.setBusy(b),
+  );
+  if (r.ok) {
+    collectionModal.close();
     await loadAdminDashboard();
-  } catch (err) {
-    alert(`Failed to save collection: ${err.message}`);
-  }
+  } else if (isUnauthorized(r.error)) expireSession();
+  else showBanner($("collection-error"), `Failed to save collection: ${errorText(r.error)}`);
 }
 
-async function deleteCollection(id) {
+async function deleteCollection(id, control) {
+  if (control.disabled) return;
   if (!confirm("Delete this collection?")) return;
-  try {
-    await fetchAuthed(`/api/admin/collections/${encodeURIComponent(id)}`, { method: "DELETE" });
-    await loadAdminDashboard();
-  } catch (err) {
-    alert(`Failed to delete collection: ${err.message}`);
-  }
+  await runDelete(control, "collection", `/api/admin/collections/${encodeURIComponent(id)}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -450,13 +564,14 @@ function tagMergeTarget(old, norm) {
   return key === foldTag(old) ? null : catalogTags.find((t) => foldTag(t.name) === key) || null;
 }
 
-function openTagRename(name) {
-  if (!isLoggedIn()) return;
+function openTagRename(name, opener) {
+  if (!requireSession()) return;
   $("tag-rename-title").textContent = `Rename tag "${name}"`;
   $("tag-rename-old").value = name;
   $("tag-rename-input").value = name;
   updateTagRenameMerge();
-  $("tag-rename-modal").hidden = false;
+  clearBanner($("tag-rename-error"));
+  tagRenameModal.open(opener);
 }
 
 function updateTagRenameMerge() {
@@ -471,31 +586,33 @@ function updateTagRenameMerge() {
 
 async function submitTagRename(e) {
   e.preventDefault();
+  if ($("tag-rename-save").disabled) return;
   const old = $("tag-rename-old").value;
   const norm = normTagInput($("tag-rename-input").value);
   if (!norm || norm === old) {
-    $("tag-rename-modal").hidden = true;
+    tagRenameModal.close();
     return;
   }
+  clearBanner($("tag-rename-error"));
   const target = tagMergeTarget(old, norm);
-  try {
-    await fetchAuthed(`/api/admin/tags/${encodeURIComponent(old)}`, jsonRequest("PUT", { newName: target ? target.name : norm }));
-    $("tag-rename-modal").hidden = true;
+  const r = await runBusy(
+    $("tag-rename-save"),
+    "Saving\u2026",
+    () => fetchAuthed(`/api/admin/tags/${encodeURIComponent(old)}`, jsonRequest("PUT", { newName: target ? target.name : norm })),
+    (b) => tagRenameModal.setBusy(b),
+  );
+  if (r.ok) {
+    tagRenameModal.close();
     await loadAdminDashboard();
-  } catch (err) {
-    alert(`Failed to rename tag: ${err.message}`);
-  }
+  } else if (isUnauthorized(r.error)) expireSession();
+  else showBanner($("tag-rename-error"), `Failed to rename tag: ${errorText(r.error)}`);
 }
 
-async function deleteTag(name) {
-  if (!isLoggedIn()) return;
+async function deleteTag(name, control) {
+  if (!requireSession()) return;
+  if (control.disabled) return;
   if (!confirm(`Remove tag "${name}" from all photos? (Photos are kept; #hashtags in descriptions stay.)`)) return;
-  try {
-    await fetchAuthed(`/api/admin/tags/${encodeURIComponent(name)}`, { method: "DELETE" });
-    await loadAdminDashboard();
-  } catch (err) {
-    alert(`Failed to delete tag: ${err.message}`);
-  }
+  await runDelete(control, "tag", `/api/admin/tags/${encodeURIComponent(name)}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -516,7 +633,7 @@ function onTagEntry(inputId, commit) {
 function delegate(id, handlers) {
   $(id).addEventListener("click", (e) => {
     const control = e.target.closest("[data-action]");
-    if (control) handlers[control.dataset.action]?.(control.dataset);
+    if (control) handlers[control.dataset.action]?.(control.dataset, control);
   });
 }
 
@@ -529,16 +646,19 @@ delegate("auth-nav", {
   },
 });
 delegate("photos-grid", {
-  "edit-photo": (d) => openMetaModal(d.id),
-  "delete-photo": (d) => deletePhoto(d.id),
+  "edit-photo": (d, c) => openMetaModal(d.id, c),
+  "delete-photo": (d, c) => deletePhoto(d.id, c),
 });
 delegate("collections-list", {
-  "edit-collection": (d) => openCollectionModal(d.id),
-  "delete-collection": (d) => deleteCollection(d.id),
+  "edit-collection": (d, c) => openCollectionModal(c, d.id),
+  "delete-collection": (d, c) => deleteCollection(d.id, c),
 });
 delegate("tags-list", {
-  "rename-tag": (d) => openTagRename(d.name),
-  "delete-tag": (d) => deleteTag(d.name),
+  "rename-tag": (d, c) => openTagRename(d.name, c),
+  "delete-tag": (d, c) => deleteTag(d.name, c),
+});
+delegate("dashboard-error", {
+  "retry-dashboard": () => loadAdminDashboard(),
 });
 $("meta-ai-tags-section").addEventListener("click", onAiTagsClick);
 delegate("meta-chips", {
@@ -557,29 +677,27 @@ delegate("upload-chips", {
 onTagEntry("upload-tag-input", commitUploadTag);
 $("upload-meta-clear").addEventListener("click", clearUploadMeta);
 
-$("admin-dropzone").addEventListener("click", () => isLoggedIn() && $("upload-file-input").click());
+$("admin-dropzone").addEventListener("click", () => requireSession() && $("upload-file-input").click());
+$("admin-dropzone").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  e.preventDefault();
+  if (requireSession()) $("upload-file-input").click();
+});
+$("upload-retry").addEventListener("click", retryUploads);
 $("upload-file-input").addEventListener("change", () => {
   const input = $("upload-file-input");
   const files = Array.from(input.files || []);
   input.value = "";
   uploadFiles(files);
 });
-$("btn-new-collection").addEventListener("click", () => openCollectionModal());
+$("btn-new-collection").addEventListener("click", () => openCollectionModal($("btn-new-collection")));
 
 onTagEntry("meta-tag-input", commitTagInput);
 $("meta-form").addEventListener("submit", saveMeta);
 $("collection-form").addEventListener("submit", saveCollection);
-$("meta-cancel").addEventListener("click", () => {
-  locationPicker.reset();
-  $("meta-modal").hidden = true;
-});
-$("collection-cancel").addEventListener("click", () => ($("collection-modal").hidden = true));
-$("upload-close").addEventListener("click", () => ($("upload-modal").hidden = true));
-// Optional chaining: the e2e fake DOM may lack the tag-rename ids.
 $("collection-cover-picker")?.addEventListener("click", onCoverPickerClick);
 $("tag-rename-form")?.addEventListener("submit", submitTagRename);
 $("tag-rename-input")?.addEventListener("input", updateTagRenameMerge);
-$("tag-rename-cancel")?.addEventListener("click", () => ($("tag-rename-modal").hidden = true));
 
 let dragDepth = 0;
 window.addEventListener("dragenter", (e) => {
@@ -598,7 +716,6 @@ window.addEventListener("drop", (e) => {
   e.preventDefault();
   dragDepth = 0;
   $("drag-drop-overlay").hidden = true;
-  if (!isLoggedIn()) return;
   uploadFiles(e.dataTransfer?.files || []);
 });
 

@@ -412,3 +412,67 @@ test("admin-batch-tagging #12: admin.css styles the tag bar, selection and tile 
   // AND the bare [hidden] rule is still present
   assert.match(css, /(^|[\s,}/])\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/);
 });
+
+test("admin-ux-wiring #1: index.html carries the dialog roles, banners, retry button and keyboard-reachable dropzone", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN each modal's opening tag is read
+  const modals = { "upload-modal": "upload-modal-title", "meta-modal": "meta-modal-title", "collection-modal": "collection-modal-title", "tag-rename-modal": "tag-rename-title" };
+  for (const [id, title] of Object.entries(modals)) {
+    // THEN it is a labelled modal dialog
+    const tag = openingTag(html, id)?.tag ?? "";
+    assert.match(tag, /\brole="dialog"/, `${id} role`);
+    assert.match(tag, /\baria-modal="true"/, `${id} aria-modal`);
+    assert.match(tag, new RegExp(`\\baria-labelledby="${title}"`), `${id} aria-labelledby`);
+    assert.ok(openingTag(html, title), `#${title} exists`);
+  }
+  assert.ok(html.includes('<h3 id="upload-modal-title" tabindex="-1">Uploading Photos</h3>'));
+  assert.ok(html.includes('<button type="button" id="upload-retry" class="ghost" hidden>Retry failed</button>'));
+  assert.ok(html.includes('<h3 id="meta-modal-title">Edit Photo Metadata</h3>'));
+  assert.ok(html.includes('<button type="submit" id="meta-save" class="primary">Save Changes</button>'));
+  assert.ok(html.includes('<button type="submit" id="collection-save" class="primary">Save</button>'));
+  // AND every banner is a hidden alert region in the right container
+  const banner = (id) => `<div id="${id}" class="admin-banner admin-banner-error" role="alert" hidden></div>`;
+  for (const id of ["meta-error", "collection-error", "tag-rename-error", "dashboard-error"]) assert.ok(html.includes(banner(id)), id);
+  assert.match(html, /<main[^>]*id="admin-app"[^>]*>\s*<div id="dashboard-error"/);
+  for (const [form, id] of [["meta-form", "meta-error"], ["collection-form", "collection-error"], ["tag-rename-form", "tag-rename-error"]]) {
+    assert.match(html, new RegExp(`<form id="${form}">\\s*<div id="${id}"`), `${id} first in ${form}`);
+  }
+  // AND the dropzone is a focusable button and keeps its hint
+  const zone = openingTag(html, "admin-dropzone").tag;
+  assert.match(zone, /role="button"/);
+  assert.match(zone, /tabindex="0"/);
+  assert.match(zone, /aria-label="Upload photos"/);
+  assert.ok(enclosed(html, "admin-dropzone", "</section>").includes("Supports JPEG, PNG, WebP, AVIF"));
+});
+
+test("admin-ux-wiring #2: admin.css has the focus, disabled, status, banner and token rules", () => {
+  // GIVEN the admin stylesheet without comments
+  const css = read("admin.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
+  const rule = (sel) => rules.find((r) => r.sel.split(",").map((x) => x.trim()).includes(sel));
+  const body = (sel) => rule(sel)?.body ?? "";
+  // THEN the global rules exist
+  assert.match(css, /(^|[\s,}/])\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}/);
+  assert.match(body(":focus-visible"), /outline:\s*2px solid var\(--primary\)/);
+  assert.match(body(":focus-visible"), /outline-offset:\s*2px/);
+  assert.doesNotMatch(css, /outline:\s*(none|0)\b/);
+  assert.match(body("button:disabled"), /opacity:\s*0\.55/);
+  assert.match(body("button:disabled"), /cursor:\s*not-allowed/);
+  assert.match(body(".photo-status"), /height:\s*180px/);
+  assert.match(body('.photo-card[data-status="error"] .photo-status'), /var\(--danger\)/);
+  assert.match(body('.photo-card[data-status="pending"] .photo-status'), /var\(--fg-muted\)/);
+  assert.match(body(".upload-ok"), /var\(--success\)/);
+  assert.match(body(".upload-fail"), /var\(--danger\)/);
+  assert.match(body(".upload-pending"), /var\(--fg-muted\)/);
+  assert.match(body("#tags-list"), /display:\s*flex/);
+  assert.match(body("#tags-list"), /flex-wrap:\s*wrap/);
+  assert.match(body("#tags-list"), /gap:\s*0\.4rem/);
+  assert.ok(rule(".tag-item"), ".tag-item rule exists");
+  assert.doesNotMatch(body(".tag-item"), /margin/);
+  assert.match(body(".cover-option.is-selected"), /border-color:\s*var\(--primary\)/);
+  assert.doesNotMatch(css, /var\(--accent/);
+  assert.ok(rule(".admin-banner"), ".admin-banner rule exists");
+  assert.match(body(".admin-banner-error"), /var\(--danger\)/);
+  assert.match(body(".field input:focus"), /border-color/);
+});

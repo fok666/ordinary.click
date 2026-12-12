@@ -54,6 +54,8 @@ const IDS = [
   "tag-rename-merge-warning", "tag-rename-cancel", "tag-rename-save",
   "upload-categories", "upload-chips", "upload-tag-input", "upload-collection", "upload-desc",
   "upload-lat", "upload-lng", "upload-meta-clear", "tag-bar",
+  "dashboard-error", "meta-error", "collection-error", "tag-rename-error", "upload-retry",
+  "upload-modal-title", "meta-modal-title", "meta-save", "collection-save",
 ];
 
 let saved;
@@ -468,6 +470,26 @@ test("admin-tags-e2e #3: renaming minimal to STREET merges into the canonical st
   const tags = await catalogTags();
   assert.equal(tags.find((t) => t.name === "street")?.count, 2);
   assert.ok(!tags.some((t) => t.name === "minimal"), "no minimal in catalog");
+});
+
+test("admin-ux-wiring-e2e #32: a rename the dev server rejects with 400 lands in #tag-rename-error", async () => {
+  // GIVEN the real dev server, a signed-in admin.js and the rename modal opened for minimal
+  await signIn();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "minimal")), "minimal tag");
+  clickTag("rename-tag", "minimal");
+
+  // WHEN "!!!" is submitted
+  submitRename("!!!");
+
+  // THEN the banner names the 400, the modal stays open with the typed text and the server is unchanged
+  await eventually(() => {
+    assert.equal(els["tag-rename-error"].hidden, false);
+    assert.equal(els["tag-rename-error"].innerHTML, "Failed to rename tag: 400 Bad Request");
+  }, "rename error banner");
+  assert.equal(els["tag-rename-modal"].hidden, false);
+  assert.equal(els["tag-rename-input"].value, "!!!");
+  assert.deepEqual(alerts, []);
+  assert.deepEqual((await adminPhoto("mock_photo_4")).categories, ["street", "minimal"]);
 });
 
 test("admin-tags-e2e #4: deleting nature strips it from photos and keeps descriptions", async () => {

@@ -414,7 +414,6 @@ main.admin-main {
 }
 
 .field input:focus, .field textarea:focus, .field select:focus {
-  outline: none;
   border-color: var(--primary);
 }
 
@@ -515,7 +514,6 @@ main.admin-main {
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  margin: 0 0.5rem 0.4rem 0;
 }
 
 #tag-rename-merge-warning {
@@ -547,7 +545,7 @@ main.admin-main {
 }
 
 .cover-option.is-selected {
-  border-color: var(--accent, currentColor);
+  border-color: var(--primary);
 }
 
 .cover-picker-empty {
@@ -668,4 +666,63 @@ main.admin-main {
 
 .recent-loc-chip:hover {
   border-color: var(--primary);
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.photo-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 180px;
+  padding: 0.5rem;
+  text-align: center;
+  background: var(--bg);
+}
+
+.photo-card[data-status="error"] .photo-status {
+  color: var(--danger);
+}
+
+.photo-card[data-status="pending"] .photo-status {
+  color: var(--fg-muted);
+}
+
+.upload-ok {
+  color: var(--success);
+}
+
+.upload-fail {
+  color: var(--danger);
+}
+
+.upload-pending {
+  color: var(--fg-muted);
+}
+
+#tags-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.admin-banner {
+  padding: 0.6rem 0.9rem;
+  margin-bottom: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.admin-banner-error {
+  border-color: var(--danger);
+  color: var(--danger);
 }
