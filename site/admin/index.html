@@ -24,6 +24,7 @@
   </header>
 
   <main class="admin-main" id="admin-app">
+    <div id="dashboard-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
     <!-- Upload Section -->
     <section class="admin-card" id="upload-section">
       <h2>📤 Upload Photos</h2>
@@ -47,7 +48,7 @@
         </div>
         <button type="button" id="upload-meta-clear" class="ghost sm">Clear</button>
       </div>
-      <div class="dropzone" id="admin-dropzone">
+      <div class="dropzone" id="admin-dropzone" role="button" tabindex="0" aria-label="Upload photos">
         <div class="icon">🖼️</div>
         <p><strong>Drag & drop images here</strong> or click to browse</p>
         <p style="font-size: 0.85rem; color: var(--fg-muted); margin-top: 0.25rem;">Supports JPEG, PNG, WebP, AVIF</p>
@@ -80,21 +81,23 @@
   </main>
 
   <!-- Upload Progress Modal -->
-  <div id="upload-modal" class="modal" hidden>
+  <div id="upload-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title" hidden>
     <div class="modal-card">
-      <h3>Uploading Photos</h3>
+      <h3 id="upload-modal-title" tabindex="-1">Uploading Photos</h3>
       <div id="upload-list"></div>
       <div class="modal-actions">
+        <button type="button" id="upload-retry" class="ghost" hidden>Retry failed</button>
         <button type="button" id="upload-close" class="primary">Close</button>
       </div>
     </div>
   </div>
 
   <!-- Edit Photo Metadata Modal -->
-  <div id="meta-modal" class="modal" hidden>
+  <div id="meta-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="meta-modal-title" hidden>
     <div class="modal-card">
-      <h3>Edit Photo Metadata</h3>
+      <h3 id="meta-modal-title">Edit Photo Metadata</h3>
       <form id="meta-form">
+        <div id="meta-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
         <input type="hidden" id="meta-id" />
         <label class="field">Description
           <textarea id="meta-desc" rows="3" maxlength="2000" placeholder="Photo caption or story (#hashtags automatically become tags)"></textarea>
@@ -136,17 +139,18 @@
         </div>
         <div class="modal-actions">
           <button type="button" id="meta-cancel" class="ghost">Cancel</button>
-          <button type="submit" class="primary">Save Changes</button>
+          <button type="submit" id="meta-save" class="primary">Save Changes</button>
         </div>
       </form>
     </div>
   </div>
 
   <!-- Collection Modal -->
-  <div id="collection-modal" class="modal" hidden>
+  <div id="collection-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="collection-modal-title" hidden>
     <div class="modal-card">
       <h3 id="collection-modal-title">New Collection</h3>
       <form id="collection-form">
+        <div id="collection-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
         <input type="hidden" id="collection-id" />
         <label class="field">Title
           <input type="text" id="collection-title" maxlength="120" required placeholder="e.g. Summer Travels" />
@@ -160,17 +164,18 @@
         </div>
         <div class="modal-actions">
           <button type="button" id="collection-cancel" class="ghost">Cancel</button>
-          <button type="submit" class="primary">Save</button>
+          <button type="submit" id="collection-save" class="primary">Save</button>
         </div>
       </form>
     </div>
   </div>
 
   <!-- Tag Rename / Merge Modal -->
-  <div id="tag-rename-modal" class="modal" hidden>
+  <div id="tag-rename-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="tag-rename-title" hidden>
     <div class="modal-card">
       <h3 id="tag-rename-title"></h3>
       <form id="tag-rename-form">
+        <div id="tag-rename-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
         <input type="hidden" id="tag-rename-old" />
         <label class="field">New name
           <input type="text" id="tag-rename-input" maxlength="64" />

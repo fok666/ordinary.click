@@ -437,3 +437,43 @@ test("handleAuthRedirect alerts without calling the token endpoint when the PKCE
   assert.equal(env.local.getItem("oc.tokens"), null);
   assert.equal(handled, true);
 });
+
+test("fetchJSON rejects with the exact message and the numeric status", async () => {
+  // GIVEN an endpoint answering 500 Internal Server Error
+  installFakes({
+    routes: { "/api/catalog?t=1": jsonResponse({}, 500, "Internal Server Error") },
+  });
+
+  // WHEN fetchJSON is awaited
+  // THEN it rejects with the unchanged message and the status as a number
+  await assert.rejects(
+    () => auth.fetchJSON("/api/catalog?t=1"),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.equal(err.message, "500 Internal Server Error");
+      assert.equal(err.status, 500);
+      return true;
+    },
+  );
+});
+
+test("fetchAuthed rejects with the numeric status 401 when the API answers unauthorized", async () => {
+  // GIVEN a stored id token and an admin endpoint answering 401 with an empty statusText (HTTP/2)
+  installFakes({
+    routes: { "/api/admin/photos": jsonResponse({}, 401, "") },
+  });
+  env.local.setItem("oc.tokens", JSON.stringify({ id_token: "tok" }));
+
+  // WHEN fetchAuthed is awaited
+  // THEN it rejects with an Error carrying status 401 as a number and a message starting with 401
+  await assert.rejects(
+    () => auth.fetchAuthed("/api/admin/photos"),
+    (err) => {
+      assert.ok(err instanceof Error);
+      assert.equal(typeof err.status, "number");
+      assert.equal(err.status, 401);
+      assert.ok(err.message.startsWith("401"), `message was: ${err.message}`);
+      return true;
+    },
+  );
+});

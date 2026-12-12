@@ -58,7 +58,11 @@ async function pkcePair() {
 export async function fetchJSON(path, opts = {}) {
   const headers = { accept: "application/json", ...(opts.headers || {}) };
   const res = await fetch(path, { ...opts, headers });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    const err = new Error(`${res.status} ${res.statusText}`);
+    err.status = res.status;
+    throw err;
+  }
   return res.status === 204 ? null : res.json();
 }
 

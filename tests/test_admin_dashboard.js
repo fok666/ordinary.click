@@ -115,6 +115,7 @@ class FakeEl {
     this.dataset = {};
     this.listeners = {};
     this.clickCalls = 0;
+    this.disabled = false;
   }
 
   get innerHTML() {
@@ -167,7 +168,9 @@ class FakeEl {
     this.clickCalls += 1;
   }
 
-  focus() {}
+  focus() {
+    document.activeElement = this;
+  }
   setAttribute() {}
   removeAttribute() {}
   reset() {}
@@ -192,6 +195,9 @@ function controlFromTag(tagName, attrs) {
     getAttribute: (n) => (n in attrs ? attrs[n] : null),
     closest: (sel) => (/^\[data-action/.test(sel) ? control : null),
     parentElement: null,
+    disabled: false,
+    textContent: "",
+    focus: () => (document.activeElement = control),
   };
   return control;
 }
@@ -216,7 +222,7 @@ function mustFind(html, action, id) {
 
 // Cards in #photos-grid: { id, html } in document order.
 function photoCards(html) {
-  const re = /<div class="photo-card(?: selected)?" data-id="([^"]*)">/g;
+  const re = /<div class="photo-card(?: selected)?" data-id="([^"]*)"(?: data-status="[^"]*")?>/g;
   const hits = [...html.matchAll(re)];
   return hits.map((m, i) => ({
     id: unescapeHtml(m[1]),
@@ -235,6 +241,21 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   const els = {};
   const add = (id, opts) => (els[id] = new FakeEl(id, opts));
   add("auth-nav");
+  // #auth-nav's Sign in control, as a DOM element a focus() could land on.
+  els["auth-nav"].querySelector = (sel) => {
+    const control = /data-action="login"/.test(sel) ? findControl(els["auth-nav"].innerHTML, "login") : null;
+    if (control) control.focus = () => (document.activeElement = control);
+    return control;
+  };
+  add("dashboard-error", { hidden: true });
+  add("meta-error", { hidden: true });
+  add("collection-error", { hidden: true });
+  add("tag-rename-error", { hidden: true });
+  add("upload-retry", { hidden: true });
+  add("upload-modal-title");
+  add("meta-modal-title");
+  add("meta-save", { text: "Save Changes" });
+  add("collection-save", { text: "Save" });
   // Controls start in the state opposite to what the dashboard must set, so the test sees the toggle.
   for (const id of CONTROL_IDS) add(id, { hidden: signedIn });
   add("upload-status");
@@ -727,6 +748,8 @@ test("admin-dashboard #7: ready:false cards have no image, a status line and a d
     const del = mustFind(card.html, "delete-photo", card.id);
     assert.equal(del.tagName, "BUTTON");
   }
+  assert.ok(cards[0].html.startsWith(`<div class="photo-card" data-id="${ID_2}" data-status="pending">`));
+  assert.ok(cards[1].html.startsWith(`<div class="photo-card" data-id="${ID_3}" data-status="error">`));
   assert.match(cards[0].html, /<p class="photo-status">[^<]*Pending processing/);
   assert.match(cards[1].html, /<p class="photo-status">[^<]*cannot identify image file/);
   // AND the processed card shows its thumbnail
@@ -1203,7 +1226,7 @@ test("admin-dashboard #39: saving after cancelling and reopening without touchin
   assert.ok(!("ai_tags" in body));
 });
 
-test("admin-dashboard #38: a failed save alerts, keeps the modal open and keeps the staged AI state", async () => {
+test("admin-dashboard #38: a failed save shows an inline banner, keeps the modal open and keeps the staged AI state", async () => {
   // GIVEN the modal is open with ai_tags conifer and pine, "pine" approved, and the PUT answering 500
   await openAiModal(["conifer", "pine"], ["nature"], {
     [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
@@ -1214,8 +1237,10 @@ test("admin-dashboard #38: a failed save alerts, keeps the modal open and keeps 
   el("meta-form").dispatch("submit");
   await settle();
 
-  // THEN one alert names the failure and the modal stays open with its staged state
-  assert.deepEqual(env.alertCalls, ["Failed to save metadata: 500 Internal Server Error"]);
+  // THEN #meta-error names the failure, no alert fires and the modal stays open with its staged state
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("meta-error").hidden, false);
+  assert.equal(el("meta-error").innerHTML, "Failed to save metadata: 500 Internal Server Error");
   assert.equal(el("meta-modal").hidden, false);
   assert.deepEqual(chipLabels(), ["nature", "pine"]);
   assert.deepEqual(aiChipTags(), ["conifer"]);
@@ -1582,7 +1607,7 @@ test("admin-dashboard #47: Cancel closes the rename modal without a request", as
   assert.deepEqual(tagCalls(), []);
 });
 
-test("admin-dashboard #48: a rejected rename alerts, keeps the modal open and keeps the views rendered", async () => {
+test("admin-dashboard #48: a rejected rename shows an inline banner, keeps the modal open and keeps the views rendered", async () => {
   // GIVEN the rename modal open for "nature" with "---" typed and the server answering 400
   await openRename(NATURE_ONE, NATURE_ONE_TAGS, "nature", {
     "PUT /api/admin/tags/nature": () => jsonResponse({ error: "invalid category name(s)" }, 400, "Bad Request"),
@@ -1592,8 +1617,10 @@ test("admin-dashboard #48: a rejected rename alerts, keeps the modal open and ke
   // WHEN the form is submitted
   await submitRename();
 
-  // THEN one alert names the failure, the modal stays open and the tag list and photo grid stay rendered
-  assert.deepEqual(env.alertCalls, ["Failed to rename tag: 400 Bad Request"]);
+  // THEN #tag-rename-error names the failure, no alert fires, the modal stays open and the tag list and photo grid stay rendered
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("tag-rename-error").hidden, false);
+  assert.equal(el("tag-rename-error").innerHTML, "Failed to rename tag: 400 Bad Request");
   assert.equal(el("tag-rename-modal").hidden, false);
   assert.ok(hasNamedControl(el("tags-list").innerHTML, "rename-tag", "nature"));
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
@@ -1697,7 +1724,7 @@ test("admin-dashboard #55: declining the delete-tag confirmation sends no DELETE
   assert.deepEqual(tagCalls("DELETE"), []);
 });
 
-test("admin-dashboard #56: a failed Delete alerts and leaves the views rendered", async () => {
+test("admin-dashboard #56: a failed Delete shows a dashboard banner and leaves the views rendered", async () => {
   // GIVEN a stored tag "nature", an accepting confirm and the server answering 500
   await bootTags(NATURE_ONE, NATURE_ONE_TAGS, {
     "DELETE /api/admin/tags/nature": () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
@@ -1706,8 +1733,10 @@ test("admin-dashboard #56: a failed Delete alerts and leaves the views rendered"
   // WHEN its delete-tag control is clicked
   await clickTagControl("delete-tag", "nature");
 
-  // THEN one alert names the failure and the tag list and photo grid stay rendered
-  assert.deepEqual(env.alertCalls, ["Failed to delete tag: 500 Internal Server Error"]);
+  // THEN #dashboard-error names the failure, no alert fires and the tag list and photo grid stay rendered
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to delete tag: 500 Internal Server Error");
   assert.ok(hasNamedControl(el("tags-list").innerHTML, "delete-tag", "nature"));
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
 });
@@ -1954,7 +1983,7 @@ test("admin-dashboard #69: saving a collection with an empty picker omits coverP
   assert.equal(el("collection-modal").hidden, true);
 });
 
-test("admin-dashboard #70: a failed collection save alerts and keeps the modal open", async () => {
+test("admin-dashboard #70: a failed collection save shows an inline banner and keeps the modal open", async () => {
   // GIVEN the modal open for aabbccdd and a server answering the PUT with 500
   await bootSummer([PHOTO_B, PHOTO_A], SUMMER, {
     [`PUT /api/admin/collections/${SUMMER.id}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
@@ -1964,8 +1993,9 @@ test("admin-dashboard #70: a failed collection save alerts and keeps the modal o
   el("collection-form").dispatch("submit");
   await settle();
 
-  // THEN one alert names the failure and the modal stays open
-  assert.deepEqual(env.alertCalls, ["Failed to save collection: 500 Internal Server Error"]);
+  // THEN #collection-error names the failure, no alert fires and the modal stays open
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("collection-error").innerHTML, "Failed to save collection: 500 Internal Server Error");
   assert.equal(el("collection-modal").hidden, false);
 });
 
@@ -2813,7 +2843,7 @@ test("admin-location-modal #9: saving without touching the location keeps the co
   assert.equal(env.local.getItem(RECENTS_KEY), recents);
 });
 
-test("admin-location-modal #10: a rejected save alerts, keeps the modal open and records no recent location", async () => {
+test("admin-location-modal #10: a rejected save shows an inline banner, keeps the modal open and records no recent location", async () => {
   // GIVEN empty recents, the modal open for a photo without coordinates and the PUT answering 500
   await openLocationModal({
     photos: [photo(ID_A, PINE)],
@@ -2826,8 +2856,9 @@ test("admin-location-modal #10: a rejected save alerts, keeps the modal open and
   typeInto("meta-lng", "8.5417");
   await submitMeta();
 
-  // THEN one alert was raised, the modal stays open and the recents are still empty
-  assert.equal(env.alertCalls.length, 1);
+  // THEN a banner (not an alert) reports it, the modal stays open and the recents are still empty
+  assert.equal(env.alertCalls.length, 0);
+  assert.equal(el("meta-error").hidden, false);
   assert.equal(el("meta-modal").hidden, false);
   assert.equal(env.local.getItem(RECENTS_KEY), "[]");
 });
@@ -2945,7 +2976,7 @@ function cardOf(id) {
   return card;
 }
 
-const cardOpening = (id) => /^<div class="[^"]*" data-id="[^"]*">/.exec(cardOf(id).html)?.[0];
+const cardOpening = (id) => /^<div class="[^"]*" data-id="[^"]*"(?: data-status="[^"]*")?>/.exec(cardOf(id).html)?.[0];
 
 // Tile tag names rendered in a card, in order.
 const tileTagNames = (id) => [...cardOf(id).html.matchAll(/<span class="tile-tag" data-name="([^"]*)"/g)].map((m) => unescapeHtml(m[1]));
@@ -3129,7 +3160,7 @@ test("admin-batch-tagging #6: painting a chip PUTs only {categories} for changed
   assert.ok(el("tags-list").innerHTML.includes("#Nature (2)"));
 });
 
-test("admin-batch-tagging #7: a paint stops at the first failed PUT, alerts, keeps the selection and still refreshes the catalog", async () => {
+test("admin-batch-tagging #7: a paint stops at the first failed PUT, banners, keeps the selection and still refreshes the catalog", async () => {
   // GIVEN three untagged photos, a Nature chip added with nothing selected, then all three selected
   const server = makeServer({ photos: [photo(ID_1), photo(ID_2), photo(ID_3)], tags: [] });
   await bootSignedIn(server, {
@@ -3150,8 +3181,9 @@ test("admin-batch-tagging #7: a paint stops at the first failed PUT, alerts, kee
   const second = indexOfLast((c) => c.method === "PUT" && c.url === `/api/admin/photos/${ID_2}`);
   assert.ok(first >= 0 && second > first, "PUT ID_1 precedes PUT ID_2");
   assert.equal(calls("PUT", `/api/admin/photos/${ID_3}`).length, 0);
-  // AND one alert names the failure
-  assert.deepEqual(env.alertCalls, ["Tag update failed: 500 Internal Server Error"]);
+  // AND #dashboard-error names the failure and no alert fires
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to update tags: 500 Internal Server Error");
   // AND the catalog was refreshed once more because one PUT succeeded
   assert.equal(calls("GET", CATALOG_URL).length, 2);
   // AND the bar is idle, all three cards stay selected, ID_1 shows Nature and the chip is partial
@@ -3262,4 +3294,762 @@ test("admin-batch-tagging #13: without #tag-bar in the DOM the cards still rende
   assert.equal(cardOpening(ID_1), `<div class="photo-card" data-id="${ID_1}">`);
   assert.ok(cardOf(ID_1).html.includes(SELECT_BOX_HTML));
   assert.ok(cardOf(ID_1).html.includes('<span class="tile-tag" data-name="Nature"'));
+});
+
+// ---------------------------------------------------------------------------
+// admin-ux-wiring: dialogs, banners, session expiry, busy controls, batch uploads
+// ---------------------------------------------------------------------------
+const SESSION_MSG = "Session expired. Please sign in again.";
+const ISE = () => jsonResponse({ error: "boom" }, 500, "Internal Server Error");
+const UNAUTH = () => jsonResponse({ error: "unauthorized" }, 401, "");
+const EXPIRED_TOKEN = makeJwt({ email: "owner@example.com", exp: NOW_S - 3600 });
+const expireStoredToken = () => env.local.setItem("oc.tokens", JSON.stringify({ id_token: EXPIRED_TOKEN }));
+const adminRequests = () => env.calls.filter((c) => c.url.startsWith("/api/admin/"));
+const NATURE_STORED = photo(ID_A, { categories: ["nature"], tags: ["nature"] });
+const WIRING_TAGS = [{ name: "nature", count: 1 }];
+const escapeKey = (id) => el(id).dispatch("keydown", { key: "Escape" });
+
+// A delegated-click control that records focus and busy state like a real <button>.
+function control(action, attrs, text) {
+  const c = controlFromTag("button", { "data-action": action, ...attrs });
+  c.textContent = text;
+  return c;
+}
+
+const clickGrid = (c) => el("photos-grid").dispatch("click", { target: c });
+const signInFocused = () => document.activeElement?.dataset?.action === "login";
+const assertSessionExpired = () => {
+  assert.equal(env.local.getItem("oc.tokens"), null);
+  assert.match(el("auth-nav").innerHTML, /data-action="login"[^>]*>Sign in</);
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, SESSION_MSG);
+};
+
+async function bootWiring(extra = {}, opts = {}) {
+  const server = makeServer({ photos: [NATURE_STORED], tags: WIRING_TAGS, collections: [{ id: "c_alps", title: "Alps", count: 1 }] });
+  await bootSignedIn(server, extra, opts);
+  return server;
+}
+
+// S3 uploads held until the test resolves them, one deferred per file name.
+function heldUploads(names, state = {}) {
+  const held = Object.fromEntries(names.map((n) => [n, deferred()]));
+  const routes = {
+    ...uploadRoutes(),
+    [`POST ${S3_URL}`]: (init) => {
+      const name = init.body.get("file").name;
+      return state.release?.includes(name) ? noContent() : held[name].promise;
+    },
+  };
+  return { held, routes };
+}
+
+async function selectFiles(files) {
+  const input = el("upload-file-input");
+  input.files = files;
+  input.value = "C:\\fakepath\\x.jpg";
+  input.dispatch("change");
+  await flush(60);
+}
+
+test("admin-ux-wiring #3: the Edit control opens #meta-modal with focus in #meta-desc", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] }));
+  clickGrid(control("edit-photo", { "data-id": ID_A }, "Edit"));
+  await settle();
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(document.activeElement, el("meta-desc"));
+});
+
+test("admin-ux-wiring #4: Escape closes #meta-modal, resets the picker and returns focus to the Edit control", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] }));
+  const edit = control("edit-photo", { "data-id": ID_A }, "Edit");
+  clickGrid(edit);
+  await settle();
+  escapeKey("meta-modal");
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-location-map").hidden, true);
+  assert.equal(el("meta-location-results").innerHTML, "");
+  assert.equal(document.activeElement, edit);
+});
+
+test("admin-ux-wiring #5: the collection modal focuses its title and Escape returns focus to #btn-new-collection", async () => {
+  await bootWiring();
+  el("btn-new-collection").dispatch("click");
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(document.activeElement, el("collection-title"));
+  escapeKey("collection-modal");
+  assert.equal(el("collection-modal").hidden, true);
+  assert.equal(document.activeElement, el("btn-new-collection"));
+});
+
+test("admin-ux-wiring #6: the rename modal focuses its input and Escape returns focus to the Rename control", async () => {
+  await bootWiring();
+  const rename = control("rename-tag", { "data-name": "nature" }, "Rename");
+  el("tags-list").dispatch("click", { target: rename });
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(document.activeElement, el("tag-rename-input"));
+  escapeKey("tag-rename-modal");
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.equal(document.activeElement, rename);
+});
+
+test("admin-ux-wiring #7: #upload-modal ignores Escape and Close during a batch, then closes to the dropzone", async () => {
+  const { held, routes } = heldUploads(["sunset.jpg"]);
+  await bootWiring(routes);
+  await selectFiles([jpg("s", "sunset.jpg")]);
+  assert.equal(document.activeElement, el("upload-modal-title"));
+  assert.equal(el("upload-close").disabled, true);
+  escapeKey("upload-modal");
+  assert.equal(el("upload-modal").hidden, false);
+  held["sunset.jpg"].resolve(noContent());
+  await settle();
+  assert.equal(el("upload-close").disabled, false);
+  escapeKey("upload-modal");
+  assert.equal(el("upload-modal").hidden, true);
+  assert.equal(document.activeElement, el("admin-dropzone"));
+});
+
+test("admin-ux-wiring #8: Space and Enter on the dropzone open the file picker", async () => {
+  await bootWiring();
+  const space = el("admin-dropzone").dispatch("keydown", { key: " " });
+  assert.equal(el("upload-file-input").clickCalls, 1);
+  const enterKey = el("admin-dropzone").dispatch("keydown", { key: "Enter" });
+  assert.equal(el("upload-file-input").clickCalls, 2);
+  assert.equal(space.defaultPrevented, true);
+  assert.equal(enterKey.defaultPrevented, true);
+  const other = el("admin-dropzone").dispatch("keydown", { key: "a" });
+  assert.equal(other.defaultPrevented, false);
+  assert.equal(el("upload-file-input").clickCalls, 2);
+});
+
+test("admin-ux-wiring #9: a signed-out Enter on the dropzone does nothing and shows no banner", async () => {
+  installFakes({ signedIn: false });
+  await (await boot()).ready;
+  el("admin-dropzone").dispatch("keydown", { key: "Enter" });
+  assert.equal(el("upload-file-input").clickCalls, 0);
+  assert.equal(el("dashboard-error").hidden, true);
+});
+
+test("admin-ux-wiring #10: a failed first load shows a retry banner and empties the views", async () => {
+  await bootWiring({ "GET /api/admin/photos": ISE });
+  const banner = el("dashboard-error");
+  assert.equal(banner.hidden, false);
+  assert.ok(banner.innerHTML.includes("Failed to load dashboard: 500 Internal Server Error"));
+  assert.ok(banner.innerHTML.includes('<button type="button" class="ghost sm" data-action="retry-dashboard">Retry</button>'));
+  for (const id of ["collections-list", "tags-list", "photos-grid"]) assert.equal(el(id).innerHTML, "", id);
+});
+
+test("admin-ux-wiring #11: Retry reloads the dashboard and clears the banner", async () => {
+  let fail = true;
+  const server = makeServer({ photos: [photo(ID_A)], tags: WIRING_TAGS, collections: [{ id: "c_alps", title: "Summer Alps", count: 1 }] });
+  await bootSignedIn(server, { "GET /api/admin/photos": () => (fail ? ISE() : jsonResponse({ photos: server.photos })) });
+  assert.equal(el("dashboard-error").hidden, false);
+  fail = false;
+  el("dashboard-error").dispatch("click", { target: control("retry-dashboard", {}, "Retry") });
+  await settle();
+  assert.equal(el("dashboard-error").hidden, true);
+  assert.equal(el("dashboard-error").innerHTML, "");
+  assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_A));
+  assert.ok(el("collections-list").innerHTML.includes("Summer Alps"));
+  assert.ok(el("tags-list").innerHTML.includes("#nature"));
+});
+
+test("admin-ux-wiring #12: a failed reload after a delete keeps the loaded photos", async () => {
+  let gets = 0;
+  const server = makeServer({ photos: [photo(ID_A), photo(ID_B)] });
+  await bootSignedIn(server, {
+    "GET /api/admin/photos": () => (++gets === 1 ? jsonResponse({ photos: server.photos }) : ISE()),
+    [`DELETE /api/admin/photos/${ID_B}`]: noContent(),
+  });
+  clickGrid(control("delete-photo", { "data-id": ID_B }, "Delete"));
+  await settle();
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.ok(el("dashboard-error").innerHTML.includes("Failed to load dashboard: 500 Internal Server Error"));
+  assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_A));
+});
+
+test("admin-ux-wiring #13: a 401 on load signs out and shows the session-expired banner without a retry", async () => {
+  await bootWiring({ "GET /api/admin/photos": UNAUTH });
+  assert.equal(env.local.getItem("oc.tokens"), null);
+  assert.match(el("auth-nav").innerHTML, /data-action="login"[^>]*>Sign in</);
+  for (const id of ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection", "drag-drop-overlay"]) {
+    assert.equal(el(id).hidden, true, id);
+  }
+  assert.ok(el("photos-grid").innerHTML.includes(NO_PHOTOS_MSG));
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, SESSION_MSG);
+  assert.ok(!el("dashboard-error").innerHTML.includes("retry-dashboard"));
+});
+
+async function openMetaWith(routes, desc = "Alps sunset") {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, PINE)], collections: [ALPS] }), routes);
+  const edit = control("edit-photo", { "data-id": ID_A }, "Edit");
+  clickGrid(edit);
+  await settle();
+  el("meta-desc").value = desc;
+  return edit;
+}
+
+test("admin-ux-wiring #14: a 401 on the meta save keeps the modal and the typed text, shows the expiry everywhere", async () => {
+  await openMetaWith({ [`PUT /api/admin/photos/${ID_A}`]: UNAUTH }, "Alps sunset at dusk");
+  await submitMeta();
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(el("meta-desc").value, "Alps sunset at dusk");
+  assert.equal(el("meta-error").hidden, false);
+  assert.equal(el("meta-error").innerHTML, SESSION_MSG);
+  assertSessionExpired();
+  assert.deepEqual(env.alertCalls, []);
+});
+
+test("admin-ux-wiring #15: closing #meta-modal after a 401 clears its banner and focuses Sign in", async () => {
+  await openMetaWith({ [`PUT /api/admin/photos/${ID_A}`]: UNAUTH });
+  await submitMeta();
+  escapeKey("meta-modal");
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-error").hidden, true);
+  assert.equal(el("meta-error").innerHTML, "");
+  assert.equal(el("meta-error").textContent, "");
+  assert.ok(signInFocused());
+});
+
+test("admin-ux-wiring #16: a 401 on the first presign stops the batch and lands on Sign in", async () => {
+  await bootWiring({ ...uploadRoutes(), "POST /api/admin/uploads": UNAUTH });
+  await pickFiles([jpg("1", "first.jpg"), jpg("2", "second.jpg")]);
+  assert.equal(calls("POST", "/api/admin/uploads").length, 1);
+  assert.equal(env.local.getItem("oc.tokens"), null);
+  assert.equal(el("upload-modal").hidden, true);
+  assert.ok(signInFocused());
+  assert.equal(el("dashboard-error").innerHTML, SESSION_MSG);
+});
+
+test("admin-ux-wiring #17: a client-side expired token on a dropzone click expires the session without a request", async () => {
+  await bootWiring();
+  expireStoredToken();
+  const before = env.calls.length;
+  el("admin-dropzone").dispatch("click");
+  await settle();
+  assert.equal(el("upload-file-input").clickCalls, 0);
+  assert.equal(env.calls.slice(before).filter((c) => c.url.startsWith("/api/admin/")).length, 0);
+  assertSessionExpired();
+  assert.equal(el("admin-dropzone").hidden, true);
+});
+
+test("admin-ux-wiring #18: every gated action expires the session before sending anything", async () => {
+  const actions = {
+    "dropzone Enter": () => el("admin-dropzone").dispatch("keydown", { key: "Enter" }),
+    "file change": () => {
+      el("upload-file-input").files = [jpg("s", "sunset.jpg")];
+      el("upload-file-input").dispatch("change");
+    },
+    "window drop": () => env.window.dispatch("drop", { dataTransfer: { types: ["Files"], files: [jpg("s", "sunset.jpg")] } }),
+    "new collection": () => el("btn-new-collection").dispatch("click"),
+    "collection Edit": () => el("collections-list").dispatch("click", { target: control("edit-collection", { "data-id": "c_alps" }, "Edit") }),
+    "tag Rename": () => el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "nature" }, "Rename") }),
+    "tag Delete": () => el("tags-list").dispatch("click", { target: control("delete-tag", { "data-name": "nature" }, "Delete") }),
+  };
+  for (const [name, act] of Object.entries(actions)) {
+    await bootWiring();
+    expireStoredToken();
+    const before = env.calls.length;
+    act();
+    await settle();
+    assert.equal(env.calls.slice(before).filter((c) => c.url.startsWith("/api/admin/")).length, 0, name);
+    assert.deepEqual(env.confirmCalls, [], name);
+    assert.equal(el("upload-file-input").clickCalls, 0, name);
+    for (const id of ["upload-modal", "collection-modal", "tag-rename-modal"]) assert.equal(el(id).hidden, true, `${name} ${id}`);
+    assertSessionExpired();
+  }
+});
+
+test("admin-ux-wiring #19: a stored expired token is left alone on boot and a dragenter", async () => {
+  installFakes({ signedIn: false });
+  env.local.setItem("oc.tokens", JSON.stringify({ id_token: EXPIRED_TOKEN }));
+  await (await boot()).ready;
+  env.window.dispatch("dragenter", { dataTransfer: { types: ["Files"], files: [] } });
+  assert.equal(el("dashboard-error").hidden, true);
+  assert.equal(el("drag-drop-overlay").hidden, true);
+  assert.ok(env.local.getItem("oc.tokens").includes(EXPIRED_TOKEN));
+  assert.equal(adminRequests().length, 0);
+});
+
+const S3_FORBIDDEN = { ok: false, status: 403, statusText: "Forbidden", json: async () => null };
+
+test("admin-ux-wiring #20: the batch renders in place, locks Close while running and offers Retry afterwards", async () => {
+  const { held, routes } = heldUploads(["bad.jpg", "sunset.jpg"]);
+  await bootWiring(routes);
+  await selectFiles([jpg("b", "bad.jpg"), jpg("s", "sunset.jpg")]);
+  assert.equal(el("upload-close").disabled, true);
+  assert.equal(el("upload-retry").hidden, true);
+  assert.equal(el("upload-list").innerHTML, '<p class="upload-pending">Uploading bad.jpg\u2026</p>');
+  held["bad.jpg"].resolve(S3_FORBIDDEN);
+  await flush(60);
+  held["sunset.jpg"].resolve(noContent());
+  await settle();
+  assert.equal(el("upload-close").disabled, false);
+  assert.equal(
+    el("upload-list").innerHTML,
+    '<p class="upload-fail">\u2717 bad.jpg: Upload failed: 403 Forbidden</p><p class="upload-ok">\u2713 sunset.jpg uploaded</p>',
+  );
+  assert.equal(el("upload-retry").hidden, false);
+});
+
+async function failedBatch() {
+  const state = {};
+  const { held, routes } = heldUploads(["bad.jpg", "sunset.jpg"], state);
+  await bootWiring(routes);
+  el("upload-desc").value = "first";
+  await selectFiles([jpg("b", "bad.jpg"), jpg("s", "sunset.jpg")]);
+  held["bad.jpg"].resolve(S3_FORBIDDEN);
+  await flush(60);
+  held["sunset.jpg"].resolve(noContent());
+  await settle();
+  return state;
+}
+
+test("admin-ux-wiring #21: Retry re-sends only the failed file with its original metadata and refreshes", async () => {
+  const state = await failedBatch();
+  el("upload-desc").value = "second";
+  state.release = ["bad.jpg"];
+  const presigns = calls("POST", "/api/admin/uploads").length;
+  el("upload-retry").dispatch("click");
+  await settle();
+  const sent = calls("POST", "/api/admin/uploads");
+  assert.equal(sent.length, presigns + 1);
+  const body = JSON.parse(sent.at(-1).init.body);
+  assert.equal(body.filename, "bad.jpg");
+  assert.equal(body.description, "first");
+  assert.equal(
+    el("upload-list").innerHTML,
+    '<p class="upload-ok">\u2713 bad.jpg uploaded</p><p class="upload-ok">\u2713 sunset.jpg uploaded</p>',
+  );
+  assert.equal(el("upload-retry").hidden, true);
+  const lastPost = env.calls.indexOf(sent.at(-1));
+  assert.ok(env.calls.findIndex((c, i) => i > lastPost && c.method === "GET" && c.url === "/api/admin/photos") > lastPost);
+});
+
+test("admin-ux-wiring #22: closing a settled batch resets the list and Retry and focuses the dropzone", async () => {
+  await failedBatch();
+  el("upload-close").dispatch("click");
+  assert.equal(el("upload-modal").hidden, true);
+  assert.equal(el("upload-retry").hidden, true);
+  assert.equal(el("upload-list").innerHTML, "");
+  assert.equal(document.activeElement, el("admin-dropzone"));
+});
+
+test("admin-ux-wiring #23: a meta save in flight sends once and locks Save, Cancel and Escape", async () => {
+  const pending = deferred();
+  await openMetaWith({ [`PUT /api/admin/photos/${ID_A}`]: () => pending.promise });
+  el("meta-form").dispatch("submit");
+  el("meta-form").dispatch("submit");
+  await flush();
+  escapeKey("meta-modal");
+  el("meta-cancel").dispatch("click");
+  assert.equal(photoPuts().length, 1);
+  assert.equal(el("meta-save").disabled, true);
+  assert.equal(el("meta-save").textContent, "Saving\u2026");
+  assert.equal(el("meta-cancel").disabled, true);
+  assert.equal(el("meta-modal").hidden, false);
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+  assert.equal(el("meta-save").disabled, false);
+  assert.equal(el("meta-save").textContent, "Save Changes");
+});
+
+test("admin-ux-wiring #24: a collection save in flight sends once and locks Save and Cancel", async () => {
+  const pending = deferred();
+  await bootWiring({ "POST /api/admin/collections": () => pending.promise });
+  el("btn-new-collection").dispatch("click");
+  el("collection-title").value = "Alps";
+  el("collection-form").dispatch("submit");
+  el("collection-form").dispatch("submit");
+  await flush();
+  assert.equal(calls("POST", "/api/admin/collections").length, 1);
+  assert.equal(el("collection-save").disabled, true);
+  assert.equal(el("collection-save").textContent, "Saving\u2026");
+  assert.equal(el("collection-cancel").disabled, true);
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+});
+
+test("admin-ux-wiring #25: a failed rename restores Merge and shows the inline error", async () => {
+  const pending = deferred();
+  await bootSignedIn(
+    makeServer({ photos: [photo(ID_1, { categories: ["water"] })], tags: [{ name: "water", count: 1 }, { name: "lake", count: 1 }] }),
+    { "PUT /api/admin/tags/water": () => pending.promise },
+  );
+  el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "water" }, "Rename") });
+  el("tag-rename-input").value = "Lake";
+  el("tag-rename-input").dispatch("input");
+  assert.equal(el("tag-rename-save").textContent, "Merge");
+  el("tag-rename-form").dispatch("submit");
+  el("tag-rename-form").dispatch("submit");
+  await flush();
+  assert.equal(tagCalls("PUT").length, 1);
+  assert.equal(el("tag-rename-save").disabled, true);
+  assert.equal(el("tag-rename-save").textContent, "Saving\u2026");
+  pending.resolve(ISE());
+  await settle();
+  assert.equal(el("tag-rename-save").disabled, false);
+  assert.equal(el("tag-rename-save").textContent, "Merge");
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-input").value, "Lake");
+  assert.equal(el("tag-rename-error").hidden, false);
+  assert.equal(el("tag-rename-error").innerHTML, "Failed to rename tag: 500 Internal Server Error");
+  assert.deepEqual(env.alertCalls, []);
+});
+
+test("admin-ux-wiring #26: a double-clicked Delete sends once and shows Deleting\u2026", async () => {
+  const held = { photo: deferred(), collection: deferred(), tag: deferred() };
+  await bootWiring({
+    [`DELETE /api/admin/photos/${ID_A}`]: () => held.photo.promise,
+    "DELETE /api/admin/collections/c_alps": () => held.collection.promise,
+    "DELETE /api/admin/tags/nature": () => held.tag.promise,
+  });
+  const photoDel = control("delete-photo", { "data-id": ID_A }, "Delete");
+  const collDel = control("delete-collection", { "data-id": "c_alps" }, "Delete");
+  const tagDel = control("delete-tag", { "data-name": "nature" }, "Delete");
+  for (let i = 0; i < 2; i++) {
+    clickGrid(photoDel);
+    el("collections-list").dispatch("click", { target: collDel });
+    el("tags-list").dispatch("click", { target: tagDel });
+  }
+  await flush();
+  assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 1);
+  assert.equal(calls("DELETE", "/api/admin/collections/c_alps").length, 1);
+  assert.equal(calls("DELETE", "/api/admin/tags/nature").length, 1);
+  assert.equal(env.confirmCalls.length, 3);
+  for (const c of [photoDel, collDel, tagDel]) {
+    assert.equal(c.disabled, true);
+    assert.equal(c.textContent, "Deleting\u2026");
+  }
+  for (const d of Object.values(held)) d.resolve(noContent());
+  await settle();
+});
+
+test("admin-ux-wiring #27: a failed meta save shows #meta-error, keeps the modal and the typed text", async () => {
+  await openMetaWith({ [`PUT /api/admin/photos/${ID_A}`]: ISE });
+  await submitMeta();
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(el("meta-desc").value, "Alps sunset");
+  assert.equal(el("meta-error").hidden, false);
+  assert.equal(el("meta-error").innerHTML, "Failed to save metadata: 500 Internal Server Error");
+});
+
+test("admin-ux-wiring #28: a failed photo delete shows a dashboard banner and restores the control", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)] }), { [`DELETE /api/admin/photos/${ID_A}`]: ISE });
+  const del = control("delete-photo", { "data-id": ID_A }, "Delete");
+  clickGrid(del);
+  await settle();
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to delete photo: 500 Internal Server Error");
+  assert.equal(del.disabled, false);
+  assert.equal(del.textContent, "Delete");
+});
+
+test("admin-ux-wiring #29: collection, tag and trimmed-status failures all land inline", async () => {
+  await bootWiring({ "POST /api/admin/collections": ISE });
+  el("btn-new-collection").dispatch("click");
+  el("collection-title").value = "Alps";
+  el("collection-form").dispatch("submit");
+  await settle();
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-title").value, "Alps");
+  assert.equal(el("collection-error").innerHTML, "Failed to save collection: 500 Internal Server Error");
+
+  await bootWiring({ "DELETE /api/admin/collections/c_alps": ISE });
+  el("collections-list").dispatch("click", { target: control("delete-collection", { "data-id": "c_alps" }, "Delete") });
+  await settle();
+  assert.equal(el("dashboard-error").innerHTML, "Failed to delete collection: 500 Internal Server Error");
+
+  await bootWiring({ "DELETE /api/admin/tags/nature": ISE });
+  el("tags-list").dispatch("click", { target: control("delete-tag", { "data-name": "nature" }, "Delete") });
+  await settle();
+  assert.equal(el("dashboard-error").innerHTML, "Failed to delete tag: 500 Internal Server Error");
+
+  await openMetaWith({ [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({}, 500, "") });
+  await submitMeta();
+  assert.equal(el("meta-error").innerHTML, "Failed to save metadata: 500");
+  assert.deepEqual(env.alertCalls, []);
+});
+
+test("admin-ux-wiring #30: Cancel and a new submit clear the meta banner", async () => {
+  const seed = () => {
+    el("meta-error").hidden = false;
+    el("meta-error").innerHTML = "Failed to save metadata: 500 Internal Server Error";
+  };
+  await openMetaWith({});
+  seed();
+  el("meta-cancel").dispatch("click");
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-error").hidden, true);
+  assert.equal(el("meta-error").innerHTML, "");
+  assert.equal(el("meta-error").textContent, "");
+
+  const pending = deferred();
+  await openMetaWith({ [`PUT /api/admin/photos/${ID_A}`]: () => pending.promise });
+  seed();
+  el("meta-form").dispatch("submit");
+  await flush();
+  assert.equal(el("meta-error").hidden, true);
+  assert.equal(el("meta-error").innerHTML, "");
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+});
+
+test("admin-ux-wiring #31: unprocessed cards carry data-status pending or error", async () => {
+  const server = makeServer({
+    photos: [photo(ID_2, { ready: false }), photo(ID_3, { ready: false, processingError: "cannot identify image file" })],
+  });
+  await bootSignedIn(server);
+  const [pending, failed] = photoCards(el("photos-grid").innerHTML);
+  assert.ok(pending.html.startsWith(`<div class="photo-card" data-id="${ID_2}" data-status="pending">`));
+  assert.ok(pending.html.includes('<p class="photo-status">Pending processing</p>'));
+  assert.ok(failed.html.startsWith(`<div class="photo-card" data-id="${ID_3}" data-status="error">`));
+  assert.ok(failed.html.includes('<p class="photo-status">cannot identify image file</p>'));
+});
+
+test("admin-ux-wiring #33: a failed batch paint shows a dashboard banner and keeps the session", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)], tags: WIRING_TAGS }), { [`PUT /api/admin/photos/${ID_A}`]: ISE });
+  clickSelect(ID_A);
+  el("tag-bar").dispatch("click", { target: paletteChip("nature") });
+  await settle();
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to update tags: 500 Internal Server Error");
+  assert.ok(env.local.getItem("oc.tokens"));
+});
+
+test("admin-ux-wiring #34: a 401 mid-paint renders the signed-out view and repaints nothing over it", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A), photo(ID_B)], tags: WIRING_TAGS }), {
+    [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({ categories: ["nature"] }),
+    [`PUT /api/admin/photos/${ID_B}`]: UNAUTH,
+  });
+  clickSelect(ID_A);
+  clickSelect(ID_B);
+  el("tag-bar").dispatch("click", { target: paletteChip("nature") });
+  await settle();
+  assert.equal(photoPuts().length, 2);
+  assert.deepEqual(env.alertCalls, []);
+  assert.equal(el("tag-bar").hidden, true);
+  assert.equal(el("tags-list").innerHTML, "");
+  assert.ok(el("photos-grid").innerHTML.includes(NO_PHOTOS_MSG));
+  assertSessionExpired();
+});
+
+test("admin-ux-wiring #35: opening a modal empties a stale banner", async () => {
+  const stale = (id, text) => {
+    el(id).hidden = false;
+    el(id).innerHTML = text;
+  };
+  await bootWiring();
+  stale("meta-error", "Failed to save metadata: 500 Internal Server Error");
+  clickGrid(control("edit-photo", { "data-id": ID_A }, "Edit"));
+  stale("collection-error", "Failed to save collection: 500 Internal Server Error");
+  el("btn-new-collection").dispatch("click");
+  stale("tag-rename-error", "Failed to rename tag: 500 Internal Server Error");
+  el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "nature" }, "Rename") });
+  for (const [modal, banner] of [["meta-modal", "meta-error"], ["collection-modal", "collection-error"], ["tag-rename-modal", "tag-rename-error"]]) {
+    assert.equal(el(modal).hidden, false, modal);
+    assert.equal(el(banner).hidden, true, banner);
+    assert.equal(el(banner).innerHTML, "", banner);
+    assert.equal(el(banner).textContent, "", banner);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// admin-ux-wiring review fixes: 401 on every mutation, banners in every modal, retry wiring
+// ---------------------------------------------------------------------------
+const FAILED_DELETE = /Failed to delete/;
+
+test("admin-ux-wiring #36: a 401 on a photo, collection or tag delete expires the session instead of showing a delete failure", async () => {
+  const cases = [
+    ["photo", { [`DELETE /api/admin/photos/${ID_A}`]: UNAUTH }, () => clickGrid(control("delete-photo", { "data-id": ID_A }, "Delete"))],
+    [
+      "collection",
+      { "DELETE /api/admin/collections/c_alps": UNAUTH },
+      () => el("collections-list").dispatch("click", { target: control("delete-collection", { "data-id": "c_alps" }, "Delete") }),
+    ],
+    [
+      "tag",
+      { "DELETE /api/admin/tags/nature": UNAUTH },
+      () => el("tags-list").dispatch("click", { target: control("delete-tag", { "data-name": "nature" }, "Delete") }),
+    ],
+  ];
+  for (const [name, routes, act] of cases) {
+    await bootWiring(routes);
+    act();
+    await settle();
+    assert.equal(env.calls.filter((c) => c.method === "DELETE").length, 1, name);
+    assertSessionExpired();
+    assert.doesNotMatch(el("dashboard-error").innerHTML, FAILED_DELETE, name);
+    assert.deepEqual(env.alertCalls, [], name);
+  }
+});
+
+async function openCollectionWith(routes, title = "Alps") {
+  await bootWiring(routes);
+  el("btn-new-collection").dispatch("click");
+  el("collection-title").value = title;
+}
+
+async function openRenameWith(routes, name = "Lake") {
+  await bootWiring(routes);
+  el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "nature" }, "Rename") });
+  el("tag-rename-input").value = name;
+}
+
+test("admin-ux-wiring #37: a 401 on the collection save keeps the modal and typed title and shows the expiry in its banner", async () => {
+  await openCollectionWith({ "POST /api/admin/collections": UNAUTH }, "Alps tour");
+  el("collection-form").dispatch("submit");
+  await settle();
+  assert.equal(calls("POST", "/api/admin/collections").length, 1);
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-title").value, "Alps tour");
+  assert.equal(el("collection-error").hidden, false);
+  assert.equal(el("collection-error").innerHTML, SESSION_MSG);
+  assert.equal(el("collection-save").disabled, false);
+  assertSessionExpired();
+  assert.deepEqual(env.alertCalls, []);
+  escapeKey("collection-modal");
+  assert.equal(el("collection-modal").hidden, true);
+  assert.equal(el("collection-error").hidden, true);
+  assert.equal(el("collection-error").innerHTML, "");
+  assert.ok(signInFocused());
+});
+
+test("admin-ux-wiring #38: a 401 on the tag rename keeps the modal and typed name and shows the expiry in its banner", async () => {
+  await openRenameWith({ "PUT /api/admin/tags/nature": UNAUTH }, "Forest");
+  el("tag-rename-form").dispatch("submit");
+  await settle();
+  assert.equal(tagCalls("PUT").length, 1);
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-input").value, "Forest");
+  assert.equal(el("tag-rename-error").hidden, false);
+  assert.equal(el("tag-rename-error").innerHTML, SESSION_MSG);
+  assert.equal(el("tag-rename-save").disabled, false);
+  assertSessionExpired();
+  assert.deepEqual(env.alertCalls, []);
+  escapeKey("tag-rename-modal");
+  assert.equal(el("tag-rename-modal").hidden, true);
+  assert.equal(el("tag-rename-error").hidden, true);
+  assert.equal(el("tag-rename-error").innerHTML, "");
+  assert.ok(signInFocused());
+});
+
+test("admin-ux-wiring #39: a client-side expiry with a modal open shows the session text only in that modal's banner", async () => {
+  await openCollectionWith({});
+  expireStoredToken();
+  env.window.dispatch("drop", { dataTransfer: { types: ["Files"], files: [jpg("s", "sunset.jpg")] } });
+  await settle();
+  // The collection modal is the only open one: its banner shows, the other modal banners stay empty.
+  assert.equal(el("collection-modal").hidden, false);
+  assert.equal(el("collection-error").innerHTML, SESSION_MSG);
+  assert.equal(el("meta-error").hidden, true);
+  assert.equal(el("tag-rename-error").hidden, true);
+  assertSessionExpired();
+});
+
+test("admin-ux-wiring #40: Cancel and a new submit clear the collection and rename banners", async () => {
+  const seed = (id) => {
+    el(id).hidden = false;
+    el(id).innerHTML = "Failed: 500 Internal Server Error";
+  };
+  const cleared = (id) => {
+    assert.equal(el(id).hidden, true, id);
+    assert.equal(el(id).innerHTML, "", id);
+    assert.equal(el(id).textContent, "", id);
+  };
+
+  await openCollectionWith({});
+  seed("collection-error");
+  el("collection-cancel").dispatch("click");
+  assert.equal(el("collection-modal").hidden, true);
+  cleared("collection-error");
+
+  let pending = deferred();
+  await openCollectionWith({ "POST /api/admin/collections": () => pending.promise });
+  seed("collection-error");
+  el("collection-form").dispatch("submit");
+  await flush();
+  cleared("collection-error");
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+
+  await openRenameWith({});
+  seed("tag-rename-error");
+  el("tag-rename-cancel").dispatch("click");
+  assert.equal(el("tag-rename-modal").hidden, true);
+  cleared("tag-rename-error");
+
+  pending = deferred();
+  await openRenameWith({ "PUT /api/admin/tags/nature": () => pending.promise });
+  seed("tag-rename-error");
+  el("tag-rename-form").dispatch("submit");
+  await flush();
+  cleared("tag-rename-error");
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+});
+
+test("admin-ux-wiring #41: a rename in flight ignores Escape and disables Cancel", async () => {
+  const pending = deferred();
+  await openRenameWith({ "PUT /api/admin/tags/nature": () => pending.promise }, "Forest");
+  el("tag-rename-form").dispatch("submit");
+  await flush();
+  escapeKey("tag-rename-modal");
+  el("tag-rename-cancel").dispatch("click");
+  assert.equal(tagCalls("PUT").length, 1);
+  assert.equal(el("tag-rename-cancel").disabled, true);
+  assert.equal(el("tag-rename-modal").hidden, false);
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+  assert.equal(el("tag-rename-cancel").disabled, false);
+  assert.equal(el("tag-rename-modal").hidden, true);
+});
+
+test("admin-ux-wiring #42: a collection save in flight ignores Escape", async () => {
+  const pending = deferred();
+  await openCollectionWith({ "POST /api/admin/collections": () => pending.promise });
+  el("collection-form").dispatch("submit");
+  await flush();
+  escapeKey("collection-modal");
+  assert.equal(el("collection-modal").hidden, false);
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+  assert.equal(el("collection-modal").hidden, true);
+});
+
+test("admin-ux-wiring #43: a fully successful batch leaves Retry hidden", async () => {
+  await bootWiring(uploadRoutes());
+  await selectFiles([jpg("s", "sunset.jpg"), jpg("t", "tree.jpg")]);
+  await settle();
+  assert.equal(el("upload-modal").hidden, false);
+  assert.equal(el("upload-retry").hidden, true);
+  assert.equal(el("upload-close").disabled, false);
+});
+
+test("admin-ux-wiring #44: Retry stays visible after a retry that still fails", async () => {
+  await failedBatch();
+  const presigns = calls("POST", "/api/admin/uploads").length;
+  el("upload-retry").dispatch("click");
+  await settle();
+  assert.equal(calls("POST", "/api/admin/uploads").length, presigns + 1);
+  assert.equal(el("upload-retry").hidden, false);
+  assert.equal(el("upload-close").disabled, false);
+  assert.equal(el("upload-modal").hidden, false);
+  assert.ok(el("upload-list").innerHTML.includes("✗ bad.jpg: Upload failed: 403 Forbidden"));
+});
+
+test("admin-ux-wiring #45: a 401 during Retry expires the session, closes the modal and lands on Sign in", async () => {
+  await failedBatch();
+  env.routes["POST /api/admin/uploads"] = UNAUTH;
+  el("upload-retry").dispatch("click");
+  await settle();
+  assert.equal(el("upload-modal").hidden, true);
+  assert.equal(el("upload-retry").hidden, true);
+  assert.equal(env.local.getItem("oc.tokens"), null);
+  assert.ok(signInFocused());
+  assert.equal(el("dashboard-error").innerHTML, SESSION_MSG);
 });

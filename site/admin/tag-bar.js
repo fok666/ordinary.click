@@ -4,7 +4,7 @@ import { createSelection } from "./photo-selection.js";
 import { paintTag } from "./tag-paint.js";
 import { chipState, countLabel, foldTag, normalizeTagName, paletteNames } from "./tag-rules.js";
 
-export function createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, alert, onChange } = {}) {
+export function createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, onError = () => {}, onChange } = {}) {
   let photos = [];
   let names = [];
   const selection = createSelection();
@@ -41,7 +41,7 @@ export function createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, alert,
         save: savePhotoTags,
         onUpdate: () => onChange(),
       });
-      if (result.error) alert(`Tag update failed: ${result.error.message}`);
+      if (result.error) onError(result.error);
     } finally {
       busy = false;
       render();

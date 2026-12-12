@@ -100,12 +100,12 @@ const setup = ({ photos, catalogTags = [], respond = echo, barHidden } = {}) => 
     return respond(id, categories, saves.length - 1, defs);
   };
   const afterWrite = recorder();
-  const alert = recorder();
+  const onError = recorder();
   const onChange = recorder();
-  const tb = createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, alert, onChange });
+  const tb = createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, onError, onChange });
   tb.load(photos, catalogTags);
   const pick = (id, extra = {}) => grid.dispatch("click", { target: selectBox(id), ...extra });
-  return { bar, grid, tb, saves, defs, afterWrite, alert, onChange, photos, pick };
+  return { bar, grid, tb, saves, defs, afterWrite, onError, onChange, photos, pick };
 };
 
 // respond() that hands out one deferred per PUT.
@@ -230,7 +230,7 @@ test("chip classes reflect the selection: off, partial and on", () => {
 
 test("a chip click with nothing selected sends nothing", async () => {
   const photos = [mk("p1"), mk("p2", ["Nature"])];
-  const { bar, saves, afterWrite, alert } = setup({
+  const { bar, saves, afterWrite, onError } = setup({
     photos,
     catalogTags: [{ name: "Nature", count: 1 }],
   });
@@ -238,7 +238,7 @@ test("a chip click with nothing selected sends nothing", async () => {
   await flush();
   assert.equal(saves.length, 0);
   assert.equal(afterWrite.calls.length, 0);
-  assert.equal(alert.calls.length, 0);
+  assert.equal(onError.calls.length, 0);
 });
 
 test("a partial chip adds the tag only to photos lacking it, goes busy while pending and keeps the selection", async () => {
@@ -285,15 +285,37 @@ test("an on chip removes every fold-equal spelling from each selected photo", as
   assert.equal(afterWrite.calls.length, 1);
 });
 
-test("a failed PUT stops the paint, alerts once, still refreshes after a partial success and keeps the selection", async () => {
+test("a paint whose first PUT fails hands the error to onError and does not refresh the catalog", async () => {
+  const p1 = mk("p1");
+  const err = Object.assign(new Error("500 Internal Server Error"), { status: 500 });
+  const respond = async () => {
+    throw err;
+  };
+  const { bar, saves, onError, afterWrite, pick } = setup({
+    photos: [p1],
+    catalogTags: [{ name: "Nature", count: 0 }],
+    respond,
+  });
+  pick("p1");
+
+  bar.dispatch("click", { target: paletteChip("Nature") });
+  await flush();
+  assert.equal(saves.length, 1);
+  assert.deepEqual(onError.calls, [[err]]);
+  assert.equal(afterWrite.calls.length, 0);
+  assert.equal(bar.className, "tag-bar");
+});
+
+test("a failed PUT stops the paint, reports the error once, still refreshes after a partial success and keeps the selection", async () => {
   const p1 = mk("p1");
   const p2 = mk("p2");
   const p3 = mk("p3");
+  const err = Object.assign(new Error("401 "), { status: 401 });
   const respond = async (id) => {
-    if (id === "p1") return { id: "p1", categories: ["Nature"], tags: ["Nature"] };
-    throw new Error("500 Internal Server Error");
+    if (id === "p1") return { categories: ["Nature"] };
+    throw err;
   };
-  const { bar, tb, saves, alert, afterWrite, pick } = setup({ photos: [p1, p2, p3], respond });
+  const { bar, tb, saves, onError, afterWrite, pick } = setup({ photos: [p1, p2, p3], respond });
 
   bar.dispatch("keydown", { key: "Enter", target: tagInput("Nature") });
   pick("p3");
@@ -306,7 +328,9 @@ test("a failed PUT stops the paint, alerts once, still refreshes after a partial
     { id: "p1", categories: ["Nature"] },
     { id: "p2", categories: ["Nature"] },
   ]);
-  assert.deepEqual(alert.calls, [["Tag update failed: 500 Internal Server Error"]]);
+  assert.equal(onError.calls.length, 1);
+  assert.equal(onError.calls[0][0], err);
+  assert.equal(onError.calls[0][0].status, 401);
   assert.equal(afterWrite.calls.length, 1);
   assert.equal(bar.className, "tag-bar");
   assert.deepEqual(
@@ -314,26 +338,6 @@ test("a failed PUT stops the paint, alerts once, still refreshes after a partial
     [true, true, true],
   );
   assert.equal(chipClass(bar, "Nature"), "tag-chip partial");
-});
-
-test("a paint whose first PUT fails alerts and does not refresh the catalog", async () => {
-  const p1 = mk("p1");
-  const respond = async () => {
-    throw new Error("500 Internal Server Error");
-  };
-  const { bar, saves, alert, afterWrite, pick } = setup({
-    photos: [p1],
-    catalogTags: [{ name: "Nature", count: 0 }],
-    respond,
-  });
-  pick("p1");
-
-  bar.dispatch("click", { target: paletteChip("Nature") });
-  await flush();
-  assert.equal(saves.length, 1);
-  assert.deepEqual(alert.calls, [["Tag update failed: 500 Internal Server Error"]]);
-  assert.equal(afterWrite.calls.length, 0);
-  assert.equal(bar.className, "tag-bar");
 });
 
 test("a palette chip click while a paint is in flight starts no second paint", async () => {
