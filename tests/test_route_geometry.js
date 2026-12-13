@@ -21,6 +21,7 @@ import {
   mapModel,
   mainTrack,
   trackFocus,
+  scrollFocus,
   trackScroll,
 } from "../site/route-geometry.js";
 
@@ -373,7 +374,8 @@ test("13. mainTrack lays out photos, dividers and labels; trackFocus and trackSc
   near(rootT.px[0], 520);
   const rootT2 = mainTrack(root, 400, 1000, true);
   assert.ok(rootT2.px.length > 0, "narrow root track has photos");
-  near(rootT2.px[0], 388);
+  // the 400 px lead floor: 1000 - 600 - 12 = 388 is lifted to 400
+  near(rootT2.px[0], 400);
   near(trackScroll(rootT, 0, 1400, true), 0);
 });
 
@@ -393,13 +395,13 @@ test("14. mainTrack widths follow each photo's real aspect ratio when D is passe
   );
   const T = mainTrack(root, 400, 1000, true, D);
   nearAll(T.pw, [800, 200, 400], 0.01, "pw");
-  // leading space is capped by the first photo's real width: 1000 - 400 * 2 - 12
-  nearAll(T.px, [188, 1002, 1216], 0.01, "px");
-  near(T.totalW, 1670);
+  // 1000 - 400 * 2 - 12 = 188 is lifted to the 400 px lead floor
+  nearAll(T.px, [400, 1214, 1428], 0.01, "px");
+  near(T.totalW, 1882);
   // without D every photo takes the default 1.5 ratio
   const T0 = mainTrack(root, 400, 1000, true);
   nearAll(T0.pw, [600, 600, 600], 0.01, "pw default");
-  near(T0.px[0], 388);
+  near(T0.px[0], 400);
 });
 
 test("15. strandLayout item widths and spacing follow each photo's real aspect ratio", () => {
@@ -652,10 +654,10 @@ test("26. mainTrack caps the root lead by the first photo's real width and floor
   nearAll(T.pw, [200, 800], 0.01, "pw");
   nearAll(T.px, [520, 734], 0.01, "px");
   near(T.totalW, 1588);
-  // a narrower track pulls the lead in: 500 - 200 - 12
-  near(mainTrack(root, 400, 500, true, D).px[0], 288);
-  // without D the first photo would be taken as 1.5 wide and the lead would be 388
-  near(mainTrack(root, 400, 1000, true).px[0], 388);
+  // a narrower track pulls the lead in (500 - 200 - 12 = 288) but never below the 400 px floor
+  near(mainTrack(root, 400, 500, true, D).px[0], 400);
+  // without D the first photo would be taken as 1.5 wide: 388, lifted to the 400 px floor
+  near(mainTrack(root, 400, 1000, true).px[0], 400);
   // not a root lane: no lead at all
   nearAll(mainTrack(root, 400, 1000, false, D).px, [0, 214], 0.01, "px non-root");
   // photos never get narrower than 6 px
@@ -695,4 +697,126 @@ test("28. strandLayout's echo is a 4 px dot below EH 10, whatever the aspect rat
   const S0 = strandLayout(D, restoreLanes(D, "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1"), 0, 42, deskScale(1440, 900));
   assert.equal(S0.entry, null);
   assert.equal(S0.EW, 0);
+});
+
+// ---- Lead width rule and scroll focus (route-home-finish) ----
+// Fixture FP: fixture F with every photo 750 x 1000.
+const FP = F.map((p) => ({ ...p, width: 750, height: 1000 }));
+const buildFP = () => buildRouteData(FP, CATALOG);
+const SNOW_PATH = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1";
+
+test("29. mainTrack on the root lane starts the first photo at x0 = 400 when the old rule gave -11", () => {
+  const D = buildF();
+  const root = restoreLanes(D, "/")[0];
+  const T = mainTrack(root, 730, 1096, true, D);
+  near(T.x0, 400);
+  near(T.px[0], 400);
+  near(T.pw[0], 1095);
+});
+
+test("30. mainTrack x0 is max(400, min(520, tw - first photo - 12)) for both fixtures", () => {
+  const DF = buildF();
+  const DP = buildFP();
+  const rootF = restoreLanes(DF, "/")[0];
+  const rootP = restoreLanes(DP, "/")[0];
+  const cases = [
+    [DP, rootP, 560, 936, 504],
+    [DP, rootP, 730, 1096, 520],
+    [DP, rootP, 608, 680, 400],
+    [DF, rootF, 560, 936, 400],
+    [DF, rootF, 608, 680, 400],
+    [DF, rootF, 910, 1576, 400],
+  ];
+  for (const [D, root, ph, tw, want] of cases) {
+    const T = mainTrack(root, ph, tw, true, D);
+    near(T.x0, want, 0.01, `x0 at ${ph}/${tw}`);
+    near(T.px[0], want, 0.01, `px[0] at ${ph}/${tw}`);
+  }
+});
+
+test("31. mainTrack on a forked lane has x0 0 and keeps its px, pw and mx", () => {
+  const D = buildF();
+  const Snow = restoreLanes(D, SNOW_PATH)[2];
+  const T = mainTrack(Snow, 622, 1096, false, D);
+  near(T.x0, 0);
+  nearAll(T.px, [28, 1003, 1950, 2925, 3872, 4847], 0.01, "px");
+  T.pw.forEach((w, i) => near(w, 933, 0.01, `pw[${i}]`));
+  nearAll(T.mx, [0, 975, 2897, 4819], 0.01, "mx");
+});
+
+test("32. mainTrack lifts every short root lead to 400 px", () => {
+  const Dar = buildAr();
+  const T1 = mainTrack(restoreLanes(Dar, "/")[0], 400, 1000, true, Dar);
+  near(T1.px[0], 400);
+  nearAll(T1.px, [400, 1214, 1428], 0.01, "px");
+  near(T1.totalW, 1882);
+  near(mainTrack(restoreLanes(Dar, "/")[0], 400, 1000, true).px[0], 400);
+  const Dp = buildPortraitFirst();
+  near(mainTrack(restoreLanes(Dp, "/")[0], 400, 500, true, Dp).px[0], 400);
+});
+
+test("33. scrollFocus at scrollLeft 0 and 1 keeps a focus of 0 on the Snow track", () => {
+  const D = buildFP();
+  const Snow = restoreLanes(D, SNOW_PATH)[2];
+  const T = mainTrack(Snow, 622, 1096, false, D);
+  assert.equal(trackFocus(T, 0, 1096), 1);
+  assert.equal(scrollFocus(T, 0, 1096, 0, false), 0);
+  assert.equal(scrollFocus(T, 1, 1096, 0, false), 0);
+});
+
+test("34. scrollFocus keeps a focus wholly in view at the end of the scroll range", () => {
+  const D = buildFP();
+  const Snow = restoreLanes(D, SNOW_PATH)[2];
+  const T = mainTrack(Snow, 622, 1096, false, D);
+  near(T.totalW, 3035);
+  assert.equal(trackFocus(T, 1939, 1096), 4);
+  assert.equal(scrollFocus(T, 1939, 1096, 5, false), 5);
+});
+
+test("39. scrollFocus at the end of the scroll range drops a focus that is not wholly in view on the left", () => {
+  const D = buildFP();
+  const Snow = restoreLanes(D, SNOW_PATH)[2];
+  const T = mainTrack(Snow, 622, 1096, false, D);
+  assert.equal(trackFocus(T, 1939, 1096), 4);
+  assert.equal(scrollFocus(T, 1939, 1096, 0, false), 4);
+});
+
+test("40. scrollFocus keeps a focus within 1 px of the end of the scroll range but not beyond", () => {
+  const D = buildFP();
+  const Snow = restoreLanes(D, SNOW_PATH)[2];
+  const T = mainTrack(Snow, 622, 1096, false, D);
+  const end = T.totalW - 1096;
+  assert.equal(trackFocus(T, end - 0.5, 1096), 4);
+  assert.equal(scrollFocus(T, end - 0.5, 1096, 5, false), 5);
+  assert.equal(trackFocus(T, end - 1.5, 1096), 4);
+  assert.equal(scrollFocus(T, end - 1.5, 1096, 5, false), 4);
+});
+
+test("35. scrollFocus away from the ends decides by nearest centre", () => {
+  const D = buildFP();
+  const Alps = restoreLanes(D, SNOW_PATH)[1];
+  const T = mainTrack(Alps, 655, 1096, false, D);
+  assert.equal(scrollFocus(T, 300, 1096, 0, false), 1);
+});
+
+test("36. scrollFocus drops a focus that is not wholly in view at scrollLeft 0", () => {
+  const D = buildFP();
+  const Alps = restoreLanes(D, SNOW_PATH)[1];
+  const T = mainTrack(Alps, 655, 1096, false, D);
+  assert.equal(scrollFocus(T, 0, 1096, 2, false), 1);
+});
+
+test("37. scrollFocus does not keep a wholly visible focus away from both ends", () => {
+  const D = buildFP();
+  const Alps = restoreLanes(D, SNOW_PATH)[1];
+  const T = mainTrack(Alps, 655, 1096, false, D);
+  assert.equal(scrollFocus(T, 420, 1096, 2, false), 1);
+});
+
+test("38. scrollFocus on the root lane at scrollLeft 0 returns photo 0 through the general rules", () => {
+  const D = buildF();
+  const root = restoreLanes(D, "/")[0];
+  const T = mainTrack(root, 608, 680, true, D);
+  near(T.pw[0], 912);
+  assert.equal(scrollFocus(T, 0, 680, 0, true), 0);
 });

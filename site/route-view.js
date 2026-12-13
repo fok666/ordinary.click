@@ -14,7 +14,7 @@ const EMPTY =
 
 const SHELL =
   '<div id="route" class="route"><header id="route-bar" class="route-bar">' +
-  '<a id="route-brand" class="route-brand" href="#/">my.ordinary.click</a>' +
+  '<a id="route-brand" class="route-brand" href="#/">my.ordinary<i>.click</i></a>' +
   '<div id="route-title" class="route-title"></div>' +
   '<div id="route-hint" class="route-hint"></div>' +
   '<button type="button" id="route-toggle" class="route-toggle" title="Press M"></button>' +

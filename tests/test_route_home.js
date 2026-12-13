@@ -345,3 +345,233 @@ test("10. closing help returns focus to Route's Menu, else to the opener", () =>
     assert.deepEqual(r.names(), c.focused);
   }
 });
+
+// ---- 11-18. styles.css Route presentation (route-css) -----------------------
+// The stylesheet is parsed without comments into top-level rules and the rules inside
+// '@media (max-width: 760px)' blocks. A rule names selector S when one of its comma-separated
+// selectors equals S after whitespace collapsing; the effective value of a property for S is the
+// last declaration of it among the rules naming S in that context. Values compare normalised.
+
+function parseCss(text) {
+  const out = [];
+  let i = 0;
+  while (i < text.length) {
+    const open = text.indexOf("{", i);
+    if (open < 0) break;
+    let depth = 1;
+    let j = open + 1;
+    while (j < text.length && depth > 0) {
+      if (text[j] === "{") depth++;
+      else if (text[j] === "}") depth--;
+      j++;
+    }
+    out.push({ prelude: text.slice(i, open).trim(), body: text.slice(open + 1, j - 1) });
+    i = j;
+  }
+  return out;
+}
+
+const collapse = (s) => s.replace(/\s+/g, " ").trim();
+
+function normValue(v) {
+  const s = v.replace(/!important/g, "").replace(/("[^"]*"|'[^']*')|([^"']+)/g, (m, q, u) =>
+    q ? q : u.toLowerCase().replace(/\s*,\s*/g, ",").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")")
+      .replace(/(^|[^\d])\.(\d)/g, "$10.$2"));
+  return collapse(s);
+}
+
+function parseDecls(body) {
+  return body.split(";").map((d) => d.trim()).filter(Boolean).map((d) => {
+    const k = d.indexOf(":");
+    return [d.slice(0, k).trim().toLowerCase(), normValue(d.slice(k + 1))];
+  });
+}
+
+function flatRules(blocks) {
+  return blocks.map((b) => ({ sels: b.prelude.split(",").map(collapse), decls: parseDecls(b.body) }));
+}
+
+function loadCss() {
+  const css = read("site/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks = parseCss(css);
+  const top = flatRules(blocks.filter((b) => !b.prelude.startsWith("@")));
+  const media = blocks
+    .filter((b) => collapse(b.prelude).replace(/\s*:\s*/g, ":") === "@media (max-width:760px)")
+    .flatMap((b) => flatRules(parseCss(b.body)));
+  const every = [...top, ...flatRules(blocks.filter((b) => b.prelude.startsWith("@")).flatMap((b) => parseCss(b.body)))];
+  return { top, media, every };
+}
+
+const naming = (rules, sel) => rules.filter((r) => r.sels.includes(sel));
+const effective = (rules, sel, prop) => {
+  let v;
+  for (const r of naming(rules, sel)) for (const [p, val] of r.decls) if (p === prop) v = val;
+  return v;
+};
+
+// table: [[selector, "decl; decl"], ...] -> list of mismatches ("sel prop: got X, want Y")
+function mismatches(rules, table) {
+  const bad = [];
+  for (const [sel, text] of table) {
+    for (const [prop, want] of parseDecls(text)) {
+      const got = effective(rules, sel, prop);
+      if (got !== want) bad.push(`${sel} { ${prop} }: got ${got === undefined ? "nothing" : got}, want ${want}`);
+    }
+  }
+  return bad;
+}
+
+// declarations of rules naming `sel` whose value is not one of `allowed` (for the given props)
+function forbidden(rules, sel, props, allowed) {
+  const bad = [];
+  for (const r of naming(rules, sel)) {
+    for (const [p, v] of r.decls) if (props.includes(p) && !allowed.includes(v)) bad.push(`${sel} { ${p}: ${v} }`);
+  }
+  return bad;
+}
+
+test("11. styles.css Route base and button reset", () => {
+  const { top } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route", `font-family: var(--sans); color: var(--fg); --route-mono: ui-monospace, "SF Mono", Menlo, monospace`],
+    [":where(#route) button", `font: inherit; color: inherit; background: none; border: 0; padding: 0; border-radius: 0;
+      cursor: pointer; text-align: left; display: inline-block; align-items: normal; gap: normal; transition: none`],
+    [":where(#route) button:hover", "color: inherit"],
+  ]), []);
+});
+
+test("12. styles.css bar: type, spacing, narrow-width shrink weights and no border", () => {
+  const { top } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route-bar", "height: 64px; display: flex; align-items: center; gap: 24px; padding: 0 44px; background: var(--bg)"],
+    ["#route-brand", "font: 20px var(--serif); color: var(--fg); text-decoration: none; white-space: nowrap; flex: none"],
+    ["#route-brand i", "color: var(--muted); font-style: normal"],
+    ["#route-title", `display: flex; align-items: baseline; gap: 12px; min-width: 0; white-space: nowrap;
+      border-left: 1px solid var(--border-strong); padding-left: 24px; flex: 0 1 auto; overflow: hidden`],
+    ["#route-title:empty", "display: none"],
+    ["#route-title .t", "font: 24px/1 var(--serif); flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis"],
+    ["#route-title .sub", `font: italic 13px var(--serif); color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+      flex: 0 1000000 auto; min-width: 0`],
+    ["#route-title .c", `font: 10.5px var(--route-mono); color: var(--muted); flex: 0 1 auto; min-width: 0;
+      overflow: hidden; text-overflow: ellipsis`],
+    ["#route-hint", `margin-left: auto; min-width: 0; font: 10.5px var(--sans); letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1000000 auto`],
+    ["#route-toggle", `font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
+      white-space: nowrap; flex: none`],
+    ["#route-toggle:hover", "color: var(--fg)"],
+    ["#route-menu-btn", `flex: none; font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase;
+      color: var(--muted); white-space: nowrap`],
+    ["#route-menu-btn:hover", "color: var(--fg)"],
+  ]), []);
+  assert.deepEqual(forbidden(top, "#route-bar", ["border", "border-bottom"], ["0", "none"]), []);
+});
+
+test("13. styles.css phone: Menu sits top right inside the 760px media query", () => {
+  const { media } = loadCss();
+  assert.deepEqual(mismatches(media, [["#route-menu-btn", "position: absolute; top: 14px; right: 18px"]]), []);
+});
+
+test("14. styles.css panel: type, spacing and hairlines, on the wall without surface", () => {
+  const { top } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route-desk", "top: 64px"],
+    ["#route-panel", `position: absolute; top: 0; right: 0; bottom: 0; width: 300px; padding: 0 40px 0 34px; display: flex;
+      flex-direction: column; justify-content: center; overflow-y: auto; scrollbar-width: none`],
+    ["#route-panel::-webkit-scrollbar", "display: none"],
+    ["#route-panel .no", "font: 11px/1.4 var(--route-mono); letter-spacing: 0.06em; color: var(--muted)"],
+    ["#route-panel .pin", "font: italic 13px/1.3 var(--serif); color: var(--muted); margin-top: 4px"],
+    ["#route-panel .ptitle", "font: 400 30px/1.12 var(--serif); margin: 12px 0 4px"],
+    ["#route-panel .coord", "font: 11px/1.4 var(--route-mono); color: var(--muted); margin: 2px 0 10px"],
+    ["#route-panel .pdesc", `font: italic 15px/1.42 var(--serif); color: var(--muted); margin: 6px 0 0;
+      overflow-wrap: break-word; max-height: 9.5em; overflow-y: auto`],
+    ["#route-panel .rule", "width: 28px; height: 1px; background: var(--fg); margin: 16px 0 14px"],
+    ["#route-panel .exh", `font: 10px var(--sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted);
+      margin-bottom: 4px`],
+    ["#route-panel .exits", "display: flex; flex-direction: column"],
+    ["#route-panel .exit", `display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%;
+      border-top: 1px solid var(--border-strong); padding: 9px 0; font: 16px/1.3 var(--serif); text-align: left`],
+    ["#route-panel .exits .exit:last-of-type", "border-bottom: 1px solid var(--border-strong)"],
+    ["#route-panel .exit .en", "display: block; min-width: 0"],
+    ["#route-panel .exit:hover .en", "font-style: italic"],
+    ["#route-panel .exit.geo .en", "font-size: 14px"],
+    ["#route-panel .exit .ec", "font: 11px/1.35 var(--route-mono); color: var(--muted); white-space: normal; text-align: left"],
+    ["#route-panel .ring", `display: inline-block; width: 8px; height: 8px; border: 1px solid var(--fg); border-radius: 50%;
+      margin-right: 9px; vertical-align: 0.12em`],
+    ["#route-panel .more", `margin-top: 8px; font: 10.5px var(--sans); letter-spacing: 0.14em; text-transform: uppercase;
+      color: var(--muted)`],
+    ["#route-panel .more:hover", "color: var(--fg)"],
+    ["#route-panel .legend", "font: italic 12.5px/1.35 var(--serif); color: var(--muted); margin: 12px 0 0"],
+    ["#route .none", "font: italic 14px/1.4 var(--serif); color: var(--muted); margin: 14px 0 0"],
+  ]), []);
+  assert.deepEqual([
+    ...forbidden(top, "#route-panel", ["background", "background-color"], ["none", "transparent"]),
+    ...forbidden(top, "#route-panel", ["border", "border-left"], ["0", "none"]),
+    ...forbidden(top, "#route-panel", ["box-shadow"], ["none"]),
+  ], []);
+});
+
+test("15. styles.css root lead: bottom-aligned block with one-line two-column start rows", () => {
+  const { top, every } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route .lead", `position: absolute; top: 0; bottom: 0; left: 0; width: 520px; display: flex; flex-direction: column;
+      justify-content: flex-end; padding: 0 40px 16px 0`],
+    ["#route .lm", `font: 11px/1.4 var(--route-mono); letter-spacing: 0.06em; color: var(--muted); text-transform: uppercase`],
+    ["#route .lead h2", "font: 400 60px/1 var(--serif); margin: 14px 0 24px; letter-spacing: -0.01em"],
+    ["#route .lm.sh", "font: 10.5px var(--sans); letter-spacing: 0.14em; margin: 0 0 4px"],
+    ["#route .starts", `display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 26px; min-height: 0;
+      overflow-y: auto`],
+    ["#route .start", `display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+      border-top: 1px solid var(--border-strong); padding: 8px 0; font: 16px/1.25 var(--serif); min-width: 0`],
+    ["#route .start .lbl", "white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0"],
+    ["#route .start:hover .lbl", "font-style: italic"],
+    ["#route .pre", `font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
+      margin-right: 6px`],
+    ["#route .ec", "font: 11.5px var(--route-mono); color: var(--muted); white-space: nowrap"],
+  ]), []);
+  assert.deepEqual(every.flatMap((r) => r.sels).filter((s) => s.includes(".lead.one")), []);
+});
+
+test("16. styles.css main lane: photos with shadow and placeholder, full-height 1px dividers", () => {
+  const { top } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route-strip", "position: absolute; left: 0; top: 0; bottom: 0"],
+    [".route-ph", "position: absolute; margin: 0"],
+    [".route-ph img", `display: block; width: 100%; height: 100%; background: var(--border);
+      box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 30px 60px -30px rgba(50,35,20,.5); cursor: pointer`],
+    [".route-dv", "position: absolute; top: 0; bottom: 0; width: 1px"],
+    [".route-dv i", "position: absolute; left: 0; top: 0; bottom: 0; width: 1px; background: var(--muted)"],
+    [".route-dv.jo i", "background: var(--fg)"],
+    [".route-dv span", "position: absolute; left: 7px; top: 2px; white-space: nowrap; font: italic 13px/1.2 var(--serif); color: var(--fg)"],
+    [".route-dv span b", "font: 10.5px var(--route-mono); font-style: normal; font-weight: 400; color: var(--muted); margin-left: 7px"],
+  ]), []);
+  assert.deepEqual([
+    ...naming(top, ".route-ph").flatMap((r) => r.decls.filter(([p, v]) => p === "overflow" && v === "hidden").map(() => ".route-ph { overflow: hidden }")),
+    ...naming(top, "#route-strip").flatMap((r) => r.decls.filter(([p, v]) => p === "overflow" && v === "hidden").map(() => "#route-strip { overflow: hidden }")),
+    ...forbidden(top, ".route-dv", ["border", "border-left"], ["0", "none"]),
+  ], []);
+});
+
+test("17. styles.css track sits between the 44px gutter and the 300px panel", () => {
+  const { top } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route-track", "left: 44px; right: 300px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none"],
+    ["#route-track::-webkit-scrollbar", "display: none"],
+  ]), []);
+});
+
+test("18. styles.css Route section stays scoped, hex-free and below z-index 200 (neutral)", () => {
+  const raw = read("site/styles.css");
+  const at = raw.indexOf("/* --- Route");
+  assert.ok(at >= 0, "Route section marker exists");
+  const section = raw.slice(at).replace(/\/\*[\s\S]*?\*\//g, "");
+  const blocks = parseCss(section);
+  const rules = blocks.flatMap((b) =>
+    b.prelude.startsWith("@") ? parseCss(b.body).map((x) => ({ sel: x.prelude, body: x.body })) : [{ sel: b.prelude, body: b.body }]);
+  assert.ok(rules.length > 5);
+  const scoped = /#route(?![\w-])|#route-|\.route-|^body\.is-route|^body:not\(\.is-route\)/;
+  for (const r of rules) {
+    for (const s of r.sel.split(",").map(collapse)) assert.ok(scoped.test(s), `unscoped selector: ${s}`);
+    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(r.body), false, `${r.sel} has a hex colour`);
+    for (const z of r.body.matchAll(/z-index:\s*(-?\d+)/g)) assert.ok(Number(z[1]) < 200, `${r.sel} z-index ${z[1]}`);
+  }
+});

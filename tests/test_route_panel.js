@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 import { buildRouteData } from "../site/route-data.js";
 import { makeLane } from "../site/route-lanes.js";
 import { restoreLanes } from "../site/route-hash.js";
-import { esc, panelHtml, leadHtml, titleHtml } from "../site/route-panel.js";
+import { esc, fitSize, panelHtml, leadHtml, titleHtml } from "../site/route-panel.js";
 
 const hex = (c) => c.repeat(64);
 
@@ -131,9 +131,10 @@ test("5. panelHtml lists the first 6 forks then +n more, and all of them with mo
   const D = buildRouteData(photos, null);
   const lanes = restoreLanes(D, "/");
   const view = { lane: 0, i: idx(D, "h0") };
-  const label = (b) => text(b.match(/<span class="en">.*?<\/span>/)[0]);
+  const label = (b) => text(b.match(/<span class="en"[^>]*>.*?<\/span>/)[0]);
   const first = panelHtml(D, lanes, view);
   assert.deepEqual(buttons(first, "exit").map(label), ["T1", "T2", "T3", "T4", "T5", "T6"]);
+  assert.ok(first.includes('<span class="en" style="font-size:16px">T1</span>'), first);
   assert.ok(first.includes('<button type="button" class="more" data-more="1">+2 more</button>'), first);
   const all = panelHtml(D, lanes, view, { more: true });
   assert.deepEqual(buttons(all, "exit").map(label), ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"]);
@@ -147,8 +148,8 @@ test("6. panelHtml marks geo forks with a ring and the coordinates sub", () => {
   const bs = buttons(html, "exit geo");
   assert.equal(bs.length, 2);
   assert.equal(buttons(html, "exit").length, 0);
-  assert.ok(bs[0].includes('<span class="en"><i class="ring"></i>Within 1 km</span>'), bs[0]);
-  assert.ok(bs[1].includes('<span class="en"><i class="ring"></i>Within 25 km</span>'), bs[1]);
+  assert.ok(bs[0].includes('<span class="en" style="font-size:16px"><i class="ring"></i>Within 1 km</span>'), bs[0]);
+  assert.ok(bs[1].includes('<span class="en" style="font-size:16px"><i class="ring"></i>Within 25 km</span>'), bs[1]);
   assert.equal(text(bs[0].match(/<span class="ec">.*?<\/span>/)[0]), "47.27° N 11.40° E · 2 in all");
   assert.equal(text(bs[1].match(/<span class="ec">.*?<\/span>/)[0]), "47.27° N 11.40° E · 7 in all");
   assert.equal(forkKeys(html).length, 2);
@@ -236,7 +237,7 @@ test("11. every sink escapes and formats: fork keys and titles, pin lane name, t
   assert.ok(text(lead).startsWith("1,010 photographs · 2023–2025 Everything Start from"), text(lead));
   assert.ok(
     lead.includes(
-      `<button type="button" class="start" data-fork="t:${eA}" data-li="0" data-i=""><span class="lbl">${eAB}</span> <span class="ec">1,003</span></button>`,
+      `<button type="button" class="start" data-fork="t:${eA}" data-li="0" data-i="" title="${eAB}"><span class="lbl">${eAB}</span> <span class="ec">1,003</span></button>`,
     ),
     lead,
   );
@@ -246,7 +247,7 @@ test("11. every sink escapes and formats: fork keys and titles, pin lane name, t
   const panel = panelHtml(D, root, { lane: 0, i: idx(D, "h1") });
   assert.ok(
     panel.includes(
-      `<button type="button" class="exit" data-fork="t:${eA}" data-li="0" data-i="0" title="${eAB}"><span class="en">${eAB}</span> <span class="ec">1,003 in all</span></button>`,
+      `<button type="button" class="exit" data-fork="t:${eA}" data-li="0" data-i="0" title="${eAB}"><span class="en" style="font-size:16px">${eAB}</span> <span class="ec">1,003 in all</span></button>`,
     ),
     panel,
   );
@@ -263,4 +264,40 @@ test("11. every sink escapes and formats: fork keys and titles, pin lane name, t
     titleHtml(D, lanes[1], 2),
     `<div class="t">${eA}</div><div class="sub">from Everything</div><div class="c">1,003 photographs · 2 forks out of view</div>`,
   );
+});
+
+test("12. fitSize shrinks a label by its longest word, between 11 px and the base size", () => {
+  const long31 = "Herkomerkonkurrenzlandsberg2026";
+  assert.equal(long31.length, 31);
+  assert.equal(fitSize("Alps"), 16);
+  assert.equal(fitSize(long31), 13);
+  assert.equal(fitSize("x".repeat(40)), 11);
+  assert.equal(fitSize(long31, 300, 15), 15);
+});
+
+test("13. panelHtml sizes each fork label with fitSize, a ring inside geo forks", () => {
+  const photos = F.map((p) => (p.id === "p1" || p.id === "p2" ? { ...p, tags: [...p.tags, "herkomerkonkurrenzlandsberg2026"] } : p));
+  const D = buildRouteData(photos, CATALOG);
+  const html = panelHtml(D, restoreLanes(D, "/"), { lane: 0, i: idx(D, "p1") });
+  const bs = buttons(html, "exit");
+  assert.equal(bs.length, 3);
+  assert.deepEqual(bs.map((b) => text(b.match(/<span class="en"[^>]*>.*?<\/span>/)[0])), ["Alpine journal", "Alps", "Herkomerkonkurrenzlandsberg2026"]);
+  assert.ok(bs[1].includes('<span class="en" style="font-size:16px">Alps</span>'), bs[1]);
+  assert.ok(bs[2].includes('<span class="en" style="font-size:13px">Herkomerkonkurrenzlandsberg2026</span>'), bs[2]);
+  const G = buildRouteData(G2, null);
+  const geo = panelHtml(G, restoreLanes(G, "/"), { lane: 0, i: idx(G, hex("b")) });
+  assert.ok(buttons(geo, "exit geo")[0].includes('<span class="en" style="font-size:16px"><i class="ring"></i>Within 1 km</span>'), geo);
+});
+
+test("14. leadHtml carries the given width on the section and none without it", () => {
+  const D = buildRouteData(F, CATALOG);
+  assert.ok(leadHtml(D, { width: 400 }).startsWith('<section class="lead" style="width:400px"><div class="lm">'));
+  assert.ok(leadHtml(D).startsWith('<section class="lead"><div class="lm">'));
+});
+
+test("15. leadHtml titles every start button with its full label, collections prefixed and escaped", () => {
+  const D = buildRouteData(F, { collections: [{ id: "c1", title: "<b>Trip</b>" }] });
+  const html = leadHtml(D);
+  assert.ok(html.includes('data-fork="c:c1" data-li="0" data-i="" title="Collection &lt;b&gt;Trip&lt;/b&gt;"'), html);
+  assert.ok(html.includes('data-fork="t:alps" data-li="0" data-i="" title="Alps"'), html);
 });

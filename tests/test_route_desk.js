@@ -43,6 +43,9 @@ const fixtureF = () => [
 ];
 const CATALOG = { collections: [{ id: "c1", title: "alpine journal" }] };
 
+// Fixture FP: fixture F with every photo 750 x 1000 (portrait, aspect ratio 0.75).
+const fixtureFP = () => fixtureF().map((p) => ({ ...p, width: 750, height: 1000 }));
+
 // Fixture M: x1 has eight forks T1..T8 (each "2 in all"); x10 is untagged.
 function fixtureM() {
   const out = [];
@@ -218,9 +221,11 @@ const clickEv = (map) => ({
 });
 
 // A desk over the real state built from `hash` (a route hash without the leading '#').
-function setup({ hash, photos = fixtureF(), catalog = CATALOG, render = true } = {}) {
+function setup({ hash, photos = fixtureF(), catalog = CATALOG, render = true, vw = 1440, vh = 900, tw = 1140 } = {}) {
   const doc = makeDoc();
   const win = makeWin();
+  win.innerWidth = vw;
+  win.innerHeight = vh;
   const clock = makeClock();
   const location = { hash: "#" + hash };
   const history = makeHistory(location);
@@ -241,7 +246,7 @@ function setup({ hash, photos = fixtureF(), catalog = CATALOG, render = true } =
   const env = { clock, isOverlayOpen: () => flags.overlay, menuOpen: () => flags.menu };
   desk = createDesk({ doc, win, D, state, env, notify: (reason) => notified.push(reason) });
   const el = (id) => doc.getElementById(id);
-  el("route-track").clientWidth = 1140;
+  el("route-track").clientWidth = tw;
   if (render) desk.render("structure");
   const cur = () => state.lanes[state.lanes.length - 1];
   return { doc, win, clock, location, history, storage, D, flags, notified, state, desk, el, cur };
@@ -264,16 +269,16 @@ const figures = (html) =>
   ].map((m) => ({ k: +m[1], left: +m[2], width: +m[3], height: +m[4], src: m[5] }));
 
 const dividers = (html) =>
-  [...html.matchAll(/<div class="route-dv( jo)?" style="left:([\d.]+)px;width:([\d.]+)px">(.*?)<\/div>/g)].map((m) => ({
+  [...html.matchAll(/<div class="route-dv( jo)?" style="left:([\d.]+)px">(.*?)<\/div>/g)].map((m) => ({
     jo: !!m[1],
     left: +m[2],
-    width: +m[3],
-    label: text(m[4]),
-    inner: m[4],
+    label: text(m[3]),
+    inner: m[3],
   }));
 
 const buttons = (html, cls) => html.match(new RegExp(`<button type="button" class="${cls}"[^>]*>.*?</button>`, "g")) || [];
-const exitLabels = (html) => buttons(html, "exit(?: geo)?").map((b) => text(b.match(/<span class="en">.*?<\/span>/)[0]));
+const exitLabels = (html) =>
+  buttons(html, "exit(?: geo)?").map((b) => text(b.match(/<span class="en"[^>]*>.*?<\/span>/)[0]));
 
 // ---------- tests ----------
 
@@ -293,6 +298,20 @@ test("1. stripHtml lays out figures and dividers from the track, escapes labels,
   assert.deepEqual(dvs.map((d) => d.label), ["Snow in Alps 1", "More Snow 2", "Rest of Alps 2", "Back into Everything"]);
   assert.deepEqual(dvs.map((d) => d.jo), [false, false, false, true]);
   assert.ok(!dvs[3].inner.includes("<b>"), dvs[3].inner);
+  assert.ok(
+    html.includes('<div class="route-dv" style="left:0px"><i></i><span>Snow in Alps<b>1</b></span></div>'),
+    html,
+  );
+  assert.ok(
+    html.includes('<div class="route-dv jo" style="left:' + T.mx[3] + 'px"><i></i><span>Back into Everything</span></div>'),
+    html,
+  );
+  assert.ok(!/route-dv[^>]*width/.test(html), html);
+  const T2 = mainTrack(L, 20, 1100, false, D);
+  assert.deepEqual(T2.fits, [false, true, false, false]);
+  const narrow = dividers(stripHtml(D, L, T2, { ph: 20, upto: 60, isRoot: false }));
+  assert.equal(narrow[0].inner, "<i></i>");
+  assert.ok(narrow[1].inner.startsWith("<i></i><span>"), narrow[1].inner);
   assert.ok(html.endsWith('<div id="route-sel" class="route-sel"></div>'), html.slice(-80));
 
   const photos70 = [];
@@ -301,7 +320,9 @@ test("1. stripHtml lays out figures and dividers from the track, escapes labels,
   const L70 = restoreLanes(D70, "/").at(-1);
   const T70 = mainTrack(L70, 400, 1100, true, D70);
   const root = stripHtml(D70, L70, T70, { ph: 400, upto: 60, isRoot: true });
-  assert.ok(root.startsWith(leadHtml(D70)), root.slice(0, 120));
+  assert.equal(T70.x0, 488);
+  assert.ok(root.startsWith('<section class="lead" style="width:488px"><div class="lm">'), root.slice(0, 120));
+  assert.ok(root.startsWith(leadHtml(D70, { width: 488 })), root.slice(0, 120));
   assert.equal(figures(root).length, 61);
   assert.deepEqual([figures(root)[0].k, figures(root)[60].k], [0, 60]);
 
@@ -424,14 +445,14 @@ test("8. the track wheel scrolls sideways, preferring the larger delta, and leav
   const s = setup({ hash: SNOW });
   const track = s.el("route-track");
   track.scrollLeft = 0;
-  const a = { deltaY: 120, deltaX: 0, ctrlKey: false, prevented: 0, preventDefault() { this.prevented++; } };
+  const a = { deltaY: 120, deltaX: 0, ctrlKey: false, target: { closest: () => null }, prevented: 0, preventDefault() { this.prevented++; } };
   track.dispatch("wheel", a);
   assert.equal(track.scrollLeft, 120);
   assert.equal(a.prevented, 1);
-  const b = { deltaY: 0, deltaX: -30, ctrlKey: false, prevented: 0, preventDefault() { this.prevented++; } };
+  const b = { deltaY: 0, deltaX: -30, ctrlKey: false, target: { closest: () => null }, prevented: 0, preventDefault() { this.prevented++; } };
   track.dispatch("wheel", b);
   assert.equal(track.scrollLeft, 90);
-  const c = { deltaY: 200, deltaX: 0, ctrlKey: true, prevented: 0, preventDefault() { this.prevented++; } };
+  const c = { deltaY: 200, deltaX: 0, ctrlKey: true, target: { closest: () => null }, prevented: 0, preventDefault() { this.prevented++; } };
   track.dispatch("wheel", c);
   assert.equal(track.scrollLeft, 90);
   assert.equal(c.prevented, 0);
@@ -439,6 +460,7 @@ test("8. the track wheel scrolls sideways, preferring the larger delta, and leav
 
 test("9. a track scroll moves the focus to the centred photo without re-centring the track", () => {
   const s = setup({ hash: SNOW });
+  s.clock.advance(250); // past the setup render's 250 ms re-centring lock
   const track = s.el("route-track");
   const T = deskTrack(s);
   const target = trackScroll(T, 2, 1140, false);
@@ -471,6 +493,7 @@ test("11. panel and lead fork buttons open a lane, and +n more shows every fork"
   const html = a.el("route-strip").innerHTML;
   const left = (id) => figures(html).find((f) => f.src === `/images/${id}.jpg`).left;
   const join = dividers(html).find((d) => d.jo);
+  assert.ok(join, "the strip has a join divider: " + html);
   assert.equal(join.label, "Back into Everything");
   assert.ok(join.left > left("p4") && join.left < left("p3"), "join divider sits between p4 and p3");
   assert.equal(a.state.focusId(), "p2");
@@ -487,6 +510,7 @@ test("11. panel and lead fork buttons open a lane, and +n more shows every fork"
   assert.equal(m.state.focusId(), "x1");
   const before = m.el("route-panel").innerHTML;
   assert.deepEqual(exitLabels(before), ["T1", "T2", "T3", "T4", "T5", "T6"]);
+  assert.ok(before.includes('<span class="en" style="font-size:16px">T1</span>'), before);
   assert.ok(before.includes('data-more="1">+2 more</button>'), before);
   m.el("route-panel").dispatch("click", clickEv({ "[data-more]": { dataset: { more: "1" } } }));
   const after = m.el("route-panel").innerHTML;
@@ -607,6 +631,7 @@ test("16. the strip renders 60 photos ahead of the focus and re-renders once the
 
 test("17. a second showHover within 60 ms replaces the pending one: only the last view lands", () => {
   const s = setup({ hash: SNOW });
+  s.clock.advance(250); // past the setup render's 250 ms re-centring lock
   const panel = s.el("route-panel");
   s.desk.showHover({ lane: 1, i: s.D.idx.get("p1") });
   s.clock.advance(30);
@@ -620,4 +645,178 @@ test("17. a second showHover within 60 ms replaces the pending one: only the las
   assert.equal(panel.writes.length, written + 1, "exactly one panel update");
   assert.ok(text(panel.innerHTML).includes("No. 3 / 3"), text(panel.innerHTML));
   assert.ok(!text(panel.innerHTML).includes("No. 2 / 3"), text(panel.innerHTML));
+});
+
+// ---------- root lead, wheel over the start list, divider markup, track focus lock ----------
+
+const wheelEv = (target, extra = {}) => ({
+  deltaY: 120,
+  deltaX: 0,
+  ctrlKey: false,
+  target,
+  prevented: 0,
+  preventDefault() {
+    this.prevented++;
+  },
+  ...extra,
+});
+const startsTarget = (scrollHeight, clientHeight) => ({
+  closest: (sel) => (sel === ".starts" ? { scrollHeight, clientHeight } : null),
+});
+// The track fires a scroll event after the browser moved it to `left`.
+const scrollTo = (s, left) => {
+  const track = s.el("route-track");
+  track.scrollLeft = left;
+  track.dispatch("scroll", {});
+};
+const SNOW_P3 = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p3";
+
+test("18. the root lead is 400 px wide when the first photo fills the track, and the first photo starts at its edge", () => {
+  const s = setup({ hash: "/", vw: 1440, vh: 900, tw: 1096 });
+  const html = s.el("route-strip").innerHTML;
+  assert.ok(html.startsWith('<section class="lead" style="width:400px">'), html.slice(0, 100));
+  const fig = figures(html)[0];
+  assert.deepEqual([fig.left, fig.width, fig.height], [400, 1095, 730]);
+});
+
+test("19. the root lead widens to leave the first portrait photo its room on a short window", () => {
+  const s = setup({ hash: "/", photos: fixtureFP(), vw: 1280, vh: 720, tw: 936 });
+  const html = s.el("route-strip").innerHTML;
+  assert.ok(html.startsWith('<section class="lead" style="width:504px">'), html.slice(0, 100));
+  assert.ok(figures(html)[0].left === 504, html.slice(0, 400));
+  assert.ok(/<figure class="route-ph" data-k="0" style="left:504px;/.test(html), html.slice(0, 600));
+});
+
+test("20. a wheel over an overflowing start list scrolls the list and leaves the track alone", () => {
+  const s = setup({ hash: "/" });
+  const track = s.el("route-track");
+  assert.equal(track.scrollLeft, 0);
+  const writes = track.scrollWrites.length;
+  const ev = wheelEv(startsTarget(400, 300));
+  track.dispatch("wheel", ev);
+  assert.equal(ev.prevented, 0);
+  assert.equal(track.scrollLeft, 0);
+  assert.equal(track.scrollWrites.length, writes, "the desk must not write scrollLeft");
+});
+
+test("21. a wheel over a start list that fits still moves the track", () => {
+  const s = setup({ hash: "/" });
+  const track = s.el("route-track");
+  assert.equal(track.scrollLeft, 0);
+  const ev = wheelEv(startsTarget(400, 400));
+  track.dispatch("wheel", ev);
+  assert.equal(ev.prevented, 1);
+  assert.equal(track.scrollLeft, 120);
+});
+
+test("22. dividers carry only a left, so a click on a photo reaches its figure and focuses it", () => {
+  const s = setup({ hash: SNOW, vw: 1440, vh: 900, tw: 1096 });
+  const html = s.el("route-strip").innerHTML;
+  assert.equal(figures(html).find((f) => f.k === 1).left, 1003);
+  assert.ok(html.includes('<div class="route-dv" style="left:975px">'), html);
+  s.el("route-track").dispatch("click", clickEv({ "figure[data-k]": { dataset: { k: "1" } } }));
+  assert.equal(s.state.focusId(), "p3");
+  assert.ok(text(s.el("route-panel").innerHTML).includes("No. 2 / 5"), text(s.el("route-panel").innerHTML));
+});
+
+test("23. the render centres a later photo in the area between gutter and panel", () => {
+  const s = setup({
+    hash: "/r/t%3Aalps~p2/t%3Asnow~p2?at=p6",
+    photos: fixtureFP(),
+    vw: 1440,
+    vh: 900,
+    tw: 1096,
+  });
+  // The focus on p6 leaves the Alps strand hidden, so the main lane is taller than the spec's 622 px:
+  // ph 666, pw 499.5, p6's left 1083, scrollLeft 1083 + 499.5 / 2 - 548.
+  assert.equal(s.state.focusId(), "p6");
+  assert.equal(s.el("route-track").scrollLeft, 784.75);
+});
+
+test("24. a scroll event right after ArrowLeft's re-centring is ignored, so the focus stays", () => {
+  // 1140 px track: at 1096 px the nearest-centre rule alone would also keep p2 here (ph 666 after the
+  // focus left the Alps strand), so only the lock makes this fail without it.
+  const s = setup({ hash: SNOW_P3, photos: fixtureFP(), vw: 1440, vh: 900, tw: 1140 });
+  s.clock.advance(250);
+  s.doc.dispatch("keydown", keyEv("ArrowLeft"));
+  s.clock.advance(300);
+  scrollTo(s, 0);
+  assert.equal(s.state.focusId(), "p2");
+  assert.ok(text(s.el("route-panel").innerHTML).includes("No. 1 / 5"), text(s.el("route-panel").innerHTML));
+  assert.ok(s.history.replaces.at(-1).endsWith("?at=p2"), JSON.stringify(s.history.replaces));
+});
+
+test("25. a scroll to 0 after ArrowDown keeps the parent lane's focus on the joint", () => {
+  const s = setup({ hash: SNOW, photos: fixtureFP(), vw: 1440, vh: 900, tw: 1096 });
+  s.clock.advance(250);
+  s.doc.dispatch("keydown", keyEv("ArrowDown"));
+  s.clock.advance(300);
+  scrollTo(s, 0);
+  assert.equal(s.state.lanes.length, 2);
+  assert.deepEqual(s.state.lanes.map((L) => L.path.length), [0, 1]);
+  assert.equal(s.state.focusId(), "p2");
+  assert.ok(text(s.el("route-panel").innerHTML).includes("No. 1 / 3"), text(s.el("route-panel").innerHTML));
+});
+
+test("26. a scroll within 250 ms of a key's re-centring does not move the focus", () => {
+  const s = setup({ hash: "/r/t%3Aalps~p2?at=p1", photos: fixtureFP(), vw: 1440, vh: 900, tw: 1096 });
+  s.clock.advance(250);
+  s.doc.dispatch("keydown", keyEv("ArrowLeft"));
+  s.clock.advance(50);
+  scrollTo(s, 300);
+  assert.equal(s.state.focusId(), "p2");
+});
+
+test("27. a wheel scroll outside the lock moves the focus to the centred photo", () => {
+  const s = setup({ hash: "/r/t%3Aalps~p2?at=p2", photos: fixtureFP(), vw: 1440, vh: 900, tw: 1096 });
+  s.clock.advance(300);
+  const track = s.el("route-track");
+  assert.equal(track.scrollLeft, 0);
+  track.dispatch("wheel", wheelEv({ closest: () => null }, { deltaY: 300 }));
+  assert.equal(track.scrollLeft, 300);
+  track.dispatch("scroll", {});
+  assert.equal(s.state.focusId(), "p1");
+});
+
+test("28. a resize render locks scrolls for 250 ms, after which they move the focus again", () => {
+  const s = setup({ hash: "/r/t%3Aalps~p2?at=p2", photos: fixtureFP(), vw: 1440, vh: 900, tw: 1096 });
+  s.clock.advance(300);
+  s.desk.render("resize");
+  s.clock.advance(100);
+  scrollTo(s, 300);
+  assert.equal(s.state.focusId(), "p2");
+  s.clock.advance(200);
+  scrollTo(s, 300);
+  assert.equal(s.state.focusId(), "p1");
+});
+
+test("29. a narrow window's root lane keeps photo 0 focused after a scroll event at 0", () => {
+  const s = setup({ hash: "/", vw: 1024, vh: 768, tw: 680 });
+  s.clock.advance(300);
+  scrollTo(s, 0);
+  assert.equal(s.el("route-track").scrollLeft, 0);
+  assert.equal(s.state.focusId(), "p1");
+  assert.ok(text(s.el("route-panel").innerHTML).includes("No. 1 / 6"), text(s.el("route-panel").innerHTML));
+});
+
+test("30. destroy cancels the re-centring lock timer", () => {
+  const s = setup({ hash: SNOW });
+  assert.ok(s.clock.pending() >= 1);
+  s.desk.destroy();
+  assert.equal(s.clock.pending(), 0);
+});
+
+test("31. a second re-centre within 250 ms restarts the lock, so the first timer does not unlock early", () => {
+  const s = setup({ hash: "/r/t%3Aalps~p2?at=p2", photos: fixtureFP(), vw: 1440, vh: 900, tw: 1096 });
+  s.clock.advance(300);
+  s.desk.render("resize");
+  s.clock.advance(200);
+  s.desk.render("resize");
+  s.clock.advance(100);
+  // 300 ms after the first re-centre (its own lock is over) but 100 ms after the second.
+  scrollTo(s, 300);
+  assert.equal(s.state.focusId(), "p2");
+  s.clock.advance(200);
+  scrollTo(s, 300);
+  assert.equal(s.state.focusId(), "p1");
 });

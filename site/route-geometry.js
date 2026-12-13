@@ -16,6 +16,7 @@ const DOTMIN = 10;
 const DIVW = 28;
 const GAPX = 14;
 const LEADW = 520;
+const LEADMIN = 400;
 const DEFAULT_AR = 1.5;
 
 const isShort = (vh) => vh < 800;
@@ -217,7 +218,8 @@ export function mainTrack(L, ph, tw, isRoot, D) {
   const px = [];
   const pw = [];
   const mx = L.marks.map(() => 0);
-  let x = isRoot && n ? Math.min(LEADW, tw - ph * arOf(0) - 12) : 0;
+  const x0 = isRoot && n ? Math.max(LEADMIN, Math.min(LEADW, tw - ph * arOf(0) - 12)) : 0;
+  let x = x0;
   for (let k = 0; k < n; k++) {
     if (markAt.has(k)) {
       mx[markAt.get(k)] = x;
@@ -234,7 +236,7 @@ export function mainTrack(L, ph, tw, isRoot, D) {
     const txt = m.join ? m.label : m.label + " · " + fmtNum(m.n);
     return txt.length * 6.4 + 12 <= dw[i] - 10;
   });
-  return { px, pw, mx, dw, fits, totalW };
+  return { px, pw, mx, dw, fits, totalW, x0 };
 }
 
 export function trackFocus(T, scrollLeft, tw) {
@@ -249,6 +251,12 @@ export function trackFocus(T, scrollLeft, tw) {
     }
   });
   return best;
+}
+
+export function scrollFocus(T, scrollLeft, tw, focus, isRoot) {
+  const atEnd = scrollLeft <= 1 || scrollLeft >= T.totalW - tw - 1;
+  if (atEnd && T.px[focus] >= scrollLeft && T.px[focus] + T.pw[focus] <= scrollLeft + tw) return focus;
+  return trackFocus(T, scrollLeft, tw);
 }
 
 export function trackScroll(T, k, tw, isRoot) {

@@ -472,7 +472,7 @@ test("2. the first render shows the shell, lead and a map frame and touches only
   // THEN the shell carries the brand link and the Menu button, and no stream markup
   assert.ok(html.includes('id="route"'));
   assert.ok(!html.includes("home-stream"));
-  assert.ok(html.includes('<a id="route-brand" class="route-brand" href="#/">my.ordinary.click</a>'), html);
+  assert.ok(html.includes('<a id="route-brand" class="route-brand" href="#/">my.ordinary<i>.click</i></a>'), html);
   assert.ok(html.includes('id="route-menu-btn"') && html.includes(">Menu</button>"), html);
   // the strip holds the lead, and a map frame was requested and paints
   assert.ok(t.el("route-strip").innerHTML.includes("Start from"), t.el("route-strip").innerHTML);
@@ -741,4 +741,63 @@ test("12. a window resize re-lays out the desk and repaints the map", async () =
   assert.ok(t.el("route-strip").writes.length > writes, "the strip was laid out again");
   const rec = t.paint();
   assert.ok(has(rec, "clearRect", [0, 0, 1200, 836]), "the map repainted at the new width");
+});
+
+// ---------- integration: the finished shell through the real desk, geometry and panel ----------
+
+const fixtureFP = () => fixtureF().map((p) => ({ ...p, width: 750, height: 1000 }));
+const BRAND = '<a id="route-brand" class="route-brand" href="#/">my.ordinary<i>.click</i></a>';
+
+test("13. the brand reads my.ordinary.click without tags", async () => {
+  // GIVEN fixture F at '/' on a 1440x900 window
+  const t = setup();
+  t.el("route-track").clientWidth = 1096;
+  // WHEN ready settles
+  await t.ready();
+  // THEN #app holds the brand markup, whose text is 'my.ordinary.click'
+  assert.ok(t.app.innerHTML.includes(BRAND), t.app.innerHTML);
+  assert.equal(text(BRAND).replace(/\s+/g, ""), "my.ordinary.click");
+});
+
+test("14. Menu is the bar's last control: only the #route-menu list follows it", async () => {
+  const t = setup();
+  await t.ready();
+  const html = t.app.innerHTML;
+  const toggle = html.indexOf('id="route-toggle"');
+  const menuBtn = html.indexOf('id="route-menu-btn"');
+  assert.ok(toggle >= 0 && menuBtn > toggle, "toggle before Menu");
+  const tail = html.slice(html.indexOf("</button>", menuBtn) + "</button>".length, html.indexOf("</header>"));
+  assert.ok(!/<button|<a[ >]/.test(tail), tail);
+  assert.ok(tail.includes('id="route-menu"'), tail);
+});
+
+test("15. the root lead is 400 px wide and the first photo starts at x0 on a 1440x900 window", async () => {
+  // GIVEN fixture F at '/' and a 1096 px track
+  const t = setup();
+  t.el("route-track").clientWidth = 1096;
+  // WHEN ready settles
+  await t.ready();
+  // THEN the lead carries the width from the geometry and the first photo sits at left 400
+  const strip = t.el("route-strip").innerHTML;
+  assert.ok(strip.startsWith('<section class="lead" style="width:400px">'), strip.slice(0, 120));
+  const fig = /<figure class="route-ph[^"]*"[^>]*style="([^"]*)"/.exec(strip);
+  assert.ok(fig, strip);
+  assert.ok(fig[1].startsWith("left:400px;top:20px;width:1095px;height:730px"), fig[1]);
+});
+
+test("16. a track scroll right after ArrowLeft keeps the focus where the arrow put it", async () => {
+  // GIVEN fixture FP at p2 of #alps (at p1) on 1440x900, 1140 px track
+  const t = setup({ hash: "/r/t%3Aalps~p2?at=p1", stub: stubs({ photos: fixtureFP() }) });
+  t.el("route-track").clientWidth = 1140;
+  await t.ready();
+  // WHEN ArrowLeft is pressed and the track then reports scroll at 0 after 300 ms
+  t.doc.dispatch("keydown", keyEv("ArrowLeft"));
+  const track = t.el("route-track");
+  track.scrollLeft = 0;
+  t.clock.advance(300);
+  track.dispatch("scroll", {});
+  // THEN the focus stays on p2
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 1 / 3"), text(t.el("route-panel").innerHTML));
+  assert.ok(t.history.replaces.length > 0, "replaceState ran");
+  assert.ok(/\?at=p2$/.test(t.history.replaces.at(-1)), t.history.replaces.at(-1));
 });

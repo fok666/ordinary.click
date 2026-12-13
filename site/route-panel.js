@@ -37,7 +37,7 @@ export function panelHtml(D, lanes, view, { more = false } = {}) {
     h +=
       '<button type="button" class="exit' + (geo ? " geo" : "") + '" data-fork="' + esc(f.key) +
       '" data-li="' + view.lane + '" data-i="' + i + '" title="' + esc(f.names.join(" / ")) + '">' +
-      '<span class="en">' + (geo ? '<i class="ring"></i>' : "") + esc(f.label) + "</span> " +
+      '<span class="en" style="font-size:' + fitSize(f.label) + 'px">' + (geo ? '<i class="ring"></i>' : "") + esc(f.label) + "</span> " +
       '<span class="ec">' + (f.sub ? esc(f.sub) + " · " : "") + esc(countText(f)) + "</span></button>";
   }
   if (!more && forks.length > SHOWN)
@@ -45,16 +45,23 @@ export function panelHtml(D, lanes, view, { more = false } = {}) {
   return h + '</div><p class="legend">here = top group of the new lane · in all = its set</p>';
 }
 
-export function leadHtml(D) {
+export function fitSize(label, maxPx = 222, base = 16) {
+  const w = Math.max(1, ...String(label).split(/\s+/).map((x) => x.length));
+  return Math.max(11, Math.min(base, Math.floor(maxPx / (0.52 * w))));
+}
+
+export function leadHtml(D, { width } = {}) {
   const years = D.P.map((p) => new Date(p.t * 1000).getFullYear());
   let h =
-    '<section class="lead"><div class="lm">' + fmtNum(D.N) + " photographs · " +
+    '<section class="lead"' + (width != null ? ' style="width:' + width + 'px"' : "") + '><div class="lm">' + fmtNum(D.N) + " photographs · " +
     Math.min(...years) + "–" + Math.max(...years) +
     '</div><h2>Everything</h2><div class="lm sh">Start from</div><div class="starts">';
   for (const s of startsList(D)) {
+    const collection = s.rank === COLLECTION_RANK;
     h +=
-      '<button type="button" class="start" data-fork="' + esc(s.key) + '" data-li="0" data-i="">' +
-      '<span class="lbl">' + (s.rank === COLLECTION_RANK ? '<span class="pre">Collection</span> ' : "") + esc(s.label) + "</span> " +
+      '<button type="button" class="start" data-fork="' + esc(s.key) + '" data-li="0" data-i="" title="' +
+      esc((collection ? "Collection " : "") + s.label) + '">' +
+      '<span class="lbl">' + (collection ? '<span class="pre">Collection</span> ' : "") + esc(s.label) + "</span> " +
       '<span class="ec">' + fmtNum(s.total) + "</span></button>";
   }
   return h + "</div></section>";

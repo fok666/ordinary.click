@@ -1,5 +1,5 @@
 // Route desktop view outside the canvas: bar title/hint/toggle, main-lane strip, info panel.
-import { deskScale, mapRows, mainGeom, mainTrack, trackFocus, trackScroll } from "./route-geometry.js";
+import { deskScale, mapRows, mainGeom, mainTrack, scrollFocus, trackScroll } from "./route-geometry.js";
 import { esc, panelHtml, leadHtml, titleHtml } from "./route-panel.js";
 import { shouldHandleKey } from "./route-state.js";
 import { fmtNum } from "./route-data.js";
@@ -10,11 +10,12 @@ const AHEAD = 60;
 const TOP = 20;
 const SEL_GAP = 7;
 const HOVER_MS = 60;
+const LOCK_MS = 250;
 
 const r2 = (n) => Math.round(n * 100) / 100;
 
 export function stripHtml(D, L, T, { ph, upto, isRoot } = {}) {
-  let h = isRoot ? leadHtml(D) : "";
+  let h = isRoot ? leadHtml(D, { width: r2(T.x0) }) : "";
   const last = Math.min(upto, L.total - 1);
   for (let k = 0; k <= last; k++) {
     h +=
@@ -25,8 +26,8 @@ export function stripHtml(D, L, T, { ph, upto, isRoot } = {}) {
   L.marks.forEach((m, mi) => {
     if (m.k > upto) return;
     h +=
-      '<div class="route-dv' + (m.join ? " jo" : "") + '" style="left:' + r2(T.mx[mi]) + "px;width:" + r2(T.dw[mi]) + 'px">' +
-      (T.fits[mi] ? "<span>" + esc(m.label) + "</span>" + (m.join ? "" : "<b>" + fmtNum(m.n) + "</b>") : "") +
+      '<div class="route-dv' + (m.join ? " jo" : "") + '" style="left:' + r2(T.mx[mi]) + 'px"><i></i>' +
+      (T.fits[mi] ? "<span>" + esc(m.label) + (m.join ? "" : "<b>" + fmtNum(m.n) + "</b>") + "</span>" : "") +
       "</div>";
   });
   return h + '<div id="route-sel" class="route-sel"></div>';
@@ -47,6 +48,7 @@ export function createDesk({ doc, win, D, state, env, notify } = {}) {
   let more = false;
   let hoverTimer = null;
   let fromScroll = false;
+  let lockTimer = null;
 
   const cur = () => state.lanes[state.lanes.length - 1];
   const isRoot = () => state.lanes.length === 1;
@@ -71,6 +73,10 @@ export function createDesk({ doc, win, D, state, env, notify } = {}) {
   }
 
   function recentre() {
+    if (lockTimer !== null) env.clock.clearTimeout(lockTimer);
+    lockTimer = env.clock.setTimeout(() => {
+      lockTimer = null;
+    }, LOCK_MS);
     const L = cur();
     if (L.total) track.scrollLeft = trackScroll(T, L.focus, tw, isRoot());
   }
@@ -131,14 +137,17 @@ export function createDesk({ doc, win, D, state, env, notify } = {}) {
 
   function onWheel(e) {
     if (e.ctrlKey) return;
+    const list = e.target?.closest?.(".starts");
+    if (list && list.scrollHeight > list.clientHeight) return;
     e.preventDefault();
     track.scrollLeft += Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
   }
 
   function onScroll() {
+    if (lockTimer !== null) return;
     fromScroll = true;
     try {
-      state.setFocus(trackFocus(T, track.scrollLeft, tw));
+      state.setFocus(scrollFocus(T, track.scrollLeft, tw, cur().focus, isRoot()));
     } finally {
       fromScroll = false;
     }
@@ -186,6 +195,8 @@ export function createDesk({ doc, win, D, state, env, notify } = {}) {
       toggle.removeEventListener("click", toggleAutoHide);
       if (hoverTimer !== null) env.clock.clearTimeout(hoverTimer);
       hoverTimer = null;
+      if (lockTimer !== null) env.clock.clearTimeout(lockTimer);
+      lockTimer = null;
     },
   };
 }
