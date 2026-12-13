@@ -391,25 +391,50 @@ function flatRules(blocks) {
   return blocks.map((b) => ({ sels: b.prelude.split(",").map(collapse), decls: parseDecls(b.body) }));
 }
 
+const normCtx = (p) => collapse(p).replace(/\s*:\s*/g, ":");
+
+// Comments stripped; every rule with ctx '' at the top level and ctx = the normalised prelude of
+// the @media block it sits in.
+function parseRules(cssText) {
+  const blocks = parseCss(cssText.replace(/\/\*[\s\S]*?\*\//g, ""));
+  return blocks.flatMap((b) =>
+    b.prelude.startsWith("@")
+      ? flatRules(parseCss(b.body)).map((r) => ({ ctx: normCtx(b.prelude), ...r }))
+      : flatRules([b]).map((r) => ({ ctx: "", ...r })));
+}
+
 function loadCss() {
-  const css = read("site/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  const blocks = parseCss(css);
-  const top = flatRules(blocks.filter((b) => !b.prelude.startsWith("@")));
-  const media = blocks
-    .filter((b) => collapse(b.prelude).replace(/\s*:\s*/g, ":") === "@media (max-width:760px)")
-    .flatMap((b) => flatRules(parseCss(b.body)));
-  const every = [...top, ...flatRules(blocks.filter((b) => b.prelude.startsWith("@")).flatMap((b) => parseCss(b.body)))];
+  const contexts = parseRules(read("site/styles.css"));
+  const top = contexts.filter((r) => r.ctx === "");
+  const media = contexts.filter((r) => r.ctx === "@media (max-width:760px)");
+  const every = contexts;
   // rules inside the @media blocks whose prelude equals `prelude` after whitespace and ':' spacing collapse
-  const norm = (p) => collapse(p).replace(/\s*:\s*/g, ":");
-  const inMedia = (prelude) =>
-    blocks.filter((b) => norm(b.prelude) === norm(prelude)).flatMap((b) => flatRules(parseCss(b.body)));
-  // every rule with the prelude of the @media block it sits in ("" at top level)
-  const contexts = [
-    ...top.map((r) => ({ ctx: "", ...r })),
-    ...blocks.filter((b) => b.prelude.startsWith("@")).flatMap((b) =>
-      flatRules(parseCss(b.body)).map((r) => ({ ctx: norm(b.prelude), ...r }))),
-  ];
+  const inMedia = (prelude) => contexts.filter((r) => r.ctx === normCtx(prelude));
   return { top, media, every, inMedia, contexts };
+}
+
+// R26 checks over CSS text (spec Interfaces: Hover check, Start hover scope check, Layout-affecting properties)
+const HOVER_CTX = "@media (hover:hover) and (pointer:fine)";
+const ROUTE_SCOPE = /#route(?![\w-])|#route-|\.route-/;
+const LAYOUT_PROP = new RegExp(
+  "^(font(-style|-size|-weight|-family|-stretch)?|letter-spacing|word-spacing|line-height|text-transform|white-space" +
+  "|padding(-.+)?|margin(-.+)?|border(-(width|style))?|border-(top|right|bottom|left)(-(width|style))?|display" +
+  "|width|height|min-width|min-height|max-width|max-height)$");
+
+function hoverReports(cssText) {
+  const out = [];
+  for (const r of parseRules(cssText)) {
+    if (r.ctx === HOVER_CTX) continue;
+    for (const sel of r.sels) {
+      if (!sel.includes(":hover") || !ROUTE_SCOPE.test(sel)) continue;
+      for (const [p] of r.decls) if (LAYOUT_PROP.test(p)) out.push([sel, p]);
+    }
+  }
+  return out;
+}
+
+function startHoverReports(cssText) {
+  return parseRules(cssText).flatMap((r) => r.sels).filter((s) => s.includes(".start:hover") && !s.startsWith("#route-desk "));
 }
 
 const naming = (rules, sel) => rules.filter((r) => r.sels.includes(sel));
@@ -588,7 +613,6 @@ test("14. styles.css panel: type, spacing and hairlines, on the wall without sur
       border-top: 1px solid var(--border-strong); padding: 9px 0; font: 16px/1.3 var(--serif); text-align: left`],
     ["#route-panel .exits .exit:last-of-type", "border-bottom: 1px solid var(--border-strong)"],
     ["#route-panel .exit .en", "display: block; min-width: 0"],
-    ["#route-panel .exit:hover .en", "font-style: italic"],
     ["#route-panel .exit.geo .en", "font-size: 14px"],
     ["#route-panel .exit .ec", "font: 11px/1.35 var(--route-mono); color: var(--muted); white-space: normal; text-align: left"],
     ["#route-panel .ring", `display: inline-block; width: 8px; height: 8px; border: 1px solid var(--fg); border-radius: 50%;
@@ -619,7 +643,6 @@ test("15. styles.css root lead: bottom-aligned block with one-line two-column st
     ["#route .start", `display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
       border-top: 1px solid var(--border-strong); padding: 8px 0; font: 16px/1.25 var(--serif); min-width: 0`],
     ["#route .start .lbl", "white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0"],
-    ["#route .start:hover .lbl", "font-style: italic"],
     ["#route .pre", `font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
       margin-right: 6px`],
     ["#route .ec", "font: 11.5px var(--route-mono); color: var(--muted); white-space: nowrap"],
@@ -670,4 +693,59 @@ test("18. styles.css Route section stays scoped, hex-free and below z-index 200 
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(r.body), false, `${r.sel} has a hex colour`);
     for (const z of r.body.matchAll(/z-index:\s*(-?\d+)/g)) assert.ok(Number(z[1]) < 200, `${r.sel} z-index ${z[1]}`);
   }
+});
+
+test("19. hoverReports reads literal CSS text (neutral)", () => {
+  assert.deepEqual(hoverReports("#route .start:hover .lbl { font-style: italic; }"), [["#route .start:hover .lbl", "font-style"]]);
+  assert.deepEqual(hoverReports(
+    "@media (hover: hover) and (pointer: fine) { #route .start:hover .lbl { font-style: italic; } }\n#route-toggle:hover { color: var(--fg); }"), []);
+});
+
+test("20. startHoverReports reads literal CSS text (neutral)", () => {
+  assert.deepEqual(startHoverReports(
+    "@media (hover: hover) and (pointer: fine) { #route .start:hover .lbl { font-style: italic; } }"), ["#route .start:hover .lbl"]);
+});
+
+test("21. styles.css layout-affecting hover rules sit only in the fine-pointer hover block, start hover only on the desk", () => {
+  const css = read("site/styles.css");
+  assert.deepEqual(hoverReports(css), []);
+  assert.deepEqual(startHoverReports(css), []);
+  const { top, inMedia, contexts } = loadCss();
+  const hov = inMedia("@media (hover: hover) and (pointer: fine)");
+  assert.equal(effective(hov, "#route-desk .start:hover .lbl", "font-style"), "italic");
+  assert.equal(effective(hov, "#route-panel .exit:hover .en", "font-style"), "italic");
+  const named = ["#route-desk .start:hover .lbl", "#route-panel .exit:hover .en", "#route .start:hover .lbl"];
+  assert.deepEqual(contexts.filter((r) => r.ctx !== HOVER_CTX).flatMap((r) => r.sels).filter((s) => named.includes(s)), []);
+  assert.deepEqual(naming(top, "#route-desk .start:hover .lbl").concat(naming(top, "#route-panel .exit:hover .en")), []);
+});
+
+test("22. styles.css colour-only hover rules stay unconditional and the phone block has no hover rule (neutral)", () => {
+  const { top, media } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    [":where(#route) button:hover", "color: inherit"],
+    ["#route-toggle:hover", "color: var(--fg)"],
+    ["#route-menu-btn:hover", "color: var(--fg)"],
+    ["#route-panel .more:hover", "color: var(--fg)"],
+  ]), []);
+  assert.deepEqual(media.flatMap((r) => r.sels).filter((s) => s.includes(":hover")), []);
+});
+
+test("23. styles.css State screen CSS: desktop rules at the top level, phone overrides in the 760px block", () => {
+  const { top, media } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route[data-state] .route-menu-wrap", "margin-left: auto"],
+    ["#route-msg", `position: fixed; top: 64px; left: 0; right: 0; bottom: 0; z-index: 10; padding: 0 44px; overflow-y: auto;
+      display: flex; flex-direction: column`],
+    ["#route-msg section", "padding: 0; color: var(--fg)"],
+    ["#route-msg section > p:first-child", "font: 400 60px/1 var(--serif); letter-spacing: -0.01em; margin: 14px 0 24px; max-width: 480px"],
+    ["#route-msg section > p + p", "margin: 0"],
+    ["#route-msg #route-retry", "display: inline-flex; padding: .45rem .9rem; border: 1px solid var(--accent); border-radius: 999px"],
+  ]), []);
+  assert.deepEqual(
+    naming(top, "#route-msg").flatMap((r) => r.decls).filter(([p]) => p === "justify-content").map(([, v]) => v),
+    ["center", "safe center"]);
+  assert.deepEqual(mismatches(media, [
+    ["#route-msg", "position: static; display: block; padding: 8px 18px 0"],
+    ["#route-msg section > p:first-child", "font-size: 42px; margin: 12px 0 18px; max-width: none"],
+  ]), []);
 });

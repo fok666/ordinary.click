@@ -1297,7 +1297,6 @@ body:not(.is-route) .route-help { display: none; }
 }
 #route-panel .exits .exit:last-of-type { border-bottom: 1px solid var(--border-strong); }
 #route-panel .exit .en { display: block; min-width: 0; }
-#route-panel .exit:hover .en { font-style: italic; }
 #route-panel .exit.geo .en { font-size: 14px; }
 #route-panel .exit .ec { font: 11px/1.35 var(--route-mono); color: var(--muted); white-space: normal; text-align: left; }
 #route-panel .ring {
@@ -1327,7 +1326,6 @@ body:not(.is-route) .route-help { display: none; }
   border-top: 1px solid var(--border-strong); padding: 8px 0; font: 16px/1.25 var(--serif); min-width: 0;
 }
 #route .start .lbl { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-#route .start:hover .lbl { font-style: italic; }
 #route .pre {
   font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
   margin-right: 6px;
@@ -1363,6 +1361,21 @@ body:not(.is-route) .route-help { display: none; }
 .route-menu-legal { margin: .5rem .6rem 0; font-size: .75rem; color: var(--muted); }
 
 #route-phone { display: none; }
+
+@media (hover: hover) and (pointer: fine) {
+  #route-panel .exit:hover .en { font-style: italic; }
+  #route-desk .start:hover .lbl { font-style: italic; }
+}
+
+#route[data-state] .route-menu-wrap { margin-left: auto; }
+#route-msg {
+  position: fixed; top: 64px; left: 0; right: 0; bottom: 0; z-index: 10; padding: 0 44px; overflow-y: auto;
+  display: flex; flex-direction: column; justify-content: center; justify-content: safe center;
+}
+#route-msg section { padding: 0; color: var(--fg); }
+#route-msg section > p:first-child { font: 400 60px/1 var(--serif); letter-spacing: -0.01em; margin: 14px 0 24px; max-width: 480px; }
+#route-msg section > p + p { margin: 0; }
+#route-msg #route-retry { display: inline-flex; padding: .45rem .9rem; border: 1px solid var(--accent); border-radius: 999px; }
 
 @media (min-width: 761px) and (max-width: 1099px) {
   #route-hint { display: none; }
@@ -1447,4 +1460,6 @@ body:not(.is-route) .route-help { display: none; }
   #route .chip.more {
     font: 10.5px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
   }
+  #route-msg { position: static; display: block; padding: 8px 18px 0; }
+  #route-msg section > p:first-child { font-size: 42px; margin: 12px 0 18px; max-width: none; }
 }

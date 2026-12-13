@@ -15,21 +15,31 @@ const LOADING = '<section class="loading"><p>Loading photos…</p></section>';
 const EMPTY =
   '<section class="empty"><p>Nothing here yet. Visit the <a href="/admin/">Admin Portal</a> to upload your first photos.</p></section>';
 
-const SHELL =
-  '<div id="route" class="route"><header id="route-bar" class="route-bar">' +
+const BAR_HEAD =
+  '<header id="route-bar" class="route-bar">' +
   '<a id="route-brand" class="route-brand" href="#/">my.ordinary<i>.click</i></a>' +
-  '<div id="route-title" class="route-title"></div>' +
-  '<div id="route-hint" class="route-hint"></div>' +
-  '<button type="button" id="route-toggle" class="route-toggle" title="Press M"></button>' +
+  '<div id="route-title" class="route-title"></div>';
+const BAR_TAIL =
   '<div class="route-menu-wrap">' +
   '<button type="button" id="route-menu-btn" class="route-menu-btn" aria-haspopup="true" aria-expanded="false">Menu</button>' +
-  '<div id="route-menu" class="route-menu" hidden></div></div></header>' +
+  '<div id="route-menu" class="route-menu" hidden></div></div></header>';
+const BAR = BAR_HEAD + BAR_TAIL;
+
+const SHELL =
+  '<div id="route" class="route">' +
+  BAR_HEAD +
+  '<div id="route-hint" class="route-hint"></div>' +
+  '<button type="button" id="route-toggle" class="route-toggle" title="Press M"></button>' +
+  BAR_TAIL +
   '<div id="route-desk" class="route-desk"><div id="route-track" class="route-track"><div id="route-strip" class="route-strip"></div></div>' +
   '<canvas id="route-map" class="route-map" aria-hidden="true"></canvas>' +
   '<div id="route-maphit" class="route-maphit" aria-label="Photo map"></div>' +
   '<aside id="route-panel" class="route-panel" aria-live="polite"></aside></div>' +
   '<div id="route-phone"><div id="route-plead"></div><div id="route-pmain"><div id="route-pbox"></div></div>' +
   '<div id="route-dock"><div id="route-pstrip"></div><div id="route-psheet"></div></div></div></div>';
+
+const stateHtml = (state, inner) =>
+  '<div id="route" class="route" data-state="' + state + '">' + BAR + '<div id="route-msg" class="route-msg">' + inner + "</div></div>";
 
 const errorHtml = (err) =>
   '<section class="empty" id="route-error"><p>Couldn\'t load photos: ' +
@@ -42,8 +52,35 @@ export function mountRoute(env) {
   let latestHash = env.hash;
   let parts = null; // set once the shell is shown
   let retryBtn = null;
+  let stateMenu = null; // the state screen's Menu; at most one Menu's listeners exist at a time
   let resolveReady;
   const ready = new Promise((r) => (resolveReady = r));
+
+  const menuOptions = () => ({
+    doc,
+    button: doc.getElementById("route-menu-btn"),
+    list: doc.getElementById("route-menu"),
+    getLinks: () =>
+      Array.from(doc.querySelectorAll("#site-nav a")).map((a) => ({
+        href: a.getAttribute("href"),
+        text: a.textContent.trim(),
+        hidden: a.hidden,
+      })),
+    themeLabel: env.themeLabel,
+    onTheme: env.onTheme,
+    onHelp: env.onHelp,
+  });
+
+  function dropStateMenu() {
+    if (stateMenu) stateMenu.destroy();
+    stateMenu = null;
+  }
+
+  function showState(state, inner) {
+    dropStateMenu();
+    app.innerHTML = stateHtml(state, inner);
+    stateMenu = createMenu(menuOptions());
+  }
 
   function dropRetry() {
     if (retryBtn) retryBtn.removeEventListener("click", onRetry);
@@ -72,6 +109,7 @@ export function mountRoute(env) {
       }
     };
 
+    dropStateMenu();
     app.innerHTML = SHELL;
     const state = createRouteState({
       D,
@@ -82,20 +120,7 @@ export function mountRoute(env) {
       storage: env.storage,
       onChange: dispatch,
     });
-    menu = createMenu({
-      doc,
-      button: doc.getElementById("route-menu-btn"),
-      list: doc.getElementById("route-menu"),
-      getLinks: () =>
-        Array.from(doc.querySelectorAll("#site-nav a")).map((a) => ({
-          href: a.getAttribute("href"),
-          text: a.textContent.trim(),
-          hidden: a.hidden,
-        })),
-      themeLabel: env.themeLabel,
-      onTheme: env.onTheme,
-      onHelp: env.onHelp,
-    });
+    menu = createMenu(menuOptions());
     C = themeColors(env.readToken);
 
     // Exactly one layout is live: the phone at widths up to PHONE_MAX, else the desk and its map.
@@ -159,20 +184,20 @@ export function mountRoute(env) {
   }
 
   function load(force) {
-    app.innerHTML = LOADING;
+    showState("loading", LOADING);
     const photos = force ? env.getPhotos(true) : env.getPhotos();
     const catalog = (force ? env.getCatalog(true) : env.getCatalog()).catch(() => null);
     Promise.all([photos, catalog]).then(
       ([ph, cat]) => {
         if (dead) return;
         const D = buildRouteData(ph, cat);
-        if (!D.P.length) app.innerHTML = EMPTY;
+        if (!D.P.length) showState("empty", EMPTY);
         else showShell(D);
         resolveReady();
       },
       (err) => {
         if (dead) return;
-        app.innerHTML = errorHtml(err);
+        showState("error", errorHtml(err));
         retryBtn = doc.getElementById("route-retry");
         retryBtn.addEventListener("click", onRetry);
         resolveReady();
@@ -196,6 +221,7 @@ export function mountRoute(env) {
       if (dead) return;
       dead = true;
       dropRetry();
+      dropStateMenu();
       if (parts) {
         parts.state.destroy();
         parts.menu.destroy();

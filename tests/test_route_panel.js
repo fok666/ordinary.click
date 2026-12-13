@@ -176,7 +176,7 @@ test("8. titleHtml renders name, sub and count for a lane, and nothing for the r
   const lanes2c = restoreLanes(D, "/r/t%3Aalps~p2/t%3Asnow~p2?at=p5");
   assert.equal(
     titleHtml(D, lanes2a[2], 1),
-    '<div class="t">Snow</div><div class="sub">from Alps</div><div class="c">5 photographs · 1 fork out of view</div>',
+    '<div class="t" style="min-width: 0; flex-shrink: 0">Snow</div><div class="sub">from Alps</div><div class="c">5 photographs · 1 fork out of view</div>',
   );
   assert.equal(
     titleHtml(D, lanes2c[2], 0),
@@ -258,7 +258,7 @@ test("11. every sink escapes and formats: fork keys and titles, pin lane name, t
   assert.ok(pin.includes(`<div class="no">No. 1 / 1,003</div><div class="pin">in ${eA}</div>`), pin);
   assert.equal(
     titleHtml(D, lanes[2], 0),
-    `<div class="t">&lt;s&gt;</div><div class="sub">from ${eA}</div><div class="c">1,003 photographs</div>`,
+    `<div class="t" style="min-width: 0; flex-shrink: 0">&lt;s&gt;</div><div class="sub">from ${eA}</div><div class="c">1,003 photographs</div>`,
   );
   assert.equal(
     titleHtml(D, lanes[1], 2),
@@ -313,4 +313,32 @@ test("16. leadHtml with phone opens the phone section, without a width style, ot
   const tail = (h) => h.slice(h.indexOf(">") + 1);
   assert.equal(tail(a), tail(leadHtml(D)));
   assert.ok(leadHtml(D, { width: 400 }).startsWith('<section class="lead" style="width:400px"><div class="lm">'));
+});
+
+const SHORT = '<div class="t" style="min-width: 0; flex-shrink: 0">';
+
+const SHORT_FIXTURE = () => buildRouteData([
+  api(1, "s1", { tags: ["adi"] }),
+  api(2, "s2", { tags: ["insects"] }),
+  api(3, "s3", { tags: ["muenchen"] }),
+], { collections: [] });
+
+test("17. titleHtml styles the title div of a 3-character name", () => {
+  const D = SHORT_FIXTURE();
+  const lane = (key, id) => makeLane(D, [key], idx(D, id), null);
+  const adi = titleHtml(D, lane("t:adi", "s1"), 0);
+  assert.ok(adi.startsWith(SHORT + 'Adi</div><div class="sub">from Everything</div>'), adi);
+});
+
+test("18. titleHtml styles a 7-character name and keeps an 8-character one plain", () => {
+  const D = SHORT_FIXTURE();
+  const lane = (key, id) => makeLane(D, [key], idx(D, id), null);
+  assert.ok(titleHtml(D, lane("t:insects", "s2"), 0).startsWith(SHORT + "Insects</div>"));
+  assert.ok(titleHtml(D, lane("t:muenchen", "s3"), 0).startsWith('<div class="t">Muenchen</div>'));
+});
+
+test("19. titleHtml keeps the plain title div for a long geo name", () => {
+  const G = buildRouteData(G2, null);
+  const L = makeLane(G, ["g:" + hex("a") + "@25"], idx(G, hex("a")), null);
+  assert.ok(titleHtml(G, L, 0).startsWith('<div class="t">Within 25 km</div>'), titleHtml(G, L, 0));
 });

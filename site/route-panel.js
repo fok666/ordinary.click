@@ -67,8 +67,12 @@ export function leadHtml(D, { width, phone } = {}) {
   return h + "</div></section>";
 }
 
+// Titles this short never shrink or ellipsize in the lane header.
+const SHORT_TITLE_MAX = 7;
+
 export function titleHtml(D, L, hidden) {
   if (!L.path.length) return "";
   const t = laneTitle(D, L, L.focus, hidden);
-  return '<div class="t">' + esc(t.name) + '</div><div class="sub">' + esc(t.sub) + '</div><div class="c">' + esc(t.count) + "</div>";
+  const open = Array.from(t.name).length <= SHORT_TITLE_MAX ? '<div class="t" style="min-width: 0; flex-shrink: 0">' : '<div class="t">';
+  return open + esc(t.name) + '</div><div class="sub">' + esc(t.sub) + '</div><div class="c">' + esc(t.count) + "</div>";
 }

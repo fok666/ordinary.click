@@ -453,20 +453,42 @@ const modelOf = (hash, visible, open = true) =>
 
 // ---------- tests ----------
 
+// State screens (spec Interfaces, State screens): the shell's bar without hint and toggle.
+const BAR =
+  '<header id="route-bar" class="route-bar"><a id="route-brand" class="route-brand" href="#/">my.ordinary<i>.click</i></a>' +
+  '<div id="route-title" class="route-title"></div><div class="route-menu-wrap">' +
+  '<button type="button" id="route-menu-btn" class="route-menu-btn" aria-haspopup="true" aria-expanded="false">Menu</button>' +
+  '<div id="route-menu" class="route-menu" hidden></div></div></header>';
+const stateScreen = (state, inner) =>
+  `<div id="route" class="route" data-state="${state}">${BAR}<div id="route-msg" class="route-msg">${inner}</div></div>`;
+const LOADING_HTML = stateScreen("loading", '<section class="loading"><p>Loading photos…</p></section>');
+const EMPTY_HTML = stateScreen(
+  "empty",
+  '<section class="empty"><p>Nothing here yet. Visit the <a href="/admin/">Admin Portal</a> to upload your first photos.</p></section>'
+);
+const errorScreen = (message) =>
+  stateScreen(
+    "error",
+    `<section class="empty" id="route-error"><p>Couldn't load photos: ${message}</p><p><button type="button" id="route-retry" class="primary">Retry</button></p></section>`
+  );
+const failing = () => stubs({ photos: new Error("503 Service Unavailable"), catalog: new Error("503 Service Unavailable") });
+const isShell = (html) => html.includes('id="route-desk"') && !html.includes("data-state");
+
 test("1. loading state shows with is-route set, then the shell replaces it after one load", async () => {
-  // GIVEN getPhotos pending, hash '/'
+  // GIVEN getPhotos pending, hash '/', 1440x900
   const t = setup({ stub: stubs({ photos: "pending" }) });
   // WHEN mountRoute has been called
-  // THEN body is is-route and #app shows exactly the loading section
+  // THEN body is is-route and #app shows exactly the loading screen with Route's bar
   assert.ok(t.body.classList.contains("is-route"));
-  assert.equal(t.app.innerHTML, '<section class="loading"><p>Loading photos…</p></section>');
+  assert.equal(t.app.innerHTML, LOADING_HTML);
   await flush();
-  assert.equal(t.app.innerHTML, '<section class="loading"><p>Loading photos…</p></section>', "still loading");
+  assert.equal(t.app.innerHTML, LOADING_HTML, "still loading");
   // WHEN getPhotos resolves
   t.stub.pendingPhotos(fixtureF());
   await t.ready();
   // THEN the shell replaced it and each stub ran once
-  assert.ok(t.app.innerHTML.includes('id="route"'));
+  assert.ok(t.app.innerHTML.includes('id="route-desk"'));
+  assert.ok(!t.app.innerHTML.includes("data-state"));
   assert.ok(!t.app.innerHTML.includes("Loading photos"));
   assert.equal(t.stub.photoCalls.length, 1);
   assert.equal(t.stub.catalogCalls.length, 1);
@@ -500,17 +522,14 @@ test("2. the first render shows the shell, lead and a map frame and touches only
   for (const c of t.loadImage.calls) assert.ok(/^\/(thumbs|images)\//.test(c.url), c.url);
 });
 
-test("3. a load error shows the error section, escapes the message and Retry reloads with force", async () => {
+test("3. a load error shows the error screen, escapes the message and Retry reloads with force", async () => {
   // GIVEN getPhotos and getCatalog rejecting
-  const stub = stubs({ photos: new Error("503 Service Unavailable"), catalog: new Error("503 Service Unavailable") });
+  const stub = failing();
   const t = setup({ stub });
   // WHEN ready settles
   await t.ready();
-  // THEN the error section with its message and Retry button is shown
-  const html = t.app.innerHTML;
-  assert.ok(html.includes('<section class="empty" id="route-error">'), html);
-  assert.ok(html.includes("Couldn't load photos: 503 Service Unavailable"), html);
-  assert.ok(html.includes('<button type="button" id="route-retry" class="primary">Retry</button>'), html);
+  // THEN the error screen with Route's bar, its message and Retry button is shown
+  assert.equal(t.app.innerHTML, errorScreen("503 Service Unavailable"));
   // WHEN the stubs now resolve and Retry is clicked
   stub.photos = fixtureF();
   stub.catalog = CATALOG;
@@ -520,25 +539,26 @@ test("3. a load error shows the error section, escapes the message and Retry rel
   // THEN both were called again with true and the shell is shown
   assert.deepEqual(stub.photoCalls, [[], [true]]);
   assert.deepEqual(stub.catalogCalls, [[], [true]]);
-  assert.ok(t.app.innerHTML.includes('id="route"'));
+  assert.ok(isShell(t.app.innerHTML), "the shell replaced the error screen");
   assert.equal(t.el("route-retry").count("click"), 0, "the retry listener is gone");
   // an error message '<x>' is rendered escaped
   const t2 = setup({ stub: stubs({ photos: new Error("<x>") }) });
   await t2.ready();
   assert.ok(t2.app.innerHTML.includes("Couldn't load photos: &lt;x&gt;"), t2.app.innerHTML);
   assert.ok(!t2.app.innerHTML.includes("<x>"));
+  assert.equal(t2.app.innerHTML, errorScreen("&lt;x&gt;"));
 });
 
-test("4. no ready photo shows the empty state and attaches no listener", async () => {
-  const EMPTY = '<section class="empty"><p>Nothing here yet. Visit the <a href="/admin/">Admin Portal</a> to upload your first photos.</p></section>';
+test("4. no ready photo shows the empty screen with the bar and exactly one Menu's listeners", async () => {
   for (const photos of [[], [api(1, "u1", { ready: false }), api(2, "u2", { ready: false })]]) {
     // GIVEN no photos, then only not-ready photos
     const t = setup({ stub: stubs({ photos }) });
     // WHEN ready settles
     await t.ready();
-    // THEN the empty state is shown and doc has no Route listener
-    assert.equal(t.app.innerHTML, EMPTY);
-    for (const type of ["keydown", "click"]) assert.equal(t.doc.count(type), 0, `doc ${type}`);
+    // THEN the empty screen is shown and doc has only the Menu's two listeners
+    assert.equal(t.app.innerHTML, EMPTY_HTML);
+    assert.equal(t.doc.count("click"), 1, "doc click");
+    assert.equal(t.doc.count("keydown"), 1, "doc keydown");
     assert.equal(t.win.count("resize"), 0);
     assert.equal(t.events._listeners.has("theme:change"), false);
   }
@@ -738,6 +758,111 @@ test("11b. destroy during loading writes no error section when the load then fai
   for (const type of ["keydown", "click"]) assert.equal(t.doc.count(type), 0, `doc ${type}`);
   assert.equal(t.win.count("resize"), 0);
   assert.equal(t.events._listeners.has("theme:change"), false);
+});
+
+test("11c. the error screen's Menu opens, runs help, closes on a second click and on Escape", async () => {
+  // GIVEN the error screen (both stubs rejecting 503)
+  const t = setup({ stub: failing() });
+  await t.ready();
+  // WHEN #route-menu-btn is clicked
+  t.el("route-menu-btn").dispatch("click", {});
+  const menu = t.el("route-menu");
+  // THEN the list is open with the nav links except Favorites and the theme item, and one Menu's listeners are on doc
+  assert.equal(menu.hidden, false);
+  assert.ok(menu.innerHTML.includes("Shortcuts &amp; Help"), menu.innerHTML);
+  const links = [...menu.innerHTML.matchAll(/<a class="route-menu-link" href="([^"]*)">([^<]*)<\/a>/g)].map((m) => m[2]);
+  assert.deepEqual(links, ["Home", "Stream", "Tags", "Tag Cloud", "Collections", "Recent", "Search", "Map"]);
+  assert.ok(menu.innerHTML.includes('data-menu="theme">Theme: Warm Light</button>'), menu.innerHTML);
+  assert.equal(t.el("route-menu-btn").getAttribute("aria-expanded"), "true");
+  assert.equal(t.doc.count("click"), 1, "doc click");
+  assert.equal(t.doc.count("keydown"), 1, "doc keydown");
+  // WHEN the help item is clicked
+  menu.dispatch("click", clickEv({ '[data-menu="help"]': { dataset: { menu: "help" } } }));
+  // THEN the menu closes and onHelp got the Menu button
+  assert.equal(menu.hidden, true);
+  assert.deepEqual(t.hooks.help, [t.el("route-menu-btn")]);
+  assert.equal(t.hooks.theme, 0);
+  // WHEN the button is opened again and the theme item is clicked
+  t.el("route-menu-btn").dispatch("click", {});
+  assert.equal(menu.hidden, false);
+  menu.dispatch("click", clickEv({ '[data-menu="theme"]': { dataset: { menu: "theme" } } }));
+  // THEN the menu closes, onTheme ran once (the shell's callback), and onHelp did not run again
+  assert.equal(menu.hidden, true);
+  assert.equal(t.hooks.theme, 1);
+  assert.equal(t.hooks.help.length, 1);
+  // WHEN the button is clicked again and Escape is pressed on doc
+  t.el("route-menu-btn").dispatch("click", {});
+  assert.equal(menu.hidden, false);
+  t.doc.dispatch("keydown", keyEv("Escape"));
+  // THEN the menu is hidden and aria-expanded is false
+  assert.equal(menu.hidden, true);
+  assert.equal(t.el("route-menu-btn").getAttribute("aria-expanded"), "false");
+});
+
+test("11d. Retry from the error screen shows the exact loading screen with one Menu, then the shell with the direct mount's listeners", async () => {
+  // GIVEN the error screen, then getPhotos pending again
+  const stub = failing();
+  const t = setup({ stub });
+  await t.ready();
+  stub.photos = "pending";
+  stub.catalog = CATALOG;
+  // WHEN #route-retry is clicked
+  t.el("route-retry").dispatch("click", {});
+  // THEN #app is exactly the loading screen and doc holds one Menu's listeners
+  assert.equal(t.app.innerHTML, LOADING_HTML);
+  assert.equal(t.doc.count("click"), 1, "doc click while loading");
+  assert.equal(t.doc.count("keydown"), 1, "doc keydown while loading");
+  // WHEN getPhotos and getCatalog resolve
+  stub.pendingPhotos(fixtureF());
+  await flush();
+  // THEN the shell replaced the loading screen with the same listeners as a direct mount
+  assert.deepEqual(stub.photoCalls, [[], [true]]);
+  assert.deepEqual(stub.catalogCalls, [[], [true]]);
+  assert.ok(isShell(t.app.innerHTML), "the shell is shown");
+  assert.equal(t.el("route-retry").count("click"), 0, "the retry listener is gone");
+  const direct = setup();
+  await direct.ready();
+  assert.equal(t.doc.count("click"), direct.doc.count("click"), "doc click");
+  assert.equal(t.doc.count("keydown"), direct.doc.count("keydown"), "doc keydown");
+});
+
+test("11e. destroy on the loading screen leaves no listener on doc", async () => {
+  // GIVEN the loading screen (getPhotos pending)
+  const t = setup({ stub: stubs({ photos: "pending" }) });
+  // WHEN destroy() is called
+  t.view.destroy();
+  // THEN doc has no click or keydown listener
+  for (const type of ["click", "keydown"]) assert.equal(t.doc.count(type), 0, `doc ${type}`);
+});
+
+test("11f. destroy on the error screen leaves no listener on doc or on Retry", async () => {
+  // GIVEN the error screen (both stubs rejecting 503)
+  const t = setup({ stub: failing() });
+  await t.ready();
+  // WHEN destroy() is called
+  t.view.destroy();
+  // THEN doc has no click or keydown listener and Retry has no click listener
+  for (const type of ["click", "keydown"]) assert.equal(t.doc.count(type), 0, `doc ${type}`);
+  assert.equal(t.el("route-retry").count("click"), 0, "retry click");
+});
+
+test("11g. the loading screen's Menu does not survive into the shell, at 1440x900 and 375x812", async () => {
+  for (const [w, h] of [[1440, 900], [375, 812]]) {
+    // GIVEN the loading screen (getPhotos pending) at this size
+    const t = setup({ stub: stubs({ photos: "pending" }), w, h });
+    // WHEN getPhotos resolves with F and the shell is shown, then #route-menu-btn is clicked once
+    t.stub.pendingPhotos(fixtureF());
+    await t.ready();
+    const direct = setup({ w, h });
+    await direct.ready();
+    // THEN doc's listener counts equal a direct mount's
+    assert.equal(t.doc.count("click"), direct.doc.count("click"), `doc click at ${w}`);
+    assert.equal(t.doc.count("keydown"), direct.doc.count("keydown"), `doc keydown at ${w}`);
+    t.el("route-menu-btn").dispatch("click", {});
+    // THEN exactly one Menu toggled
+    assert.equal(t.el("route-menu").hidden, false, `menu open at ${w}`);
+    assert.equal(t.el("route-menu-btn").getAttribute("aria-expanded"), "true", `aria-expanded at ${w}`);
+  }
 });
 
 test("12. a window resize re-lays out the desk and repaints the map", async () => {
