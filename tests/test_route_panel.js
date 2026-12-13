@@ -301,3 +301,16 @@ test("15. leadHtml titles every start button with its full label, collections pr
   assert.ok(html.includes('data-fork="c:c1" data-li="0" data-i="" title="Collection &lt;b&gt;Trip&lt;/b&gt;"'), html);
   assert.ok(html.includes('data-fork="t:alps" data-li="0" data-i="" title="Alps"'), html);
 });
+
+test("16. leadHtml with phone opens the phone section, without a width style, otherwise as the desktop lead", () => {
+  const D = buildRouteData(F, CATALOG);
+  const open = '<section class="lead ph"><div class="lm">';
+  const a = leadHtml(D, { phone: true });
+  const b = leadHtml(D, { phone: true, width: 400 });
+  assert.ok(a.startsWith(open), a);
+  assert.ok(b.startsWith(open), b);
+  assert.equal(a, b);
+  const tail = (h) => h.slice(h.indexOf(">") + 1);
+  assert.equal(tail(a), tail(leadHtml(D)));
+  assert.ok(leadHtml(D, { width: 400 }).startsWith('<section class="lead" style="width:400px"><div class="lm">'));
+});

@@ -249,3 +249,12 @@ export function drawMap(ctx, M, C, { hover, img } = {}) {
   drawHover(ctx, M, C, img, hover);
   ctx.restore();
 }
+
+// Paints the phone parent strip from a stripRow result: its photos, then the junction tick.
+export function drawStrip(ctx, D, row, C, { img } = {}) {
+  for (const it of row.items) paintPhoto(ctx, C, img, D.P[it.i], it.x, row.yc, it.w, it.h, 1, false);
+  if (row.tick) {
+    ctx.fillStyle = C.ink;
+    ctx.fillRect(row.tick.x, row.tick.y, 1, 6);
+  }
+}

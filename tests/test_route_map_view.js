@@ -331,6 +331,7 @@ function mount(hash, { auto = false, colors = LIGHT, make = createMapView } = {}
   canvas.rect = { left: 0, top: 64, width: 1440, height: 836 };
   const maphit = doc.getElementById("route-maphit");
   const hovers = [];
+  const opens = [];
   let view = null;
   const state = createRouteState({
     D,
@@ -349,6 +350,7 @@ function mount(hash, { auto = false, colors = LIGHT, make = createMapView } = {}
     env: { raf, clock, loadImage },
     colors,
     onHover: (target) => hovers.push(target),
+    onOpenChange: () => opens.push(view.isOpen()),
   });
   const ctx = canvas.getContext("2d");
   // Requests and runs one frame; returns the canvas calls it recorded.
@@ -358,7 +360,7 @@ function mount(hash, { auto = false, colors = LIGHT, make = createMapView } = {}
     raf.flush();
     return [...ctx.rec];
   };
-  return { doc, win, clock, raf, history, storage, loadImage, canvas, maphit, ctx, hovers, state, view, paint };
+  return { doc, win, clock, raf, history, storage, loadImage, canvas, maphit, ctx, hovers, opens, state, view, paint };
 }
 
 // ---------- model helpers (the same inputs the view uses) ----------
@@ -885,4 +887,78 @@ test("pointer x and y are taken relative to the canvas rect, left offset include
   // and a click there returns to it
   t.maphit.dispatch("click", { clientX: p1.x + 30, clientY: S.y + 64, button: 0 });
   assert.equal(t.state.focusId(), "p1");
+});
+
+// ---------- open state reported through onOpenChange (D22) ----------
+
+test("the first pointerenter in auto-hide reports one open change; a second pointerenter reports nothing", () => {
+  // GIVEN fixture F, the Snow lane map view with auto-hide on and an onOpenChange recorder
+  const t = mount(SNOW, { auto: true });
+  assert.equal(t.view.isOpen(), false, "closed before the pointer enters");
+  // WHEN #route-maphit receives pointerenter, then pointerenter again
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  // THEN onOpenChange was called exactly once, and the view is open (already so when it was called)
+  assert.deepEqual(t.opens, [true]);
+  assert.equal(t.view.isOpen(), true);
+});
+
+test("the close fires one open change at 280 ms after pointerleave, not at 279 ms", () => {
+  // GIVEN fixture F, the Snow lane map view in auto-hide, opened by pointerenter
+  const t = mount(SNOW, { auto: true });
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  // WHEN pointerleave arrives and the clock advances 279 ms
+  t.maphit.dispatch("pointerleave", at64(600, 700));
+  t.clock.advance(279);
+  // THEN there is still one call and the view is open
+  assert.equal(t.opens.length, 1, "no close notification at 279 ms");
+  assert.equal(t.view.isOpen(), true);
+  // WHEN 1 ms more passes
+  t.clock.advance(1);
+  // THEN there are two calls, the second made once the view reads closed
+  assert.deepEqual(t.opens, [true, false]);
+  assert.equal(t.view.isOpen(), false);
+});
+
+test("re-entering within the close delay keeps the map open and reports nothing more", () => {
+  // GIVEN fixture F, the Snow lane map view in auto-hide, opened by pointerenter
+  const t = mount(SNOW, { auto: true });
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  // WHEN pointerleave arrives, 100 ms later pointerenter arrives, and 500 ms pass
+  t.maphit.dispatch("pointerleave", at64(600, 700));
+  t.clock.advance(100);
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  t.clock.advance(500);
+  // THEN onOpenChange has exactly one call and the view is open
+  assert.equal(t.opens.length, 1);
+  assert.equal(t.view.isOpen(), true);
+});
+
+test("with auto-hide off the view is always open and pointer enter and leave report nothing", () => {
+  // GIVEN fixture F, the Snow lane map view with auto-hide off and an onOpenChange recorder
+  const t = mount(SNOW);
+  assert.equal(t.state.autoHide, false);
+  // WHEN pointerenter and pointerleave arrive and 300 ms pass
+  const before = t.view.isOpen();
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  t.maphit.dispatch("pointerleave", at64(600, 700));
+  t.clock.advance(300);
+  // THEN isOpen() is true before and after and onOpenChange was never called
+  assert.equal(before, true);
+  assert.equal(t.view.isOpen(), true);
+  assert.deepEqual(t.opens, []);
+});
+
+test("the hit box follows the painted map: 734/82 closed, 652/164 open, the open box containing the closed one", () => {
+  // GIVEN fixture F, the Snow lane map view in auto-hide
+  const t = mount(SNOW, { auto: true });
+  // WHEN a frame is painted with the map closed, then pointerenter arrives and a frame is painted
+  t.paint();
+  const closed = [t.maphit.style.top, t.maphit.style.height];
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  t.paint();
+  const open = [t.maphit.style.top, t.maphit.style.height];
+  // THEN the box is 734px/82px closed and 652px/164px open
+  assert.deepEqual(closed, ["734px", "82px"]);
+  assert.deepEqual(open, ["652px", "164px"]);
 });

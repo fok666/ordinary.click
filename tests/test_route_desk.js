@@ -112,6 +112,7 @@ function makeEl(id) {
     set: (v) => {
       html = String(v);
       el.writes.push(html);
+      if (el.onWrite) el.onWrite(html);
     },
   });
   let sl = 0;
@@ -221,7 +222,9 @@ const clickEv = (map) => ({
 });
 
 // A desk over the real state built from `hash` (a route hash without the leading '#').
-function setup({ hash, photos = fixtureF(), catalog = CATALOG, render = true, vw = 1440, vh = 900, tw = 1140 } = {}) {
+// `autoHide` seeds the stored map mode as 'auto'; `mapOpen` (a boolean) adds an env.mapOpen stub that
+// reads the returned `map.open`.
+function setup({ hash, photos = fixtureF(), catalog = CATALOG, render = true, vw = 1440, vh = 900, tw = 1140, autoHide = false, mapOpen } = {}) {
   const doc = makeDoc();
   const win = makeWin();
   win.innerWidth = vw;
@@ -230,6 +233,8 @@ function setup({ hash, photos = fixtureF(), catalog = CATALOG, render = true, vw
   const location = { hash: "#" + hash };
   const history = makeHistory(location);
   const storage = makeStorage();
+  if (autoHide) storage.data.set("oc.route.map", "auto");
+  const map = { open: !!mapOpen };
   const D = buildRouteData(photos, catalog);
   const flags = { overlay: false, menu: false };
   const notified = [];
@@ -244,12 +249,13 @@ function setup({ hash, photos = fixtureF(), catalog = CATALOG, render = true, vw
     onChange: (reason) => desk && desk.render(reason),
   });
   const env = { clock, isOverlayOpen: () => flags.overlay, menuOpen: () => flags.menu };
+  if (mapOpen !== undefined) env.mapOpen = () => map.open;
   desk = createDesk({ doc, win, D, state, env, notify: (reason) => notified.push(reason) });
   const el = (id) => doc.getElementById(id);
   el("route-track").clientWidth = tw;
   if (render) desk.render("structure");
   const cur = () => state.lanes[state.lanes.length - 1];
-  return { doc, win, clock, location, history, storage, D, flags, notified, state, desk, el, cur };
+  return { doc, win, clock, location, history, storage, D, flags, notified, map, state, desk, el, cur };
 }
 
 // T as the desk computes it: strands open (auto-hide off), 1440x900 window, 1140 px track.
@@ -819,4 +825,84 @@ test("31. a second re-centre within 250 ms restarts the lock, so the first timer
   s.clock.advance(200);
   scrollTo(s, 300);
   assert.equal(s.state.focusId(), "p1");
+});
+
+// ---------- auto-hide: the main lane is sized from the open map (D22, R22) ----------
+
+const figHeights = (s) => figures(s.el("route-strip").innerHTML).map((f) => f.height);
+
+test("32. in auto-hide the main lane shrinks while the map is open and grows back when it closes", () => {
+  const s = setup({ hash: SNOW, vw: 1440, vh: 900, tw: 1096, autoHide: true, mapOpen: false });
+  const track = s.el("route-track");
+  assert.ok(figHeights(s).every((h) => h === 704), JSON.stringify(figHeights(s)));
+  assert.equal(track.style.height, "726px");
+  s.map.open = true;
+  s.desk.render("map");
+  assert.ok(figHeights(s).every((h) => h === 622), JSON.stringify(figHeights(s)));
+  assert.equal(track.style.height, "644px");
+  s.map.open = false;
+  s.desk.render("map");
+  assert.ok(figHeights(s).every((h) => h === 704), JSON.stringify(figHeights(s)));
+  assert.equal(track.style.height, "726px");
+});
+
+test("33. a scroll caused by the map re-layout falls inside the lock: the focus stays and the map stays open", () => {
+  const s = setup({ hash: SNOW_P3, vw: 1440, vh: 900, tw: 1096, autoHide: true, mapOpen: false });
+  const track = s.el("route-track");
+  s.clock.advance(300);
+  assert.deepEqual(s.state.visibleStrands(), [0]);
+  assert.ok(figHeights(s).every((h) => h === 716), JSON.stringify(figHeights(s)));
+  assert.equal(track.scrollLeft, 1133);
+  s.map.open = true;
+  s.desk.render("map");
+  assert.ok(figHeights(s).every((h) => h === 666), JSON.stringify(figHeights(s)));
+  assert.equal(track.style.height, "688px");
+  assert.equal(track.scrollLeft, 1020.5);
+  s.clock.advance(100);
+  // The browser clamps / moves the track to the centre of p6 (k 2: 2082 + 499.5 - 548).
+  scrollTo(s, 2033.5);
+  s.clock.advance(300);
+  assert.equal(s.state.focusId(), "p3");
+  assert.ok(text(s.el("route-panel").innerHTML).includes("No. 2 / 5"), text(s.el("route-panel").innerHTML));
+  assert.equal(s.history.replaces.length, 0, JSON.stringify(s.history.replaces));
+  assert.equal(s.map.open, true);
+  assert.equal(track.style.height, "688px");
+});
+
+test("34. a map render keeps the hover view and the expanded +n more state", () => {
+  const s = setup({ hash: "/", photos: fixtureM(), catalog: null, vw: 1440, vh: 900, tw: 1096, autoHide: true, mapOpen: false });
+  const panel = s.el("route-panel");
+  panel.dispatch("click", clickEv({ "[data-more]": { dataset: { more: "1" } } }));
+  s.desk.showHover({ lane: 0, i: s.D.idx.get("x2") });
+  s.clock.advance(60);
+  s.map.open = true;
+  s.desk.render("map");
+  assert.ok(text(panel.innerHTML).includes("No. 2 / 10"), text(panel.innerHTML));
+  s.desk.showHover(null);
+  s.clock.advance(60);
+  assert.ok(text(panel.innerHTML).includes("No. 1 / 10"), text(panel.innerHTML));
+  assert.deepEqual(exitLabels(panel.innerHTML), ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"]);
+  assert.ok(!panel.innerHTML.includes("data-more"), panel.innerHTML);
+});
+
+test("35. a scroll event fired while the strip is re-written by a map render does not move the focus", () => {
+  const s = setup({ hash: SNOW_P3, vw: 1440, vh: 900, tw: 1096, autoHide: true, mapOpen: false });
+  const track = s.el("route-track");
+  s.clock.advance(300);
+  track.scrollLeft = 3000;
+  s.el("route-strip").onWrite = () => track.dispatch("scroll", {});
+  s.map.open = true;
+  s.desk.render("map");
+  assert.equal(s.state.focusId(), "p3");
+  assert.ok(text(s.el("route-panel").innerHTML).includes("No. 2 / 5"), text(s.el("route-panel").innerHTML));
+  assert.ok(s.history.replaces.every((u) => u.endsWith("?at=p3")), JSON.stringify(s.history.replaces));
+  s.clock.advance(300);
+  assert.equal(s.state.focusId(), "p3");
+  assert.ok(s.history.replaces.every((u) => u.endsWith("?at=p3")), JSON.stringify(s.history.replaces));
+});
+
+test("36. without env.mapOpen the desk keeps the closed-map sizing in auto-hide", () => {
+  const s = setup({ hash: SNOW, vw: 1440, vh: 900, tw: 1096, autoHide: true });
+  assert.ok(figHeights(s).every((h) => h === 704), JSON.stringify(figHeights(s)));
+  assert.equal(s.el("route-track").style.height, "726px");
 });

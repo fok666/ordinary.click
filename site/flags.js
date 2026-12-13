@@ -123,8 +123,8 @@ export const FLAG_DEFINITIONS = {
     label: "Route Home",
     category: "Discovery & Navigation",
     purpose: "Renders Route, the braided river of photos, at #/ and every unclaimed hash; the chronological stream moves to #/stream.",
-    impact: "Default off until the phone layout ships (preview with ?flag:routeHome=1). When off, #/ and every hash Route would claim render the chronological stream with the site shell, as #/stream does; turning the default off and deploying site/ reverts the home for everyone.",
-    default: false,
+    impact: "When off, #/ and every hash Route would claim render the chronological stream with the site shell, as #/stream does; turning the default off and deploying site/ reverts the home for everyone.",
+    default: true,
   },
 };
 

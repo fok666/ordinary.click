@@ -399,7 +399,17 @@ function loadCss() {
     .filter((b) => collapse(b.prelude).replace(/\s*:\s*/g, ":") === "@media (max-width:760px)")
     .flatMap((b) => flatRules(parseCss(b.body)));
   const every = [...top, ...flatRules(blocks.filter((b) => b.prelude.startsWith("@")).flatMap((b) => parseCss(b.body)))];
-  return { top, media, every };
+  // rules inside the @media blocks whose prelude equals `prelude` after whitespace and ':' spacing collapse
+  const norm = (p) => collapse(p).replace(/\s*:\s*/g, ":");
+  const inMedia = (prelude) =>
+    blocks.filter((b) => norm(b.prelude) === norm(prelude)).flatMap((b) => flatRules(parseCss(b.body)));
+  // every rule with the prelude of the @media block it sits in ("" at top level)
+  const contexts = [
+    ...top.map((r) => ({ ctx: "", ...r })),
+    ...blocks.filter((b) => b.prelude.startsWith("@")).flatMap((b) =>
+      flatRules(parseCss(b.body)).map((r) => ({ ctx: norm(b.prelude), ...r }))),
+  ];
+  return { top, media, every, inMedia, contexts };
 }
 
 const naming = (rules, sel) => rules.filter((r) => r.sels.includes(sel));
@@ -449,7 +459,8 @@ test("12. styles.css bar: type, spacing, narrow-width shrink weights and no bord
     ["#route-title", `display: flex; align-items: baseline; gap: 12px; min-width: 0; white-space: nowrap;
       border-left: 1px solid var(--border-strong); padding-left: 24px; flex: 0 1 auto; overflow: hidden`],
     ["#route-title:empty", "display: none"],
-    ["#route-title .t", "font: 24px/1 var(--serif); flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis"],
+    ["#route-title .t", `font: 24px/1 var(--serif); flex: 0 1000 auto; min-width: 6ch; overflow: hidden; text-overflow: ellipsis;
+      white-space: nowrap`],
     ["#route-title .sub", `font: italic 13px var(--serif); color: var(--muted); overflow: hidden; text-overflow: ellipsis;
       flex: 0 1000000 auto; min-width: 0`],
     ["#route-title .c", `font: 10.5px var(--route-mono); color: var(--muted); flex: 0 1 auto; min-width: 0;
@@ -466,9 +477,94 @@ test("12. styles.css bar: type, spacing, narrow-width shrink weights and no bord
   assert.deepEqual(forbidden(top, "#route-bar", ["border", "border-bottom"], ["0", "none"]), []);
 });
 
-test("13. styles.css phone: Menu sits top right inside the 760px media query", () => {
+const NARROW_1099 = "@media (min-width: 761px) and (max-width: 1099px)";
+const NARROW_899 = "@media (min-width: 761px) and (max-width: 899px)";
+
+test("12b. styles.css narrow desktop: hint and sub-line drop out at 1099 and 899 px, toggle takes the push right", () => {
+  const { inMedia } = loadCss();
+  assert.deepEqual(mismatches(inMedia(NARROW_1099), [
+    ["#route-hint", "display: none"],
+    ["#route-toggle", "margin-left: auto"],
+  ]), []);
+  assert.deepEqual(mismatches(inMedia(NARROW_899), [["#route-title .sub", "display: none"]]), []);
+});
+
+test("12c. styles.css only the 761-1099 block hides the hint and no bar rule draws a border (neutral)", () => {
+  const { contexts } = loadCss();
+  const hidesHint = contexts
+    .filter((r) => r.sels.includes("#route-hint") && r.ctx !== NARROW_1099.replace(/\s*:\s*/g, ":"))
+    .flatMap((r) => r.decls.filter(([p, v]) => p === "display" && v === "none").map(() => `${r.ctx || "top"} #route-hint`));
+  assert.deepEqual(hidesHint, []);
+  const borders = contexts
+    .filter((r) => r.sels.includes("#route-bar"))
+    .flatMap((r) => r.decls.filter(([p, v]) => (p === "border" || p === "border-bottom") && v !== "0" && v !== "none")
+      .map(([p, v]) => `${r.ctx || "top"} #route-bar { ${p}: ${v} }`));
+  assert.deepEqual(borders, []);
+});
+
+test("13. styles.css phone: the 760px query carries every Phone presentation declaration", () => {
   const { media } = loadCss();
-  assert.deepEqual(mismatches(media, [["#route-menu-btn", "position: absolute; top: 14px; right: 18px"]]), []);
+  assert.deepEqual(mismatches(media, [
+    ["#route-desk", "display: none"],
+    ["#route-phone", "display: block"],
+    ["#route-title", "display: none"],
+    ["#route-toggle", "display: none"],
+    ["#route-bar", "position: sticky; top: 0; height: auto; display: block; padding: 14px 18px 8px"],
+    ["#route-brand", "font-size: 18px; display: block"],
+    ["#route-menu-btn", "position: absolute; top: 14px; right: 18px"],
+    ["#route-hint", `margin: 6px 0 0; white-space: normal; overflow: visible; font: italic 15px/1.3 var(--serif); letter-spacing: 0;
+      text-transform: none; color: var(--muted)`],
+    ["#route-plead", "padding: 0 18px"],
+    ["#route .lead.ph", "position: static; width: auto; height: auto; padding: 8px 0 0; display: block"],
+    ["#route .lead.ph h2", "font-size: 42px; margin: 12px 0 18px"],
+    ["#route .pttl", "padding: 16px 0 4px"],
+    ["#route .pttl h1", "font: 400 34px/1.1 var(--serif); margin: 0 0 6px"],
+    ["#route .starts", "display: flex; flex-wrap: wrap; gap: 8px"],
+    ["#route .start", "border: 1px solid var(--border-strong); border-radius: 999px; padding: 6px 13px; font-size: 15px; max-width: 100%"],
+    ["#route .start .ec", "display: none"],
+    ["#route .start .pre", "font-size: 9px"],
+    ["#route-pmain", "padding: 14px 18px calc(30vh + 64px)"],
+    ["#route .pv", "margin: 0 0 30px"],
+    ["#route .pv img", `display: block; width: 100%; background: var(--border);
+      box-shadow: 0 1px 2px rgba(0,0,0,.06), 0 24px 40px -26px rgba(50,35,20,.5)`],
+    ["#route .pc", `height: 22px; margin-top: 8px; font: italic 14px/22px var(--serif); color: var(--muted); white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis`],
+    ["#route .pdv", "display: flex; align-items: center; gap: 8px; height: 34px; font: italic 14px var(--serif)"],
+    ["#route .pdv i", "order: 2; flex: 1; height: 1px; background: var(--border-strong)"],
+    ["#route .pdv span", "order: 1; white-space: nowrap"],
+    ["#route .pdv b", "order: 3; font: 11px var(--route-mono); font-weight: 400; color: var(--muted)"],
+    ["#route .pdv.jo i", "background: var(--fg)"],
+    ["#route-dock", `position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--border-strong);
+      box-shadow: 0 -10px 30px -18px rgba(50,35,20,.45)`],
+    ["#route-pstrip", "padding: 6px 18px 0"],
+    ["#route-pstrip:empty", "display: none"],
+    ["#route .pslab", `font: 9.5px/1.35 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
+      display: flex; justify-content: space-between; align-items: baseline; gap: 8px`],
+    ["#route .pslab b", `font: italic 14px/1.2 var(--serif); letter-spacing: 0; text-transform: none; color: var(--fg);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis`],
+    ["#route .pcv", "display: block; width: 100%; height: 76px"],
+    ["#route .pmore", `font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);
+      border: 1px solid var(--border-strong); border-radius: 999px; padding: 4px 10px; white-space: nowrap`],
+    ["#route-psheet", "max-height: 18vh; overflow-y: auto; padding: 8px 18px 12px; scrollbar-width: none"],
+    ["#route .shead", `display: flex; justify-content: space-between; gap: 12px; align-items: baseline; font: 11px var(--route-mono);
+      color: var(--muted)`],
+    ["#route-psheet .pdesc", `font: italic 15px/1.35 var(--serif); color: var(--muted); margin: 6px 0 0; overflow-wrap: break-word;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-height: none`],
+    ["#route .chips", "display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px"],
+    ["#route .chip", `max-width: 100%; border: 1px solid var(--border-strong); border-radius: 999px; padding: 5px 12px;
+      font: 15px/1.25 var(--serif); text-align: left`],
+    ["#route .chip span", "font: 11px var(--route-mono); color: var(--muted); margin-left: 7px"],
+    ["#route .chip.geo", "border-style: dashed"],
+    ["#route .chip.more", "font: 10.5px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted)"],
+  ]), []);
+});
+
+test("13b. styles.css phone container is hidden outside the phone query and the dock sits between the column and the modals", () => {
+  const { top, media } = loadCss();
+  assert.equal(effective(top, "#route-phone", "display"), "none");
+  const z = effective(media, "#route-dock", "z-index");
+  assert.match(z ?? "", /^\d+$/, "#route-dock declares an integer z-index in the phone query");
+  assert.ok(Number(z) >= 1 && Number(z) <= 199, `#route-dock z-index ${z} is within 1..199`);
 });
 
 test("14. styles.css panel: type, spacing and hairlines, on the wall without surface", () => {

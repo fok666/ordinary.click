@@ -15,6 +15,7 @@ import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
 import { mapModel } from "../site/route-geometry.js";
 import { themeColors } from "../site/route-draw.js";
+import { mapRows, mainGeom, mainTrack, deskScale, trackScroll } from "../site/route-geometry.js";
 import { EventBus } from "../site/plugins.js";
 import { mountRoute } from "../site/route-view.js";
 
@@ -125,6 +126,7 @@ function makeEl(id) {
   const el = {
     id,
     writes: [],
+    inserts: [],
     textContent: "",
     hidden: false,
     style: {},
@@ -146,6 +148,10 @@ function makeEl(id) {
     },
     classList: null,
     focus() {},
+    insertAdjacentHTML(pos, h) {
+      this.inserts.push([pos, h]);
+      html += h;
+    },
     getBoundingClientRect() {
       return this.rect;
     },
@@ -375,9 +381,11 @@ function stubs({ photos = fixtureF(), catalog = CATALOG } = {}) {
 }
 
 // Mounts Route over fake browser parts. Nothing is awaited: tests await t.view.ready.
-function setup({ hash = "/", stub = stubs(), auto = false, storageSeed = {} } = {}) {
+function setup({ hash = "/", stub = stubs(), auto = false, storageSeed = {}, w = 1440, h = 900, trackW = 1140, prep } = {}) {
   const doc = makeDoc();
   const win = makeWin();
+  win.innerWidth = w;
+  win.innerHeight = h;
   const clock = makeClock();
   const raf = makeRaf();
   const location = { hash: "#" + hash };
@@ -391,7 +399,7 @@ function setup({ hash = "/", stub = stubs(), auto = false, storageSeed = {} } = 
   const app = makeEl("app");
   const el = (id) => doc.getElementById(id);
   el("route-map").rect = { left: 0, top: 64, width: 1440, height: 836 };
-  el("route-track").clientWidth = 1140;
+  el("route-track").clientWidth = trackW;
   el("route-menu").hidden = true; // the shell markup carries the hidden attribute
   doc.querySelectorAll = (sel) => (sel === "#site-nav a" ? NAV : []);
   const tokens = { ...LIGHT_TOKENS };
@@ -426,6 +434,7 @@ function setup({ hash = "/", stub = stubs(), auto = false, storageSeed = {} } = 
       hooks.leaveSawRoute.push(body.classList.contains("is-route"));
     },
   };
+  if (prep) prep({ el, win, storage });
   const view = mountRoute(env);
   const canvas = el("route-map");
   const ctx = canvas.getContext("2d");
@@ -688,7 +697,7 @@ test("10. destroy tears everything down once: is-route off before onLeave, no fr
   assert.deepEqual(t.history.replaces, []);
   assert.equal(t.ctx.rec.length, painted, "no frame painted after destroy");
   for (const type of ["keydown", "click"]) assert.equal(t.doc.count(type), 0, `doc ${type}`);
-  for (const type of ["resize", "pointerup"]) assert.equal(t.win.count(type), 0, `win ${type}`);
+  for (const type of ["resize", "pointerup", "scroll"]) assert.equal(t.win.count(type), 0, `win ${type}`);
   assert.equal(t.events._listeners.has("theme:change"), false);
   // a second destroy does nothing
   t.view.destroy();
@@ -800,4 +809,244 @@ test("16. a track scroll right after ArrowLeft keeps the focus where the arrow p
   assert.ok(text(t.el("route-panel").innerHTML).includes("No. 1 / 3"), text(t.el("route-panel").innerHTML));
   assert.ok(t.history.replaces.length > 0, "replaceState ran");
   assert.ok(/\?at=p2$/.test(t.history.replaces.at(-1)), t.history.replaces.at(-1));
+});
+
+// ---------- integration: layout ownership, the phone and the auto-hide map-open re-layout ----------
+
+const PHONE_MARKUP =
+  '<div id="route-phone"><div id="route-plead"></div><div id="route-pmain"><div id="route-pbox"></div></div>' +
+  '<div id="route-dock"><div id="route-pstrip"></div><div id="route-psheet"></div></div></div>';
+const ALPS_P1 = "/r/t%3Aalps~p2?at=p1";
+const SNOW5 = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p3";
+const CITY = "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6?at=p6";
+
+const phone = (hash, extra = {}) => setup({ hash, w: 375, h: 812, ...extra });
+const figHeights = (html) => [...html.matchAll(/<figure class="route-ph[^"]*"[^>]*style="[^"]*?height:(\d+(?:\.\d+)?)px/g)].map((m) => Number(m[1]));
+const figureTap = (k) => ({ target: { closest: (sel) => (sel === "figure[data-k]" ? { dataset: { k: String(k) } } : null) } });
+const stripClick = (sel, node, extra = {}) => ({ target: { closest: (s) => (s === sel ? node : null) }, ...extra });
+
+test("17. the shell holds the phone markup right after #route-desk, inside #route", async () => {
+  const t = setup();
+  t.el("route-track").clientWidth = 1096;
+  await t.ready();
+  const html = t.app.innerHTML;
+  assert.ok(html.includes("</aside></div>" + PHONE_MARKUP + "</div>"), html);
+  assert.ok(html.endsWith(PHONE_MARKUP + "</div>"), html);
+});
+
+test("18. on a 375x812 phone only the phone layout is live: no desk, no map, one key listener", async () => {
+  const t = phone("/");
+  await t.ready();
+  const box = t.el("route-pbox").innerHTML;
+  const first = /<figure[^>]*data-k="0"[^>]*>.*?<\/figure>/s.exec(box);
+  assert.ok(first, box.slice(0, 200));
+  assert.ok(/<img[^>]*height:226px/.test(first[0]), first[0]);
+  assert.ok(first[0].includes("Hut at dawn"), first[0]);
+  t.doc.dispatch("keydown", keyEv("ArrowRight"));
+  assert.equal(t.el("route-strip").writes.length, 0, "#route-strip was never written");
+  assert.equal(t.raf.requests.length, 0);
+  assert.equal(t.raf.pending(), 0);
+  for (const type of ["pointerenter", "pointerleave", "pointermove", "pointerdown", "click"]) assert.equal(t.el("route-maphit").count(type), 0, type);
+  assert.equal(t.doc.count("keydown"), 1, "route-menu.js's own listener only");
+  assert.equal(t.win.count("wheel") + t.el("route-track").count("wheel") + t.el("route-track").count("scroll"), 0);
+  assert.equal(t.el("route-hint").textContent, "Everything · 1 of 6");
+});
+
+test("19. a strip tap on the phone returns to the parent lane at the tapped photo", async () => {
+  const t = phone(SNOW, { prep: ({ el }) => (el("route-pcv").rect = { left: 18, top: 0, width: 339, height: 76 }) });
+  await t.ready();
+  const pcv = t.el("route-pcv");
+  t.el("route-pstrip").dispatch("click", stripClick("#route-pcv", pcv, { clientX: 18 + 240.27 }));
+  assert.equal(t.history.pushes.at(-1), "#/r/t%3Aalps~p2?at=p4");
+  assert.equal(t.el("route-hint").textContent, "Alps · 3 of 3");
+});
+
+test("20. a height-only resize on the phone changes nothing", async () => {
+  const t = phone(ALPS, { prep: ({ el }) => (el("route-pbox").rect = { left: 0, top: 264, width: 339, height: 2000 }) });
+  await t.ready();
+  t.el("route-pbox").dispatch("click", figureTap(1));
+  t.win.scrollY = 242;
+  t.clock.advance(300);
+  const writes = t.el("route-pbox").writes.length;
+  const inserts = t.el("route-pbox").inserts.length;
+  const scrolls = t.win.scrolls.length;
+  t.win.innerHeight = 700;
+  t.win.dispatch("resize", {});
+  assert.equal(t.el("route-pbox").writes.length, writes);
+  assert.equal(t.el("route-pbox").inserts.length, inserts);
+  assert.equal(t.win.scrolls.length, scrolls, "scrollTo was not called");
+  assert.equal(t.win.scrollY, 242);
+  assert.equal(t.el("route-hint").textContent, "Alps · 2 of 3");
+});
+
+test("21. crossing 760 px from the desk builds the phone with the same lanes and focus", async () => {
+  const t = setup({ hash: ALPS_P1, w: 1024, h: 768, trackW: 680 });
+  await t.ready();
+  assert.equal(t.win.scrolls.length, 0);
+  t.win.innerWidth = 700;
+  t.win.dispatch("resize", {});
+  assert.equal(t.el("route-hint").textContent, "Alps · 2 of 3");
+  assert.ok(text(t.el("route-psheet").innerHTML).includes("No. 2 / 3"), text(t.el("route-psheet").innerHTML));
+  assert.equal(t.win.scrolls.length, 1);
+  assert.equal(t.win.scrolls[0].behavior, "instant");
+  t.doc.dispatch("keydown", keyEv("ArrowRight"));
+  assert.equal(t.el("route-hint").textContent, "Alps · 2 of 3");
+  assert.equal(t.doc.count("keydown"), 1, "the desk's key listener was removed");
+  assert.equal(t.el("route-track").count("wheel") + t.el("route-track").count("scroll"), 0);
+});
+
+test("22. crossing back above 760 px rebuilds the desk centred on the same focus", async () => {
+  const t = setup({ hash: ALPS_P1, w: 1024, h: 768, trackW: 680 });
+  await t.ready();
+  t.win.innerWidth = 700;
+  t.win.dispatch("resize", {});
+  const track = t.el("route-track");
+  track.scrollLeft = -1;
+  const writes = t.el("route-strip").writes.length;
+  t.win.innerWidth = 1024;
+  t.win.dispatch("resize", {});
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 2 / 3"), text(t.el("route-panel").innerHTML));
+  assert.ok(t.el("route-strip").writes.length > writes, "#route-strip was rewritten");
+  // trackScroll for k 1 from the same geometry the desk lays out with
+  const sc = deskScale(1024, 768);
+  const lanes = restoreLanes(D, ALPS);
+  const L = lanes[lanes.length - 1];
+  const strands = [0];
+  const maph = mapRows(1, strands, true, sc.mainRow).maph;
+  const g = mainGeom(768, maph);
+  const T = mainTrack(L, g.mainPh, 680, false, D);
+  assert.equal(track.scrollLeft, trackScroll(T, 1, 680, false));
+  assert.equal(t.doc.count("keydown"), 2, "route-menu.js's and the rebuilt desk's");
+  t.doc.dispatch("keydown", keyEv("ArrowRight"));
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 3 / 3"), text(t.el("route-panel").innerHTML));
+  assert.equal(t.win.count("scroll"), 0);
+});
+
+test("23. a width change within the phone re-lays out and scrolls instantly once more", async () => {
+  const t = phone(ALPS_P1);
+  await t.ready();
+  const scrolls = t.win.scrolls.length;
+  assert.equal(scrolls, 1);
+  t.win.innerWidth = 390;
+  t.win.dispatch("resize", {});
+  const box = t.el("route-pbox");
+  const last = box.writes.at(-1);
+  const hs = [...last.matchAll(/<img[^>]*height:(\d+)px/g)].map((m) => m[1]);
+  assert.ok(hs.length > 0 && hs.every((h) => h === "236"), hs.join());
+  assert.equal(t.win.scrolls.length, scrolls + 1);
+  assert.equal(t.win.scrolls.at(-1).behavior, "instant");
+});
+
+test("23b. the phone starts at 760 px and the desk at 761 px", async () => {
+  const p = setup({ hash: ALPS_P1, w: 760, h: 800 });
+  await p.ready();
+  assert.equal(p.doc.count("keydown"), 1, "760 px is the phone: route-menu.js's key listener only");
+  assert.ok(p.el("route-pbox").writes.length > 0, "the phone column was written");
+  assert.equal(p.el("route-strip").writes.length, 0, "no desk strip");
+  const d = setup({ hash: ALPS_P1, w: 761, h: 800, trackW: 680 });
+  await d.ready();
+  assert.equal(d.doc.count("keydown"), 2, "761 px is the desk: route-menu.js's and the desk's");
+  assert.equal(d.el("route-pbox").writes.length, 0, "no phone column");
+  assert.ok(d.el("route-strip").writes.length > 0, "the desk strip was written");
+});
+
+test("23c. crossing the line between 760 and 761 px swaps the layout both ways", async () => {
+  const t = setup({ hash: ALPS_P1, w: 761, h: 800, trackW: 680 });
+  await t.ready();
+  assert.equal(t.doc.count("keydown"), 2);
+  t.win.innerWidth = 760;
+  t.win.dispatch("resize", {});
+  assert.equal(t.doc.count("keydown"), 1, "760 px builds the phone");
+  assert.ok(t.el("route-pbox").writes.length > 0);
+  assert.equal(t.win.scrolls.length, 1);
+  assert.equal(t.win.scrolls[0].behavior, "instant");
+  t.win.innerWidth = 761;
+  t.win.dispatch("resize", {});
+  assert.equal(t.doc.count("keydown"), 2, "761 px rebuilds the desk");
+  assert.equal(t.win.count("scroll"), 0, "the phone's scroll listener is gone");
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 2 / 3"), text(t.el("route-panel").innerHTML));
+});
+
+test("24. auto-hide: the main lane shrinks while the map is open and grows back when it closes", async () => {
+  const t = setup({ hash: SNOW, auto: true, trackW: 1096 });
+  await t.ready();
+  const strip = () => figHeights(t.el("route-strip").innerHTML);
+  const trackH = () => t.el("route-track").style.height;
+  assert.equal(strip()[0], 704);
+  assert.equal(trackH(), "726px");
+  t.el("route-maphit").dispatch("pointerenter", {});
+  assert.equal(strip()[0], 622);
+  assert.equal(trackH(), "644px");
+  t.el("route-maphit").dispatch("pointerleave", {});
+  t.clock.advance(280);
+  assert.equal(strip()[0], 704);
+  assert.equal(trackH(), "726px");
+});
+
+test("25. opening the map re-centres the focus and a scroll inside the lock does not move it", async () => {
+  const t = setup({ hash: SNOW5, auto: true, trackW: 1096 });
+  await t.ready();
+  t.clock.advance(300);
+  const track = t.el("route-track");
+  t.el("route-maphit").dispatch("pointerenter", {});
+  assert.equal(figHeights(t.el("route-strip").innerHTML)[0], 666);
+  assert.equal(track.style.height, "688px");
+  assert.equal(track.scrollLeft, 1020.5);
+  t.clock.advance(100);
+  track.scrollLeft = 2033.5;
+  track.dispatch("scroll", {});
+  t.clock.advance(300);
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 2 / 5"), text(t.el("route-panel").innerHTML));
+  for (const u of t.history.replaces) assert.ok(!/at=/.test(u) || /at=p3$/.test(u), u);
+  assert.equal(figHeights(t.el("route-strip").innerHTML)[0], 666);
+  assert.equal(track.style.height, "688px");
+});
+
+test("26. handleHash resets the revealed earlier chips on the phone", async () => {
+  const t = phone(CITY);
+  await t.ready();
+  t.el("route-pstrip").dispatch("click", stripClick(".pmore", {}));
+  assert.ok(t.el("route-psheet").innerHTML.includes("data-ret"), "chips are revealed");
+  t.view.handleHash("/r/t%3Aalps~p2/t%3Asnow~p2?at=p2");
+  const sheet = t.el("route-psheet").innerHTML;
+  assert.ok(text(sheet).includes("No. 1 / 5"), text(sheet));
+  assert.ok(!sheet.includes("data-ret"), sheet);
+});
+
+test("27. theme:change redraws the phone strip with the dark placeholder", async () => {
+  const t = phone(SNOW);
+  await t.ready();
+  const ctx = t.el("route-pcv").getContext("2d");
+  Object.assign(t.tokens, DARK_TOKENS);
+  const before = ctx.rec.length;
+  t.events.emit("theme:change", { theme: "dark" });
+  const rec = ctx.rec.slice(before);
+  assert.ok(rec.some((r) => r.op === "fillRect" && r.state.fillStyle === "#322e28"), JSON.stringify(rec.map((r) => [r.op, r.state.fillStyle])));
+});
+
+test("28. destroy on the phone removes its window listeners", async () => {
+  const t = phone(SNOW);
+  await t.ready();
+  assert.equal(t.win.count("scroll"), 1);
+  assert.equal(t.win.count("resize"), 1);
+  const hint = t.el("route-hint").textContent;
+  t.view.destroy();
+  assert.equal(t.win.count("scroll"), 0);
+  assert.equal(t.win.count("resize"), 0);
+  t.win.dispatch("scroll", {});
+  t.win.dispatch("resize", {});
+  assert.equal(t.el("route-hint").textContent, hint);
+  assert.equal(t.hooks.leave.length, 1);
+  assert.ok(!t.body.classList.contains("is-route"));
+});
+
+test("29. a height-only resize on the desk keeps the re-layout", async () => {
+  const t = setup({ trackW: 1096 });
+  await t.ready();
+  t.paint();
+  const writes = t.el("route-strip").writes.length;
+  t.win.innerHeight = 800;
+  t.win.dispatch("resize", {});
+  assert.ok(t.el("route-strip").writes.length > writes, "#route-strip was rewritten");
+  assert.ok(has(t.paint(), "clearRect", [0, 0, 1440, 736]));
 });

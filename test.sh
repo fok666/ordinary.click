@@ -31,6 +31,7 @@ node --test tests/test_site.js tests/test_home.js tests/test_route_core.js tests
     tests/test_route_geometry.js tests/test_route_hit.js tests/test_route_draw.js tests/test_route_panel.js \
     tests/test_route_view_logic.js tests/test_route_flag.js tests/test_route_router.js \
     tests/test_route_menu.js tests/test_route_desk.js tests/test_route_map_view.js tests/test_route_view.js \
+    tests/test_route_phone.js tests/test_route_phone_view.js \
     tests/test_route_home.js tests/test_admin_auth.js tests/test_admin_upload.js \
     tests/test_admin_dashboard.js tests/test_admin_markup.js tests/test_admin_rewrite.js \
     tests/test_admin_e2e.js tests/test_admin_recent_locations.js tests/test_admin_place_search.js \

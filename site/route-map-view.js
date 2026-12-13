@@ -8,7 +8,7 @@ const CLOSE_MS = 280;
 
 const sameTarget = (a, b) => (a && b ? a.lane === b.lane && a.i === b.i : a === b);
 
-export function createMapView({ doc, win, D, state, env, colors, onHover } = {}) {
+export function createMapView({ doc, win, D, state, env, colors, onHover, onOpenChange = () => {} } = {}) {
   const canvas = doc.getElementById("route-map");
   const maphit = doc.getElementById("route-maphit");
   const ctx = canvas.getContext("2d");
@@ -24,13 +24,15 @@ export function createMapView({ doc, win, D, state, env, colors, onHover } = {})
   let dead = false;
   const images = new Map();
 
+  const isOpen = () => !state.autoHide || opened;
+
   // drawMap reads photos through M.D, which mapModel does not carry
   const model = () => ({
     ...mapModel({
       D,
       lanes: state.lanes,
       visible: state.visibleStrands(),
-      open: !state.autoHide || opened,
+      open: isOpen(),
       vw: win.innerWidth,
       vh: win.innerHeight,
     }),
@@ -122,6 +124,7 @@ export function createMapView({ doc, win, D, state, env, colors, onHover } = {})
     closeTimer = null;
     if (state.autoHide && !opened) {
       opened = true;
+      onOpenChange();
       draw();
     }
   };
@@ -131,6 +134,7 @@ export function createMapView({ doc, win, D, state, env, colors, onHover } = {})
       closeTimer = env.clock.setTimeout(() => {
         closeTimer = null;
         opened = false;
+        onOpenChange();
         draw();
       }, CLOSE_MS);
     }
@@ -153,6 +157,7 @@ export function createMapView({ doc, win, D, state, env, colors, onHover } = {})
 
   return {
     draw,
+    isOpen,
     setColors(next) {
       C = next;
       draw("colors");

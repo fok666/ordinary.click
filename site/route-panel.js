@@ -50,10 +50,10 @@ export function fitSize(label, maxPx = 222, base = 16) {
   return Math.max(11, Math.min(base, Math.floor(maxPx / (0.52 * w))));
 }
 
-export function leadHtml(D, { width } = {}) {
+export function leadHtml(D, { width, phone } = {}) {
   const years = D.P.map((p) => new Date(p.t * 1000).getFullYear());
   let h =
-    '<section class="lead"' + (width != null ? ' style="width:' + width + 'px"' : "") + '><div class="lm">' + fmtNum(D.N) + " photographs · " +
+    '<section class="lead' + (phone ? " ph" : "") + '"' + (!phone && width != null ? ' style="width:' + width + 'px"' : "") + '><div class="lm">' + fmtNum(D.N) + " photographs · " +
     Math.min(...years) + "–" + Math.max(...years) +
     '</div><h2>Everything</h2><div class="lm sh">Start from</div><div class="starts">';
   for (const s of startsList(D)) {

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
 import { mapModel } from "../site/route-geometry.js";
-import { MONO, alpha, themeColors, fitText, tickLabel, drawMap } from "../site/route-draw.js";
+import { MONO, alpha, themeColors, fitText, tickLabel, drawMap, drawStrip } from "../site/route-draw.js";
 
 // n-th photo listed (1-based) is created 86400 s before the previous one.
 const at = (n) => 1765000000 - 86400 * (n - 1);
@@ -600,4 +600,58 @@ test("18. the entry echo's placeholder, image, dashed frame and hover highlight 
     must(hover, "strokeRect", [left - 3, 721, w + 6, 32], `${name} echo outline`);
     must(hover, "fillRect", [left, 755, w, 1.5], `${name} echo underline`);
   }
+});
+
+// Phone parent strip (drawStrip): a stripRow result painted with the light colours and an img stub.
+const CL = themeColors(reader(LIGHT_TOKENS));
+const stripRow = (tick = null) => ({
+  yc: 38,
+  tick,
+  items: [
+    { k: 0, i: idx("p2"), x: 86.5, w: 84, h: 56 },
+    { k: 5, i: idx("p6"), x: 333, w: 4, h: 4 },
+  ],
+});
+
+function strip(row, img) {
+  const ctx = makeCtx();
+  drawStrip(ctx, D, row, CL, { img });
+  return { rec: ctx.rec, ctx };
+}
+
+test("19. drawStrip paints an unloaded photo as the placeholder and a photo under 10 px as a muted dot", () => {
+  const img = imgNone();
+  const { rec } = strip(stripRow(), img);
+
+  const ph = must(rec, "fillRect", [44.5, 10, 84, 56], "p2 placeholder");
+  assert.equal(ph.state.fillStyle, "#e7e2da");
+  assert.equal(findAll(rec, "drawImage", [0, 0, 0, 0], Infinity).length, 0, "no image is drawn when it is not loaded");
+
+  const iDot = rec.findIndex((r) => r.op === "arc" && r.args.length === 5 && r.args[0] === 333 && r.args[1] === 38 && r.args[2] === 2 && r.args[3] === 0 && Math.abs(r.args[4] - 2 * Math.PI) < 1e-9);
+  assert.ok(iDot >= 0, "expected arc(333, 38, 2, 0, 2π) for the p6 dot");
+  const fill = after(rec, iDot, "fill");
+  assert.ok(fill, "the dot is filled");
+  assert.equal(fill.state.fillStyle, "#736c64");
+
+  assert.equal(img.calls.length, 1, "the dot asks for no image");
+  assert.equal(img.calls[0].photo, D.P[idx("p2")]);
+  assert.equal(img.calls[0].big, false);
+});
+
+test("20. drawStrip draws a loaded photo's image in place of its placeholder", () => {
+  const img = imgLoaded();
+  const { rec } = strip(stripRow(), img);
+  const drawn = findAll(rec, "drawImage", [44.5, 10, 84, 56]);
+  assert.equal(drawn.length, 1, "p2's image is drawn at its box");
+  assert.equal(drawn[0].args[0], img(D.P[idx("p2")], false), "the loaded image is the one drawn");
+  assert.equal(findAll(rec, "fillRect", [44.5, 10, 84, 56]).length, 0, "no placeholder for p2");
+});
+
+test("21. drawStrip draws the 1x6 ink tick above the junction photo only when the row has one", () => {
+  const withTick = strip(stripRow({ x: 86, y: 2 }), imgNone()).rec;
+  const tick = must(withTick, "fillRect", [86, 2, 1, 6], "junction tick");
+  assert.equal(tick.state.fillStyle, "#201d1a");
+
+  const without = strip(stripRow(null), imgNone()).rec;
+  assert.equal(without.filter((r) => r.op === "fillRect" && r.args[2] === 1 && r.args[3] === 6).length, 0, "no tick without row.tick");
 });

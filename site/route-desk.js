@@ -62,7 +62,8 @@ export function createDesk({ doc, win, D, state, env, notify } = {}) {
   function layout() {
     const d = state.lanes.length - 1;
     const sc = deskScale(win.innerWidth, win.innerHeight);
-    const maph = mapRows(d, state.visibleStrands(), !state.autoHide, sc.mainRow).maph;
+    const mapOpen = env.mapOpen ? env.mapOpen() : !state.autoHide;
+    const maph = mapRows(d, state.visibleStrands(), mapOpen, sc.mainRow).maph;
     const g = mainGeom(win.innerHeight, maph);
     ph = g.mainPh;
     tw = track.clientWidth;
@@ -72,11 +73,14 @@ export function createDesk({ doc, win, D, state, env, notify } = {}) {
     track.style.height = g.mainH + "px";
   }
 
-  function recentre() {
+  function startLock() {
     if (lockTimer !== null) env.clock.clearTimeout(lockTimer);
     lockTimer = env.clock.setTimeout(() => {
       lockTimer = null;
     }, LOCK_MS);
+  }
+
+  function recentre() {
     const L = cur();
     if (L.total) track.scrollLeft = trackScroll(T, L.focus, tw, isRoot());
   }
@@ -103,12 +107,16 @@ export function createDesk({ doc, win, D, state, env, notify } = {}) {
   function render(reason) {
     if (reason === "focus") {
       if (cur().focus + AHEAD > upto) renderStrip();
-      if (!fromScroll) recentre();
+      if (!fromScroll) {
+        startLock();
+        recentre();
+      }
     } else {
       if (reason === "structure" || reason === "resize") {
         hover = null;
         more = false;
       }
+      startLock();
       layout();
       recentre();
     }
