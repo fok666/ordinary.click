@@ -144,14 +144,12 @@ test("9. proseText strips hashtags and shorten cuts at a word boundary", () => {
   assert.equal(shorten("Alps", 22), "Alps");
 });
 
-test("10. foldTag matches the foldTag declared in site/app.js", () => {
+test("10. foldTag is imported by site/app.js from route-data.js, not redeclared", () => {
   const src = fs.readFileSync(new URL("../site/app.js", import.meta.url), "utf8");
-  const m = src.match(/const foldTag = (.*?);\s*(?:\n|$)/);
-  assert.ok(m, "site/app.js declares const foldTag = ...;");
-  const appFold = new Function("return " + m[1])();
+  assert.match(src, /import\s*\{[^}]*\bfoldTag\b[^}]*\}\s*from\s*"\.\/route-data\.js"/);
+  assert.equal(src.includes("const foldTag ="), false);
   const inputs = ["Café", "ÉCOLE", "Naïve Ünïcode", "", undefined];
   const expected = ["cafe", "ecole", "naive unicode", "", ""];
-  assert.deepEqual(inputs.map((s) => appFold(s)), expected);
   assert.deepEqual(inputs.map((s) => foldTag(s)), expected);
 });
 

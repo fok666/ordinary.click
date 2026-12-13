@@ -33,19 +33,17 @@ import {
   buildHomeStreamHtml,
   wireHomeGridKeyboard,
 } from "./home.js";
+import { foldTag } from "./route-data.js";
+import { esc } from "./route-panel.js";
+import { routeClaims, hashAction } from "./route-router.js";
+import { mountRoute } from "./route-view.js";
 
 const app = document.getElementById("app");
 
-// ---------------------------------------------------------------------------
-// HTML escaping
-// ---------------------------------------------------------------------------
-const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
-
+// esc() and foldTag() are imported above (one definition each).
 // Effective tags of a photo: server-merged stored set + description hashtags.
 const photoTags = (p) => p.tags || p.categories || [];
-// Comparison key for tag names: case- and accent-insensitive, mirrors server _fold().
-const foldTag = (s) => (s || "").toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "");
+// foldTag (imported): comparison key for tag names, mirrors server _fold().
 
 // "#cars" in a description becomes a link to the cars tag. Mirrors the server
 // regex. Escape first — the lookbehind also skips esc()'s "&#39;" entities.
@@ -71,6 +69,10 @@ function currentTheme() {
   return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+function themeLabel() {
+  return `Theme: ${themes.get(currentTheme())?.name || currentTheme()}`;
+}
+
 function applyThemeButton() {
   const curr = currentTheme();
   const themeObj = themes.get(curr);
@@ -86,7 +88,7 @@ function applyThemeButton() {
   const menuIcon = document.getElementById("menu-theme-icon");
   const menuLabel = document.getElementById("menu-theme-label");
   if (menuIcon) menuIcon.textContent = icon;
-  if (menuLabel) menuLabel.textContent = `Theme: ${label}`;
+  if (menuLabel) menuLabel.textContent = themeLabel();
 }
 
 function populateThemeModal() {
@@ -123,7 +125,7 @@ function openThemeModal() {
 function closeThemeModal() {
   const modal = document.getElementById("theme-modal");
   if (modal) modal.hidden = true;
-  document.getElementById("header-menu-btn")?.focus();
+  (document.getElementById("route-menu-btn") || document.getElementById("header-menu-btn"))?.focus();
 }
 
 function wireThemeModal() {
@@ -632,9 +634,52 @@ function isAnyOverlayOpen() {
   );
 }
 
-async function renderHome() {
+function setHeaderVar() {
+  const header = document.querySelector(".site-header");
+  document.documentElement.style.setProperty("--header-h", `${header.offsetHeight}px`);
+}
+
+let routeView = null;
+
+function renderRoute(fullHash) {
+  let storage;
+  try {
+    storage = localStorage;
+  } catch {
+    storage = { getItem: () => null, setItem() {}, removeItem() {} };
+  }
+  routeView = mountRoute({
+    doc: document,
+    win: window,
+    app,
+    body: document.body,
+    hash: fullHash,
+    getPhotos,
+    getCatalog,
+    history,
+    location,
+    clock: { setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t) },
+    raf: { request: (f) => requestAnimationFrame(f), cancel: (id) => cancelAnimationFrame(id) },
+    storage,
+    events,
+    readToken: (n) => getComputedStyle(document.documentElement).getPropertyValue(n),
+    loadImage: (url, onload) => {
+      const img = new Image();
+      img.onload = () => onload(img);
+      img.src = url;
+      return img;
+    },
+    themeLabel,
+    onTheme: toggleTheme,
+    onHelp: openHelpModal,
+    isOverlayOpen: isAnyOverlayOpen,
+    onLeave: setHeaderVar,
+  });
+}
+
+async function renderHome(navRoute = "/") {
   const seq = ++homeRenderSeq;
-  markActiveNav("/");
+  markActiveNav(navRoute);
   if (spatialCleanup) {
     spatialCleanup();
     spatialCleanup = null;
@@ -1555,6 +1600,11 @@ function closeHelpModal() {
   helpModal.hidden = true;
   const opener = helpOpener;
   helpOpener = null;
+  const routeMenuBtn = document.getElementById("route-menu-btn");
+  if (routeMenuBtn) {
+    routeMenuBtn.focus();
+    return;
+  }
   if (opener && opener.isConnected !== false) {
     opener.focus?.();
   }
@@ -1609,6 +1659,10 @@ function wireHelpModal() {
 function route() {
   const fullHash = location.hash.replace(/^#/, "") || "/";
   events.emit("route:change", { hash: fullHash });
+  if (routeView) {
+    routeView.destroy();
+    routeView = null;
+  }
   const [hash] = fullHash.split("?");
   const isSpatial = hash === "/spatial" && Flags.isEnabled("spatialHome");
   if (!isSpatial && spatialCleanup) {
@@ -1620,6 +1674,8 @@ function route() {
   document.body.classList.toggle("is-spatial", isSpatial);
 
   if (isSpatial) return renderSpatial();
+  if (routeClaims(fullHash, (n) => Flags.isEnabled(n))) return renderRoute(fullHash);
+  if (hash === "/stream") return renderHome("/stream");
   if (hash === "/tags" || hash === "/categories") return renderTags();
   if (hash === "/cloud" && Flags.isEnabled("tagCloud")) return renderTagCloud();
   if (hash === "/collections") return renderCollections();
@@ -1639,18 +1695,23 @@ function route() {
   return renderHome();
 }
 
-window.addEventListener("hashchange", () => {
+function onHashChange() {
+  const fullHash = location.hash.replace(/^#/, "") || "/";
+  // Back/Forward between two Route hashes: Route restores in place.
+  if (hashAction({ routeShown: Boolean(routeView), fullHash, isEnabled: (n) => Flags.isEnabled(n) }) === "handoff") {
+    routeView.handleHash(fullHash);
+    return;
+  }
   // In-lightbox links (tag chips, nearby) navigate under the overlay —
   // close it and reset scroll so the new page is actually visible.
   if (!lightbox.hidden) closeLightbox({ restoreFocus: false });
   scrollTo(0, 0);
   route();
-});
+}
+window.addEventListener("hashchange", onHashChange);
 
 (async function main() {
   // Expose the header height to CSS — it isn't a constant.
-  const header = document.querySelector(".site-header");
-  const setHeaderVar = () => document.documentElement.style.setProperty("--header-h", `${header.offsetHeight}px`);
   setHeaderVar();
   addEventListener("resize", setHeaderVar);
 

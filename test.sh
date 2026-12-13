@@ -29,7 +29,9 @@ echo "=== 4. Frontend SPA & Admin Tests (site/) ==="
 node --test tests/test_site.js tests/test_home.js tests/test_route_core.js tests/test_route_data.js \
     tests/test_route_lanes.js tests/test_route_forks.js tests/test_route_hash.js tests/test_route_state.js \
     tests/test_route_geometry.js tests/test_route_hit.js tests/test_route_draw.js tests/test_route_panel.js \
-    tests/test_route_view_logic.js tests/test_admin_auth.js tests/test_admin_upload.js \
+    tests/test_route_view_logic.js tests/test_route_flag.js tests/test_route_router.js \
+    tests/test_route_menu.js tests/test_route_desk.js tests/test_route_map_view.js tests/test_route_view.js \
+    tests/test_route_home.js tests/test_admin_auth.js tests/test_admin_upload.js \
     tests/test_admin_dashboard.js tests/test_admin_markup.js tests/test_admin_rewrite.js \
     tests/test_admin_e2e.js tests/test_admin_recent_locations.js tests/test_admin_place_search.js \
     tests/test_admin_location_map.js tests/test_admin_location_picker.js \
