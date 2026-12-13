@@ -26,7 +26,8 @@ python3 tests/test_dev_server.py
 
 echo ""
 echo "=== 4. Frontend SPA & Admin Tests (site/) ==="
-node --test tests/test_site.js tests/test_home.js tests/test_admin_auth.js tests/test_admin_upload.js \
+node --test tests/test_site.js tests/test_home.js tests/test_route_core.js tests/test_route_data.js \
+    tests/test_route_lanes.js tests/test_route_forks.js tests/test_route_hash.js tests/test_route_state.js tests/test_admin_auth.js tests/test_admin_upload.js \
     tests/test_admin_dashboard.js tests/test_admin_markup.js tests/test_admin_rewrite.js \
     tests/test_admin_e2e.js tests/test_admin_recent_locations.js tests/test_admin_place_search.js \
     tests/test_admin_location_map.js tests/test_admin_location_picker.js \
