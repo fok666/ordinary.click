@@ -1,0 +1,67 @@
+// ordinary.click — Route panel
+//
+// Pure, DOM-free escaped HTML for the info panel, root lead and title bar.
+
+import { fmtNum, coordsText, proseText } from "./route-data.js";
+import { posText, laneName, laneTitle } from "./route-lanes.js";
+import { forksFor, countText, startsList } from "./route-forks.js";
+
+const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+export function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
+}
+
+const SHOWN = 6;
+// Fork ranks from route-forks.js: geo forks sort first (rank <= 1), collections are rank 2.
+const GEO_MAX_RANK = 1;
+const COLLECTION_RANK = 2;
+const DATE_FMT = { day: "numeric", month: "long", year: "numeric" };
+
+export function panelHtml(D, lanes, view, { more = false } = {}) {
+  const L = lanes[view.lane];
+  const i = view.i;
+  const p = D.P[i];
+  let h = '<div class="no">' + posText(D, L, L.pos[i]) + "</div>";
+  if (view.lane !== lanes.length - 1) h += '<div class="pin">in ' + esc(laneName(D, L)) + "</div>";
+  h += '<div class="ptitle">' + new Date(p.t * 1000).toLocaleDateString("en", DATE_FMT) + "</div>";
+  if (p.gps) h += '<div class="coord">' + coordsText(p.lat, p.lng) + "</div>";
+  const prose = proseText(p.desc);
+  if (/[\p{L}\p{N}]/u.test(prose)) h += '<p class="pdesc">' + esc(prose) + "</p>";
+  h += '<div class="rule"></div>';
+  const forks = forksFor(D, L, i);
+  if (!forks.length) return h + '<p class="none">Nothing further to open from this photo.</p>';
+  h += '<div class="exh">Drill into</div><div class="exits">';
+  for (const f of (more ? forks : forks.slice(0, SHOWN))) {
+    const geo = f.rank <= GEO_MAX_RANK;
+    h +=
+      '<button type="button" class="exit' + (geo ? " geo" : "") + '" data-fork="' + esc(f.key) +
+      '" data-li="' + view.lane + '" data-i="' + i + '" title="' + esc(f.names.join(" / ")) + '">' +
+      '<span class="en">' + (geo ? '<i class="ring"></i>' : "") + esc(f.label) + "</span> " +
+      '<span class="ec">' + (f.sub ? esc(f.sub) + " · " : "") + esc(countText(f)) + "</span></button>";
+  }
+  if (!more && forks.length > SHOWN)
+    h += '<button type="button" class="more" data-more="1">+' + (forks.length - SHOWN) + " more</button>";
+  return h + '</div><p class="legend">here = top group of the new lane · in all = its set</p>';
+}
+
+export function leadHtml(D) {
+  const years = D.P.map((p) => new Date(p.t * 1000).getFullYear());
+  let h =
+    '<section class="lead"><div class="lm">' + fmtNum(D.N) + " photographs · " +
+    Math.min(...years) + "–" + Math.max(...years) +
+    '</div><h2>Everything</h2><div class="lm sh">Start from</div><div class="starts">';
+  for (const s of startsList(D)) {
+    h +=
+      '<button type="button" class="start" data-fork="' + esc(s.key) + '" data-li="0" data-i="">' +
+      '<span class="lbl">' + (s.rank === COLLECTION_RANK ? '<span class="pre">Collection</span> ' : "") + esc(s.label) + "</span> " +
+      '<span class="ec">' + fmtNum(s.total) + "</span></button>";
+  }
+  return h + "</div></section>";
+}
+
+export function titleHtml(D, L, hidden) {
+  if (!L.path.length) return "";
+  const t = laneTitle(D, L, L.focus, hidden);
+  return '<div class="t">' + esc(t.name) + '</div><div class="sub">' + esc(t.sub) + '</div><div class="c">' + esc(t.count) + "</div>";
+}
