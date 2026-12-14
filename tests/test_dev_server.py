@@ -4,7 +4,9 @@ GalleryDevHandler is driven over a fake connection (no socket): real HTTP
 parsing runs over BytesIO streams, the response is parsed from written bytes.
 """
 
+import base64
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -12,6 +14,7 @@ import os
 import sys
 import threading
 import unittest
+import urllib.parse
 from unittest import mock
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -834,6 +837,195 @@ class UploadMetadataParityTest(DevServerTestCase):
         photo = self.listed(HA)
         self.assertEqual(photo.get("latitude", _ABSENT), 46.5197)
         self.assertEqual(photo.get("longitude", _ABSENT), 7.9597)
+
+
+
+# --- Instagram archives (spec admin-ig-import, slice 6: dev-server parity) ---
+
+MID1, MID2 = "17900000000000001", "17900000000000002"
+JPEG1 = b"\xff\xd8\xff\xe0" + b"one" * 40
+JPEG2 = b"\xff\xd8\xff\xe0" + b"two" * 40
+
+
+def _ig_block(caption, src, date="May 25, 2025 3:17 am"):
+    return (
+        '<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">'
+        f'<h2 class="_3-95 _a6-h _a6-i">{caption}</h2>'
+        f'<div class="_3-95 _a6-p"><a href="{src}"><img src="{src}" class="_a6_o _3-96"/></a></div>'
+        '<table><tr><td><div class="_a6-q">Latitude</div></td><td><div><div class="_a6-q">46.5197</div></div></td></tr>'
+        '<tr><td><div class="_a6-q">Longitude</div></td><td><div><div class="_a6-q">7.9597</div></div></td></tr></table>'
+        f'<div class="_3-94 _a6-o">{date}</div></div>'
+    )
+
+
+def _ig_zip():
+    import zipfile
+    src1 = f"media/posts/202505/a_b_c_n_{MID1}.jpg"
+    src2 = f"media/posts/202505/{MID2}.jpg"
+    html = "<html><body>" + _ig_block("Dawn #mist", src1) + _ig_block("Dusk", src2, "May 24, 2025 9:00 pm") + "</body></html>"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("ig_export/your_instagram_activity/media/posts_1.html", html)
+        zf.writestr(f"ig_export/{src1}", JPEG1)
+        zf.writestr(f"ig_export/{src2}", JPEG2)
+        zf.writestr("ig_export/your_instagram_activity/messages/inbox/x/photos/a.jpg", b"\xff\xd8\xffdm")
+    return buf.getvalue()
+
+
+class IgArchiveParityTest(DevServerTestCase):
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data = tmp.name
+        for name, value in (("DEV_DATA", self.data), ("MOCK_ARCHIVES", {}), ("MOCK_IG_ZIPS", {}),
+                            ("MOCK_IG_MEDIA", {}), ("PENDING_ZIPS", {})):
+            patcher = mock.patch.object(dev_server, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def create(self, name="Summer export"):
+        r = send("POST", "/api/admin/archives", {"name": name})
+        self.assertEqual(r.status, 201)
+        return r.json()["id"]
+
+    def upload(self, aid, data, name="ig_part1.zip"):
+        """Presign, POST the multipart body to the receiver, complete. Returns the complete response."""
+        r = send("POST", f"/api/admin/archives/{aid}/zips", {"name": name, "size": len(data)})
+        self.assertEqual(r.status, 200)
+        out = r.json()
+        self.assertEqual(out["fields"], {})
+        url = urllib.parse.urlsplit(out["url"])
+        self.assertEqual(url.path, "/api/dev/archive-receiver")
+        self.assertEqual(urllib.parse.parse_qs(url.query)["key"], [out["key"]])
+        with mock.patch.object(dev_server.GalleryDevHandler, "_raw_body",
+                               side_effect=AssertionError("receiver must stream")) as raw:
+            r = send("POST", f"{url.path}?{url.query}", raw_body=multipart(data, name),
+                     headers={"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"})
+        raw.assert_not_called()  # the receiver streams rfile to disk (spec, dev parity)
+        self.assertEqual(r.status, 204)
+        return send("POST", f"/api/admin/archives/{aid}/zips/{out['zipId']}/complete",
+                    {"name": name, "size": len(data)}), out
+
+    def test_end_to_end_flow(self):
+        aid = self.create()
+        listed = send("GET", "/api/admin/archives").json()["archives"]
+        self.assertEqual([(a["id"], a["zipCount"]) for a in listed], [(aid, 0)])
+        self.assertEqual(send("GET", f"/api/admin/archives/{aid}").json(), {"error": "archive not indexed"})
+        self.assertEqual(send("POST", f"/api/admin/archives/{aid}/index").status, 409)
+
+        data = _ig_zip()
+        done, presign = self.upload(aid, data)
+        self.assertEqual(done.status, 200)
+        self.assertEqual(done.json()["duplicate"], False)
+        with open(os.path.join(self.data, presign["key"]), "rb") as fh:
+            self.assertEqual(fh.read(), data)
+        self.assertEqual(os.listdir(os.path.join(self.data, "tmp")), [])
+        again = send("POST", f"/api/admin/archives/{aid}/zips/{presign['zipId']}/complete",
+                     {"name": "ig_part1.zip", "size": len(data)})
+        self.assertEqual(again.json()["duplicate"], False)
+        self.assertEqual(len(dev_server.MOCK_IG_ZIPS[aid]), 1)
+
+        r = send("POST", f"/api/admin/archives/{aid}/index")
+        self.assertEqual(r.status, 200, r.body)
+        self.assertEqual((r.json()["postCount"], r.json()["unresolved"]), (2, 0))
+        self.assertTrue(os.path.exists(os.path.join(self.data, "archives", aid, "index.json")))
+
+        r = send("GET", f"/api/admin/archives/{aid}?status=all&limit=50")
+        self.assertEqual(r.status, 200)
+        self.assertIn("no-store", r.headers["cache-control"])
+        out = r.json()
+        self.assertEqual(out["archive"]["counts"]["new"], 2)
+        post = next(p for p in out["posts"] if p["mediaId"] == MID1)
+        self.assertEqual(post["caption"], "Dawn #mist")
+        self.assertEqual(post["state"], "new")
+        self.assertNotIn("src", post)
+        self.assertEqual(send("GET", f"/api/admin/archives/{aid}?limit=201").status, 400)
+
+        r = send("GET", f"/api/admin/archives/{aid}/media/{MID1}")
+        self.assertEqual(r.status, 200)
+        self.assertEqual(base64.b64decode(r.json()["data"]), JPEG1)
+        self.assertEqual(send("GET", f"/api/admin/archives/{aid}/media/123456789").status, 404)
+
+        r = send("POST", f"/api/admin/archives/{aid}/import", {"mediaIds": [MID1], "tags": ["alpine"]})
+        self.assertEqual(r.status, 200)
+        [res] = r.json()["results"]
+        self.assertEqual(res["status"], "imported", res)
+        sha = hashlib.sha256(JPEG1).hexdigest()
+        self.assertEqual(res["photoId"], sha)
+        photo = next(p for p in dev_server.MOCK_PHOTOS if p["id"] == sha)
+        self.assertEqual(photo["description"], "Dawn #mist")
+        self.assertEqual(photo["igMediaId"], MID1)
+        self.assertEqual(photo["source"], "instagram")
+        self.assertEqual(photo["filename"], f"ig-{MID1}.jpg")
+        self.assertEqual(photo["takenAt"], "2025-05-25T03:17")
+        self.assertEqual((photo["latitude"], photo["longitude"]), (46.5197, 7.9597))
+        self.assertTrue(photo["ready"])  # the dev stand-in for the processor
+        self.assertEqual(photo["url"], f"/images/{sha}.jpg")
+        self.assertEqual(sorted(photo["tags"]), ["alpine", "mist"])
+        self.assertIn(sha, [p["id"] for p in send("GET", "/api/photos").json()["photos"]])
+
+        r = send("POST", f"/api/admin/archives/{aid}/import", {"mediaIds": [MID1], "tags": ["other"]})
+        self.assertEqual(r.json()["results"], [{"mediaId": MID1, "status": "already", "photoId": sha}])
+        self.assertEqual(photo["categories"], ["alpine"])
+
+        r = send("POST", f"/api/admin/archives/{aid}/state", {"mediaIds": [MID1, MID2], "state": "skipped"})
+        self.assertEqual(r.json(), {"updated": [MID2], "refused": [{"mediaId": MID1, "reason": "already imported"}]})
+        r = send("GET", f"/api/admin/archives/{aid}?status=skipped")
+        self.assertEqual([p["mediaId"] for p in r.json()["posts"]], [MID2])
+        r = send("POST", f"/api/admin/archives/{aid}/import", {"mediaIds": [MID2]})
+        self.assertEqual(r.json()["results"][0]["status"], "skipped")
+
+        # Gallery delete makes the post "removed"; re-import needs force.
+        send("DELETE", f"/api/admin/photos/{sha}")
+        r = send("GET", f"/api/admin/archives/{aid}?status=removed")
+        self.assertEqual([p["mediaId"] for p in r.json()["posts"]], [MID1])
+
+        r = send("DELETE", f"/api/admin/archives/{aid}", {"confirm": "wrong"})
+        self.assertEqual(r.status, 400)
+        self.assertTrue(os.path.exists(os.path.join(self.data, presign["key"])))
+        r = send("DELETE", f"/api/admin/archives/{aid}", {"confirm": "Summer export"})
+        self.assertEqual(r.json(), {"deleted": aid})
+        self.assertEqual(os.listdir(os.path.join(self.data, "archives", aid)), [])
+        self.assertEqual(send("GET", "/api/admin/archives").json(), {"archives": []})
+        self.assertIn(MID1, dev_server.MOCK_IG_MEDIA)  # the ledger stays (R1)
+
+    def test_receiver_streams_without_raw_body(self):
+        aid = self.create()
+        data = _ig_zip()
+        big = data + b"\0" * (3 * 1024 * 1024)  # more than one 1 MiB chunk
+        done, presign = self.upload(aid, big, "big.zip")
+        self.assertEqual(done.status, 200)
+        with open(os.path.join(self.data, presign["key"]), "rb") as fh:
+            self.assertEqual(fh.read(), big)
+        self.assertEqual(os.listdir(os.path.join(self.data, "tmp")), [])
+
+    def test_receiver_rejects_unknown_key_and_size_mismatch(self):
+        aid = self.create()
+        headers = {"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"}
+        for key in ("../../etc/x.zip", f"archives/{aid}/{'0' * 32}.zip"):
+            r = send("POST", "/api/dev/archive-receiver?key=" + urllib.parse.quote(key, safe=""),
+                     raw_body=multipart(b"PK"), headers=headers)
+            self.assertEqual(r.status, 400, key)
+        r = send("POST", f"/api/admin/archives/{aid}/zips", {"name": "a.zip", "size": 10})
+        key = r.json()["key"]
+        r = send("POST", "/api/dev/archive-receiver?key=" + urllib.parse.quote(key, safe=""),
+                 raw_body=multipart(b"too short"), headers=headers)
+        self.assertEqual(r.status, 400)
+        self.assertFalse(os.path.exists(os.path.join(self.data, key)))
+
+    def test_validation_and_errors_mirror_production(self):
+        self.assertEqual(send("POST", "/api/admin/archives", {"name": "  "}).status, 400)
+        self.assertEqual(send("GET", "/api/admin/archives/nothex").status, 400)
+        self.assertEqual(send("GET", f"/api/admin/archives/{'a' * 32}").status, 404)
+        aid = self.create()
+        r = send("POST", f"/api/admin/archives/{aid}/zips", {"name": "a.zip", "size": True})
+        self.assertEqual(r.status, 400)
+        r = send("POST", f"/api/admin/archives/{aid}/zips", raw_body=b"{not json",
+                 headers={"Content-Type": "application/json"})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(send("PUT", f"/api/admin/archives/{aid}", {}).status, 404)
 
 
 if __name__ == "__main__":
