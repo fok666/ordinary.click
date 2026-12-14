@@ -1064,6 +1064,39 @@ class IgArchiveParityTest(DevServerTestCase):
         self.assertNotIn("secret", text)
         self.assertIn("/api/config?keep=1", text)  # other routes keep the stock log line
 
+    def test_archive_routes_send_no_cors_headers(self):
+        aid = self.create()
+        for method, path in (("GET", "/api/admin/archives"), ("GET", f"/api/admin/archives/{aid}"),
+                             ("OPTIONS", f"/api/admin/archives/{aid}"),
+                             ("OPTIONS", "/api/dev/archive-receiver?key=x")):
+            with self.subTest(method=method, path=path):
+                r = send(method, path)
+                self.assertNotIn("access-control-allow-origin", r.headers)
+                self.assertNotIn("access-control-allow-methods", r.headers)
+        self.assertEqual(send("GET", "/api/config").headers["access-control-allow-origin"], "*")
+
+    def test_run_binds_loopback_unless_lan(self):
+        bound = []
+
+        class Server:
+            allow_reuse_address = False
+
+            def __init__(self, address, handler):
+                bound.append(address)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def serve_forever(self):
+                raise KeyboardInterrupt
+        with mock.patch.object(dev_server.socketserver, "TCPServer", Server), mock.patch("builtins.print"):
+            dev_server.run(8123)
+            dev_server.run(8124, "")
+        self.assertEqual(bound, [("127.0.0.1", 8123), ("", 8124)])
+
     def test_validation_and_errors_mirror_production(self):
         self.assertEqual(send("POST", "/api/admin/archives", {"name": "  "}).status, 400)
         self.assertEqual(send("GET", "/api/admin/archives/nothex").status, 400)

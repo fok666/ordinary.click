@@ -41,9 +41,9 @@ variable "price_class" {
 }
 
 variable "lambda_memory_mb" {
-  description = "Memory for the gallery API Lambda. Higher memory = more CPU = faster cold starts."
+  description = "Memory for the gallery API Lambda. Higher memory = more CPU: the Instagram archive index parses tens of MB of HTML within a 20 s deadline."
   type        = number
-  default     = 256
+  default     = 1024
 }
 
 variable "processor_memory_mb" {

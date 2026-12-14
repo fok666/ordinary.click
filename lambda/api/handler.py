@@ -69,7 +69,7 @@ import unicodedata
 import uuid
 from decimal import Decimal
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import parse_qsl, unquote
 
 import boto3
 from boto3.dynamodb.conditions import Key
@@ -1139,6 +1139,15 @@ def _parse_body(event: dict) -> dict | None:
         return None
 
 
+def _query(event: dict) -> dict | None:
+    """Query parameters from rawQueryString: HTTP API v2 queryStringParameters keep '+' (a form-encoded
+    space from URLSearchParams) as a literal '+'. Same parsing as the dev server."""
+    raw = event.get("rawQueryString")
+    if isinstance(raw, str):
+        return dict(parse_qsl(raw, keep_blank_values=True))
+    return event.get("queryStringParameters")
+
+
 def handler(event: dict, _context) -> dict:
     http = event.get("requestContext", {}).get("http", {})
     method = http.get("method", event.get("httpMethod", "GET"))
@@ -1154,7 +1163,7 @@ def handler(event: dict, _context) -> dict:
         resp = _response(400, {"error": "invalid json body"})
     else:
         try:
-            resp = _route(method, path, body, _jwt_claims(event), event.get("queryStringParameters"))
+            resp = _route(method, path, body, _jwt_claims(event), _query(event))
         except Exception as exc:
             if archive:
                 LOG.error("unhandled %s on archive route", type(exc).__name__)

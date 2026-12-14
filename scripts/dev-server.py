@@ -2,8 +2,8 @@
 """Zero-dependency local development server with mock API for ordinary.click.
 
 Usage:
-    python3 scripts/dev-server.py [port]
-    Default port: 8000
+    python3 scripts/dev-server.py [port] [--lan]
+    Default port: 8000. Binds 127.0.0.1 unless --lan is given (every interface).
 
 Features:
 - Serves static files from site/ with proper MIME types and no caching.
@@ -73,6 +73,7 @@ MOCK_IG_ZIPS: dict[str, dict[str, dict[str, Any]]] = {}  # archiveId -> zipId ->
 MOCK_IG_MEDIA: dict[str, dict[str, Any]] = {}  # ledger: mediaId -> {state, photoId?, archiveId, updatedAt}
 PENDING_ZIPS: dict[str, int] = {}  # presigned key -> exact size (the S3 POST policy stand-in)
 _ZIP_KEY_RE = re.compile(r"archives/[0-9a-f]{32}/[0-9a-f]{32}\.zip")
+PRIVATE_PREFIXES = ("/api/admin/archives", "/api/dev/archive-receiver")  # real archive data: no CORS
 CHUNK = 1024 * 1024
 MAX_TAGS_PER_PHOTO = 25
 
@@ -538,6 +539,9 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         return json.loads(raw.decode("utf-8")) if raw else {}
 
     def _send_cors_headers(self) -> None:
+        # Archive routes serve the owner's real Instagram data: same-origin only, no CORS for other sites.
+        if urllib.parse.urlsplit(self.path).path.startswith(PRIVATE_PREFIXES):
+            return
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -625,7 +629,6 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             os.remove(tmp)
         PENDING_ZIPS.pop(key, None)
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
 
     def do_OPTIONS(self) -> None:
@@ -982,9 +985,10 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         return self._send_json({"error": "Not found"}, 404)
 
 
-def run(port: int = 8000) -> None:
+def run(port: int = 8000, host: str = "127.0.0.1") -> None:
+    """Loopback only by default; --lan binds every interface (archive routes have no auth)."""
     socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("", port), GalleryDevHandler) as httpd:
+    with socketserver.TCPServer((host, port), GalleryDevHandler) as httpd:
         print(f"ordinary.click local dev server running at: http://localhost:{port}")
         print(f"Serving static site from: {SITE_DIR}")
         print(f"Mock API active at: http://localhost:{port}/api/catalog")
@@ -996,5 +1000,5 @@ def run(port: int = 8000) -> None:
 
 
 if __name__ == "__main__":
-    port_arg = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
-    run(port_arg)
+    args = [a for a in sys.argv[1:] if a != "--lan"]
+    run(int(args[0]) if args else 8000, "" if "--lan" in sys.argv[1:] else "127.0.0.1")

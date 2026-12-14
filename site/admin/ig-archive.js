@@ -121,6 +121,47 @@ export function cleanPost(p) {
   };
 }
 
+// A failed `complete` needs a fresh upload on retry only when it was rejected (4xx: size mismatch, object
+// gone). A 401, a 5xx or a network error keeps the uploaded object: the retry only re-sends `complete`.
+export const zipNeedsReupload = (err) =>
+  Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 && err.status !== 401;
+
+const PENDING_ZIPS_KEY = "oc.igPendingZips";
+const pendingZipOk = (e) =>
+  e && ARCHIVE_ID_RE.test(e.archiveId) && ARCHIVE_ID_RE.test(e.zipId) && typeof e.name === "string" &&
+  ZIP_NAME_RE.test(e.name) && Number.isInteger(e.size) && e.size >= 1 && e.size <= MAX_ZIP_BYTES;
+
+// Zips whose bytes reached storage but whose `complete` has not succeeded yet ({archiveId, zipId, name, size}).
+// Kept in storage so a session expiry (which closes the archive view) does not lose them: opening the archive
+// again re-sends `complete` instead of uploading the zip again.
+export function createPendingZips(storage) {
+  const read = () => {
+    try {
+      const v = JSON.parse(storage.getItem(PENDING_ZIPS_KEY) || "[]");
+      return Array.isArray(v) ? v.filter(pendingZipOk) : [];
+    } catch {
+      return [];
+    }
+  };
+  const write = (list) =>
+    list.length ? storage.setItem(PENDING_ZIPS_KEY, JSON.stringify(list)) : storage.removeItem(PENDING_ZIPS_KEY);
+  return {
+    add(e) {
+      const entry = { archiveId: e.archiveId, zipId: e.zipId, name: e.name, size: e.size };
+      if (pendingZipOk(entry)) write(read().filter((x) => x.zipId !== entry.zipId).concat(entry));
+    },
+    remove(zipId) {
+      write(read().filter((x) => x.zipId !== zipId));
+    },
+    forArchive: (archiveId) => read().filter((x) => x.archiveId === archiveId),
+    // Drops entries of archives that no longer exist.
+    keepArchives(ids) {
+      const keep = new Set(ids);
+      write(read().filter((x) => keep.has(x.archiveId)));
+    },
+  };
+}
+
 export function cleanUploadTarget(t) {
   if (!t || !ARCHIVE_ID_RE.test(t.zipId) || typeof t.url !== "string") return null;
   let url;

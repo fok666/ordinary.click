@@ -339,6 +339,18 @@ class ZipCompleteTest(Base):
         self.assertIn(p1["key"], self.store.objects)
         self.assertNotIn(p2["key"], self.store.objects)
 
+    def test_presign_of_an_already_recorded_file_is_duplicate_without_upload_target(self):
+        aid = self.create()
+        p = self.presign(aid)
+        self.store.objects[p["key"]] = b"abcd"
+        self.complete(aid, p["zipId"])
+        handler._s3.generate_presigned_post.reset_mock()
+        status, body, _ = call("POST", f"/api/admin/archives/{aid}/zips", {"name": "a.zip", "size": 4})
+        self.assertEqual((status, body), (200, {"zipId": p["zipId"], "duplicate": True}))
+        handler._s3.generate_presigned_post.assert_not_called()
+        self.assertIn("url", self.presign(aid, "a.zip", 5))  # same name, other size: a new zip
+        self.assertIn("url", self.presign(aid, "b.zip", 4))
+
     def test_parallel_complete_of_same_zip_does_not_delete_it(self):
         aid = self.create()
         p = self.presign(aid)
@@ -693,6 +705,17 @@ class ListingTest(IndexedBase):
         self.assertNotIn("beach", text)
         self.assertIn("req-2", text)
 
+    def test_lambda_event_plus_in_raw_query_is_a_space(self):
+        # URLSearchParams sends "Mountain #Alps" as q=Mountain+%23Alps; HTTP API v2 queryStringParameters
+        # would carry the '+' through literally, so the handler parses rawQueryString.
+        event = {"rawPath": f"/api/admin/archives/{self.aid}", "rawQueryString": "status=all&q=Mountain+%23Alps",
+                 "queryStringParameters": {"status": "all", "q": "Mountain+#Alps"},
+                 "requestContext": {"http": {"method": "GET"}, "requestId": "req-3",
+                                    "authorizer": {"jwt": {"claims": CLAIMS}}}}
+        resp = handler.handler(event, None)
+        self.assertEqual(resp["statusCode"], 200)
+        self.assertEqual([p["mediaId"] for p in json.loads(resp["body"])["posts"]], [M["new"]])
+
     def test_not_indexed_unknown_and_bad_id(self):
         fresh = self.create("Fresh")
         self.assertEqual(self.get(aid=fresh)[:2], (409, {"error": "archive not indexed"}))
@@ -753,16 +776,22 @@ class StateRouteTest(IndexedBase):
                                         "skipped")
         self.assertEqual(status, 200, body)
         self.assertEqual(resp["headers"]["cache-control"], "no-store")
-        self.assertEqual(body["updated"], [M["new"], M["skipped"]])
+        self.assertEqual(body["updated"], [M["removed"], M["new"], M["skipped"]])
         self.assertEqual(body["refused"], [
             {"mediaId": M["imported"], "reason": "already imported"},
-            {"mediaId": M["removed"], "reason": "removed; re-import or set new"},
             {"mediaId": "17999999999999999", "reason": "unknown post"}])
         self.assertEqual(self.catalog.media[M["new"]]["state"], "skipped")
         self.assertEqual(self.catalog.media[M["new"]]["archiveId"], self.aid)
         self.assertIsInstance(self.catalog.media[M["new"]]["updatedAt"], int)
         self.assertEqual(self.catalog.media[M["imported"]], {"state": "imported", "photoId": PHOTO_OK})
-        self.assertEqual(self.catalog.media[M["removed"]], {"state": "imported", "photoId": PHOTO_GONE})
+        self.assertEqual(self.catalog.media[M["removed"]]["state"], "skipped")  # photo gone: nothing hidden
+
+    def test_removed_post_can_be_skipped_then_set_new(self):
+        status, body, _ = self.state([M["removed"]], "skipped")
+        self.assertEqual(body, {"updated": [M["removed"]], "refused": []})
+        status, body, _ = self.state([M["removed"]], "new")
+        self.assertEqual(body, {"updated": [M["removed"]], "refused": []})
+        self.assertNotIn(M["removed"], self.catalog.media)
 
     def test_new_on_skipped_deletes_the_ledger_item(self):
         status, body, _ = self.state([M["skipped"], M["png"]], "new")
@@ -774,7 +803,7 @@ class StateRouteTest(IndexedBase):
         status, body, _ = self.state([M["imported"], M["removed"], M["imp_unavail"]], "new")
         self.assertEqual(body, {"updated": [], "refused": [
             {"mediaId": M["imported"], "reason": "already imported"},
-            {"mediaId": M["removed"], "reason": "already imported"},
+            {"mediaId": M["removed"], "reason": "removed; skip or re-import"},
             {"mediaId": M["imp_unavail"], "reason": "already imported"}]})
         self.assertEqual(self.catalog.media[M["removed"]]["state"], "imported")
         self.assertEqual(self.catalog.media[M["imp_unavail"]]["state"], "imported")

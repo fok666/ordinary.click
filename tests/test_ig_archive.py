@@ -548,6 +548,23 @@ class IndexTest(unittest.TestCase):
         self.assertEqual([p["mediaId"] for p in index_doc(store)["posts"]],
                          ["17900000000000002", "17900000000000003", "17900000000000001", "17900000000000004"])
 
+    def test_later_export_resolves_an_unavailable_first_occurrence(self):
+        # Export 2025 (part 2 never added) then export 2026-04 in the same archive: same media id,
+        # other file name. The first occurrence keeps its fields and takes the later locator.
+        old_export = make_zip([(HTML, page(SNIPPET))])
+        later = SNIPPET.replace("202505/a_b_c_n_17900000000000001", "202604/17900000000000001").replace(
+            "Dawn #mist", "Later caption")
+        new_export = make_zip([(HTML, page(later)), ("media/posts/202604/17900000000000001.webp", b"two")])
+        store, catalog = setup([(ZIP1, old_export), (ZIP2, new_export)])
+        status, body = run(store, catalog)
+        self.assertEqual(status, 200, body)
+        self.assertEqual((body["postCount"], body["unresolved"]), (1, 0))
+        post = index_doc(store)["posts"][0]
+        self.assertEqual((post["caption"], post["available"], post["zipId"]), ("Dawn #mist", True, ZIP2))
+        self.assertEqual(post["src"], "media/posts/202604/17900000000000001.webp")
+        loc = {k: post[k] for k in ("off", "csize", "usize", "method")}
+        self.assertEqual(ig_archive.read_entry(store, ig_archive.zip_key(ARCHIVE, ZIP2), loc, 1000, post["src"]), b"two")
+
     def test_dedup_first_occurrence_wins(self):
         later = SNIPPET.replace("Dawn #mist", "Second copy").replace("46.5197", "10.0")
         data = make_zip([(ARCHIVED, page(later)), (HTML, page(SNIPPET))])
@@ -650,6 +667,36 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(body["reason"], "deadline")
         self.assertEqual(body["written"], False)
         self.assertNotIn(ig_archive.index_key(ARCHIVE), store.objects)
+
+    def test_deadline_is_checked_inside_one_document(self):
+        # One large document: the deadline passes while it is being parsed, not only between documents.
+        blocks = [SNIPPET.replace("17900000000000001", str(17900000000000100 + i)) for i in range(60)]
+        store, catalog = setup([(ZIP1, make_zip([(HTML, page(*blocks))]))])
+        calls = []
+
+        def ticking():
+            calls.append(1)
+            return float(len(calls))  # one second per clock read
+        old = ig_archive.PARSE_CHUNK_CHARS
+        ig_archive.PARSE_CHUNK_CHARS = 1000
+        try:
+            status, body = run(store, catalog, clock=ticking)
+        finally:
+            ig_archive.PARSE_CHUNK_CHARS = old
+        self.assertEqual((status, body["reason"]), (503, "deadline"))
+        self.assertNotIn(ig_archive.index_key(ARCHIVE), store.objects)
+        status, _ = run(store, catalog, clock=Clock())  # same archive, normal chunks: indexes
+        self.assertEqual(status, 200)
+
+    def test_parse_in_chunks_matches_one_feed(self):
+        html = page(SNIPPET, CAROUSEL, BAD_DATE)
+        whole = ig_archive.parse_posts_html(html)
+        old = ig_archive.PARSE_CHUNK_CHARS
+        ig_archive.PARSE_CHUNK_CHARS = 7
+        try:
+            self.assertEqual(ig_archive.parse_posts_html(html, lambda: None), whole)
+        finally:
+            ig_archive.PARSE_CHUNK_CHARS = old
 
     def test_html_over_cap_is_rejected_before_reading(self):
         data = make_zip([(HTML, page(SNIPPET))])

@@ -28,7 +28,7 @@ Numbered so that R-references (D5 to D9) resolve.
 - D3 Indexing and import run server-side in the API Lambda, reading zips with S3 range GETs through stdlib `zipfile` and `RangeReader` (below). No JS zip parser.
 - D4 The post index is a JSON document in S3, not DynamoDB (items are capped at 400 KB). The index document has no timestamp, so the same zips always give the same bytes. `indexedAt` lives on the archive item.
 - D5 Allowlist of HTML entries and media entries (see Parser rules, Allowlist). Nothing else is opened.
-- D6 Merge, dedup and split resolution (see Parser rules). First occurrence wins for the media id. Resolution spans all zips of the archive.
+- D6 Merge, dedup and split resolution (see Parser rules). First occurrence wins for the media id, except that an unavailable first occurrence takes the media locator of a later available one. Resolution spans all zips of the archive.
 - D7 Input validation table (see Validation table). Every route input is checked server-side.
 - D8 Import and state rules (see Import and state rules).
 - D9 PHOTO writes: scalar fields use `if_not_exists`. Tags are the only merged field and use `ADD`. Nothing else on an existing PHOTO changes.
@@ -58,7 +58,7 @@ Numbered so that R-references (D5 to D9) resolve.
 ## Requirements
 
 - R1 (Archive lifecycle): `POST /api/admin/archives` creates an archive. Its name is required, trimmed, 1 to 120 characters. Archives list with `GET /api/admin/archives`. Deleting an archive (`DELETE`) requires the exact archive name in the body (D7). It deletes every object under `archives/<archiveId>/` and the archive item and its `IGZIP` items. It never deletes `PHOTO` items, `IGMEDIA` ledger items or `originals/` objects.
-- R2 (Zip upload): Each zip uploads straight to S3 with one presigned POST. The browser then calls `complete`, which checks that the object exists and its size equals the declared size before the zip is recorded. A zip is recorded once even if `complete` is retried or called twice in parallel (D13).
+- R2 (Zip upload): Each zip uploads straight to S3 with one presigned POST. The browser then calls `complete`, which checks that the object exists and its size equals the declared size before the zip is recorded. A zip is recorded once even if `complete` is retried or called twice in parallel (D13). `POST zips` for a name and size already recorded in the archive returns `{zipId, duplicate: true}` with no upload target, so the bytes are not sent again.
 - R3 (Index): `POST /api/admin/archives/<id>/index` rebuilds the post index from all recorded zips. It is idempotent and deterministic for the same zips. If any recorded zip fails to read, or the deadline passes, nothing is written and the previous index stays. Partial indexes are never written.
 - R4 (Browse): `GET /api/admin/archives/<id>` returns a page of posts with `state` joined from the ledger, plus counts. Filters: `status` and `q` (caption or hashtag substring, case-insensitive).
 - R5 (Preview): `GET /api/admin/archives/<id>/media/<mediaId>` returns the raw image as base64 when the raw size is 4 MiB or less. Larger or unavailable items return a status and no bytes (table below).
@@ -132,7 +132,7 @@ Archive and zip items are not capped at 50 by a list attribute, so there is no w
 |---|---|---|
 | POST `/archives` | `{name}` | 201 `{id, name}` |
 | GET `/archives` | none | 200 `{archives:[{id, name, zipCount, postCount, indexedAt}]}` |
-| POST `/archives/<id>/zips` | `{name, size}` | 200 `{zipId, key, url, fields}` (presign, D2) |
+| POST `/archives/<id>/zips` | `{name, size}` | 200 `{zipId, key, url, fields}` (presign, D2); 200 `{zipId, duplicate:true}` (no presign) when a zip with the same name and size is already recorded |
 | POST `/archives/<id>/zips/<zipId>/complete` | `{name, size}` | 200 `{zipId, name, size, duplicate}` |
 | POST `/archives/<id>/index` | none | 200 `{written:true, postCount, unresolved, indexedAt, zips:[{zipId, ok:true}], warnings:[]}`; 409 `{error:"archive has no zips"}`; 503 `{written:false, reason:"zip read failed"\|"deadline", zips:[{zipId, ok, error?}]}` |
 | GET `/archives/<id>?status=&q=&offset=&limit=` | query | 200 `{archive:{id,name,zipCount,postCount,indexedAt,counts,unresolved,warnings}, total, offset, posts:[...]}`; 409 (not indexed) |
@@ -155,11 +155,12 @@ Rules:
   - Set `skipped`:
     - Derived `new` or `skipped`: updated (ledger item `skipped`).
     - Derived `imported` (photo present): refused, `reason: "already imported"`.
-    - Derived `removed`: refused, `reason: "removed; re-import or set new"`.
+    - Derived `removed`: updated (ledger item overwritten with `skipped`). The photo is already gone, so nothing is hidden; this is how the owner clears a removed post from the Removed filter.
   - Set `new`:
     - Derived `skipped`: updated (ledger item deleted).
     - Derived `new`: no-op, reported as updated.
-    - Derived `imported` or `removed`: refused, `reason: "already imported"` (for `removed`, the photo was deleted in the gallery and the ledger item stays until re-import or `force`; see Open question 14).
+    - Derived `imported`: refused, `reason: "already imported"`.
+    - Derived `removed`: refused, `reason: "removed; skip or re-import"` (the photo was deleted in the gallery and the ledger item stays until skip, re-import with `force`; see Open question 14).
 
 ## Parser rules (`lambda/api/ig_archive.py`)
 
@@ -217,7 +218,7 @@ Expected results on the snippet: one post, `mediaId "17900000000000001"`, `capti
 
 ### Merge, dedup and split resolution (D6)
 
-- Dedup key is the media id. First occurrence wins (HTML read order above, then zip order of the archive's zips).
+- Dedup key is the media id. First occurrence wins (HTML read order above, then zip order of the archive's zips). Exception for the locator only: when the first occurrence is unavailable and a later occurrence's media resolves (a later export names the same media id with another file name), the first occurrence takes that later `src` and locator and becomes available. Caption, date and coordinates stay from the first occurrence.
 - Resolution: build one map from resolution key to `{zipId, off, csize, usize, method}` from the central directories of all recorded zips. First zip wins on duplicates.
 - A media whose key is not in the map is kept with `available: false` and counted in `unresolved`. The warning text for the UI is `N posts reference media not in the uploaded zips; add the missing part and re-index`.
 - Split exports: both parts are added to the same archive. Part 2's media resolves against part 1's HTML.
@@ -227,7 +228,7 @@ Expected results on the snippet: one post, `mediaId "17900000000000001"`, `capti
 1. Load the archive (404) and list its `IGZIP` items. Zero zips: 409 `archive has no zips`.
 2. For each zip in zip order: `head(key)` must equal the recorded size, then read the central directory. A zip that fails (missing object, size mismatch, zip error, unsupported method) is recorded `ok:false` with a short error, and the build continues to collect the others.
 3. Parse HTML entries and media entries, then resolve (D6).
-4. Deadline: 20 s from request start, checked between zips and between HTML entries. Passing it aborts the build.
+4. Deadline: 20 s from request start, checked between zips, before each HTML entry is read and between 256 Ki-character chunks while one document is parsed. Each document is parsed as soon as it is read and its text is dropped. Passing the deadline aborts the build.
 5. If any zip has `ok:false` or the deadline passed: write nothing, return 503 with `written:false` and the reason. The previous index stays in S3, and `indexedAt` is not changed.
 6. Otherwise `put(index.json)` (whole document, deterministic bytes), then update `indexedAt`, `postCount`, `unresolved` on the archive item. Return 200.
 7. Two concurrent index runs each write a complete document from a consistent set of recorded zips. The last writer wins. The UI runs index after each upload batch, so the only window is a rare double click.
@@ -245,7 +246,8 @@ Expected results on the snippet: one post, `mediaId "17900000000000001"`, `capti
     - `media_states() -> dict`: Query on `pk=IGMEDIA`, paginated. Cost is proportional to the owner's curated decisions (skips and imports), not to archive size. Called once per request that needs counts or derived state.
     - `photo_status(ids) -> dict`: BatchGetItem on `pk=PHOTO` for the given ids, projection `ready, processingError`, 100 keys per batch, missing ids absent from the result. Called once per request for the ids of the page (GET) or for all imported ids (counts). Note: counts need all imported photo ids, so each GET costs about one BatchGetItem per 100 imported posts.
     - `upsert_photo(id, fields, categories)`.
-- Lambda memory stays at 256 MB. Peak is one 25 MB entry plus one decompressed copy plus the index JSON (about 1 MB).
+- API Lambda memory is 1024 MB (`lambda_memory_mb`, was 256). The index parses tens of MB of HTML with pure-Python `html.parser`, and Lambda CPU scales with memory (256 MB is about 0.14 vCPU, too slow for the 20 s deadline). Peak memory is one 25 MB entry plus one decompressed copy plus the index JSON (about 1 MB).
+- `handler.py` reads query parameters from `rawQueryString` with `parse_qsl` (like the dev server). HTTP API v2 `queryStringParameters` keeps a `+` (a space from `URLSearchParams`) literally.
 - Index writes overwrite the whole document (Index build and write).
 
 ## Import and state rules (D8, D9)
@@ -290,7 +292,8 @@ Deleting a photo in the gallery needs no hook: its ledger item becomes `removed`
   - `summarizeResults(results)`: counts by status, for the banner.
 - Entry point is `#ig-section` on `index.html`, hidden when signed out. `ig-section` is added to `CONTROL_IDS` in `site/admin/admin.js` (`const CONTROL_IDS = [...]`), which is the existing signed-out hiding path.
 - Zip upload loop: for each valid file, sequentially: `POST zips`, then multipart POST of the file to the returned `url` with the returned `fields` first and `file` last, then `POST complete`. Each file has a row in `#ig-zip-list` (`.upload-pending`, `.upload-ok`, `.upload-fail`). After the batch, run `index` automatically. Failures stay in the list with a retry (the retry requests a new presign, so a failed attempt leaves an orphan object, removed when the archive is deleted, see Open question 2).
-- If `complete` returns `duplicate: true`, the row says "already added" and no index is needed for that file.
+- If `POST zips` or `complete` returns `duplicate: true`, the row says "already added" and no index is needed for that file.
+- A row whose bytes reached storage keeps its `zipId` when `complete` fails with 401, 5xx or a network error, so Retry only re-sends `complete`. Only a 4xx rejection (size mismatch, object gone) clears it. Uploaded zips awaiting `complete` are also kept in `localStorage` (`oc.igPendingZips`, `{archiveId, zipId, name, size}`), because a session expiry closes the archive view. Opening that archive again re-sends `complete` for them and indexes as after an upload. Entries of archives no longer listed are dropped.
 - Previews: an `IntersectionObserver` requests `/media/<id>` for each visible card, at most 4 in flight. A card with `available: false`, `too large` or an error shows a placeholder. Image `src` is set from the returned base64.
 - Everything that comes from the server (captions, tags, reasons, zip names) goes through `esc()`.
 - Requests use `fetchAuthed` and `fetchJSON`. Errors use `runBusy` and `showBanner`. A 401 expires the session through the existing path.
@@ -314,6 +317,7 @@ Deleting a photo in the gallery needs no hook: its ledger item becomes `removed`
 ## Dev-server parity (R9)
 
 - `scripts/dev-server.py` holds `MOCK_ARCHIVES`, `MOCK_IG_MEDIA` (ledger) and the photo dict in memory, like `MOCK_PHOTOS`. The catalog port is a small class over these dicts. `media_states()` returns the dict. `photo_status` reads the photo dict.
+- The dev server binds 127.0.0.1 unless started with `--lan`. Archive routes and the receiver send no CORS headers (same origin only), because they serve the owner's real archive data without auth.
 - Zip bytes and index JSON live under `.dev-data/archives/` (gitignored), read and written through a directory store that implements `head`, `read`, `put`, `exists`, `delete_many`, `list_keys`.
 - `sys.path` insert: `scripts/dev-server.py` inserts the absolute path of `lambda/api` at the front of `sys.path`, then `import ig_archive`.
 - Zip presign returns `url: http://<host>/api/dev/archive-receiver?key=<urlencoded key>` and `fields: {}`.
@@ -369,7 +373,7 @@ Deleting a photo in the gallery needs no hook: its ledger item becomes `removed`
   - `POST zips` presign uses exact-size `content-length-range` and `ExpiresIn` equal to 604800.
   - Routes that need an index return 409 `archive not indexed` for a never-indexed archive: GET archive, preview, import, state. Index with zero zips returns 409 `archive has no zips`.
   - Preview: unavailable post gives 404 `not in uploaded zips`; unknown id gives 404 `unknown post`; a 5 MiB image gives 413; an MP4 gives 415.
-  - State route refusals: skipped on imported (refused), new on imported (refused), skipped on removed (refused), unknown id (refused), new on skipped (updated).
+  - State route refusals: skipped on imported (refused), new on imported (refused), new on removed (refused), unknown id (refused), new on skipped (updated), skipped on removed (updated).
   - `DELETE archive` with a wrong `confirm` gives 400 and deletes nothing; with the right name it deletes objects under `archives/<id>/` and keeps PHOTO and IGMEDIA items.
   - `GET archive` strips locators (`src`, `sourceHtml`, `zipId`, `off`, `csize`, `usize`, `method`).
   - `counts` sum to the post count; `unavailable` counts only derived `new` posts.
@@ -430,7 +434,7 @@ Each has a default. The build proceeds with the default unless the owner overrid
 11. Import budget. Default: API timeout 30 s, batches of 10, 20 s internal deadline, remaining ids return `error: deadline` for retry.
 12. Real `posts.html` shape. Default: `posts_N` is authoritative. `posts.html` fills nulls only, and slice 2 is cut if it adds nothing.
 13. Tags on already imported posts. Default: not applied (`already` returns untouched).
-14. Gallery delete of an imported photo. Default: the post becomes `removed` (not `new`), so re-import needs `force`. Setting `new` on a removed post is refused (State route rules) to avoid a silent re-import, so the owner uses import with `force`.
+14. Gallery delete of an imported photo. Default: the post becomes `removed` (not `new`), so re-import needs `force`. Setting `new` on a removed post is refused (State route rules) to avoid a silent re-import, so the owner uses import with `force`, or skips it (allowed: the photo is gone) to clear it from Removed.
 15. Deleting an archive with unimported posts. Default: allowed only with the exact archive name typed in the confirm prompt (`confirm` in the body). The UI shows the unimported count first. Ledger and photos are kept.
 16. Preview of `archived_posts` media paths. Default: the same media rule applies to `media/posts/` and `media/archived_posts/`.
 17. Hack-created photos (D15). Default: accepted duplicate on first archive import of the same post; the owner may delete those photos in the gallery first.

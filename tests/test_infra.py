@@ -359,6 +359,13 @@ class ArchiveImportInfraTest(unittest.TestCase):
         self.assertEqual(len(fns), 1)
         self.assertEqual(attr(fns[0], "timeout"), "30")
 
+    def test_api_memory_default_gives_the_index_parser_cpu(self):
+        # 256 MB is about 0.14 vCPU: parsing tens of MB of archive HTML would pass the 20 s deadline.
+        fns = find_blocks(self.text, r'resource\s+"aws_lambda_function"\s+"api"')
+        self.assertEqual(attr(fns[0], "memory_size"), "var.lambda_memory_mb")
+        var = find_blocks(read_tf("variables.tf"), r'variable\s+"lambda_memory_mb"')
+        self.assertGreaterEqual(int(attr(var[0], "default")), 1024)
+
     def test_api_can_put_and_delete_archive_objects(self):
         grants = [(parse_list(attr(s, "actions")), parse_list(attr(s, "resources")))
                   for s in self._api_statements()]

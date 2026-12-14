@@ -145,7 +145,7 @@ Ways to add photos:
    "already imported": posts are deduplicated by Instagram media id, and
    anything you edited in the gallery is never overwritten. A post whose photo
    you deleted in the gallery shows as *removed*; tick **Re-import removed** to
-   bring it back.
+   bring it back, or **Skip** it to clear it from *removed*.
 5. Deleting an archive (type its name to confirm) removes only its zips and
    index. Imported photos and the skip/import decisions are kept.
 
@@ -181,6 +181,8 @@ backdrop) to close.
 ## Cost notes
 
 * CloudFront `PriceClass_100` keeps egress costs low (NA + EU edges only).
-* Lambda is ARM64 with 256 MB — cheapest tier with usable cold starts.
+* The API Lambda is ARM64 with 1024 MB: the Instagram archive index parses
+  tens of MB of HTML in pure Python within a 20 s deadline, and CPU scales with
+  memory. It scales to zero, so idle cost is unchanged.
 * S3 lifecycle rule expires non-current site object versions after 30 days.
 * Logs are retained for 14 days by default (override `lambda_log_retention_days`).

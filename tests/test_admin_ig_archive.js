@@ -20,6 +20,8 @@ import {
   rememberPreview,
   uploadForm,
   runImport,
+  zipNeedsReupload,
+  createPendingZips,
 } from "../site/admin/ig-archive.js";
 
 const GIB5 = 5368709120;
@@ -262,4 +264,44 @@ test("runImport: gives up after the retries; 4xx and client errors throw at once
     await assert.rejects(runImport(ids, async () => { n += 1; throw err; }, { wait: noWait }), err);
     assert.equal(n, 1, err.message);
   }
+});
+
+test("zipNeedsReupload: only a 4xx rejection other than 401 drops the uploaded zip; 5xx and network errors keep it", () => {
+  for (const status of [400, 404, 409]) assert.equal(zipNeedsReupload({ status }), true, String(status));
+  for (const status of [401, 500, 502, 503, 504]) assert.equal(zipNeedsReupload({ status }), false, String(status));
+  assert.equal(zipNeedsReupload(new TypeError("network")), false);
+  assert.equal(zipNeedsReupload(new Error("Upload failed")), false);
+});
+
+function memoryStorage() {
+  const m = new Map();
+  return {
+    getItem: (k) => (m.has(k) ? m.get(k) : null),
+    setItem: (k, v) => m.set(k, String(v)),
+    removeItem: (k) => m.delete(k),
+    map: m,
+  };
+}
+
+test("createPendingZips: uploaded zips survive a new store instance (session expiry), per archive", () => {
+  const storage = memoryStorage();
+  const A = "a".repeat(32);
+  const B = "b".repeat(32);
+  const z1 = { archiveId: A, zipId: "1".repeat(32), name: "part1.zip", size: 2684354560 };
+  const z2 = { archiveId: B, zipId: "2".repeat(32), name: "part2.zip", size: 5 };
+  const first = createPendingZips(storage);
+  first.add(z1);
+  first.add(z2);
+  first.add(z1); // no duplicate entry
+  first.add({ archiveId: A, zipId: "bad", name: "x.zip", size: 1 }); // invalid: ignored
+  const again = createPendingZips(storage); // after expireSession and a new sign-in
+  assert.deepEqual(again.forArchive(A), [z1]);
+  assert.deepEqual(again.forArchive(B), [z2]);
+  again.keepArchives([A]);
+  assert.deepEqual(again.forArchive(B), []);
+  again.remove(z1.zipId);
+  assert.deepEqual(again.forArchive(A), []);
+  assert.equal(storage.map.size, 0, "empty list removes the key");
+  storage.setItem("oc.igPendingZips", "{not json");
+  assert.deepEqual(createPendingZips(storage).forArchive(A), []);
 });

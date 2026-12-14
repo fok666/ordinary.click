@@ -334,24 +334,30 @@ class _BlockParser(html.parser.HTMLParser):
                                "latitude": lat, "longitude": lng, "src": key})
 
 
-def _parse(text, rows):
+PARSE_CHUNK_CHARS = 1 << 18  # the index deadline is checked between chunks of one document
+
+
+def _parse(text, rows, check=None):
     p = _BlockParser(rows)
-    p.feed(text)
+    for i in range(0, len(text), PARSE_CHUNK_CHARS):
+        if check:
+            check()
+        p.feed(text[i:i + PARSE_CHUNK_CHARS])
     p.close()
     if p.block is not None:  # truncated or unbalanced document: keep the last block
         p._close()
     return p
 
 
-def parse_posts_html(text):
+def parse_posts_html(text, check=None):
     """Posts from a posts_N.html or archived_posts.html document: (posts, dropped_count)."""
-    p = _parse(text, False)
+    p = _parse(text, False, check)
     return p.posts, p.dropped
 
 
-def parse_records_html(text):
+def parse_records_html(text, check=None):
     """Posts from a posts.html document: (posts, dropped_count, record_count, media_ref_count)."""
-    p = _parse(text, True)
+    p = _parse(text, True, check)
     return p.posts, p.dropped, p.records, p.refs
 
 
@@ -373,9 +379,14 @@ def build_index(store, archive_id, zips, deadline, clock):
     Returns (doc, zip_results, reason): doc is None when reason is set
     ("zip read failed" or "deadline"). Never writes.
     """
-    html_entries = []  # (rank, zip_order, zipId, key, text, basename)
+    parsed = []  # (rank, zip_order, basename, parse result); each document is parsed as soon as it is read
     resolve = {}  # media key -> locator; first zip wins
     results = []
+
+    def check():
+        if clock() > deadline:
+            raise _Deadline()
+
     try:
         for order, z in enumerate(zips):
             if clock() > deadline:
@@ -407,8 +418,13 @@ def build_index(store, archive_id, zips, deadline, clock):
                 for entry in found_html:
                     if clock() > deadline:
                         raise _Deadline()
-                    raw = read_entry(store, key, entry[4], MAX_HTML_BYTES, entry[6])
-                    html_entries.append(entry[:4] + (raw.decode("utf-8", "replace"), entry[5]))
+                    text = read_entry(store, key, entry[4], MAX_HTML_BYTES, entry[6]).decode("utf-8", "replace")
+                    if entry[5] == POSTS_ALL:
+                        result = parse_records_html(text, check)
+                    else:
+                        result = parse_posts_html(text, check) + (0, 0)
+                    del text
+                    parsed.append((entry[0], entry[1], entry[5], result))
                 for mkey, loc in found_media.items():
                     resolve.setdefault(mkey, loc)
                 results.append({"zipId": zid, "ok": True})
@@ -423,22 +439,19 @@ def build_index(store, archive_id, zips, deadline, clock):
         return None, results, "zip read failed"
 
     posts, seen, dropped, filled, warnings = [], {}, 0, set(), []
-    for _rank, _order, zid, _key, text, name in sorted(html_entries, key=lambda e: (e[0], e[1])):
-        if clock() > deadline:
-            return None, results, "deadline"
+    for _rank, _order, name, (found, n, records, refs) in sorted(parsed, key=lambda e: (e[0], e[1])):
         fill_only = name == POSTS_ALL
-        if fill_only:
-            found, n, records, refs = parse_records_html(text)
-            if not records and refs and "posts.html: no records parsed" not in warnings:
-                warnings.append("posts.html: no records parsed")
-        else:
-            found, n = parse_posts_html(text)
+        if fill_only and not records and refs and "posts.html: no records parsed" not in warnings:
+            warnings.append("posts.html: no records parsed")
         dropped += n
         for p in found:
             first = seen.get(p["mediaId"])
             if first is not None:
                 if fill_only and _fill(first, p):
                     filled.add(p["mediaId"])
+                loc = None if first["available"] else resolve.get(p["src"])
+                if loc:  # an unavailable first occurrence takes a later export's media (other file name)
+                    first.update(loc, src=p["src"], available=True)
                 continue
             seen[p["mediaId"]] = p
             p["sourceHtml"] = name
@@ -580,8 +593,12 @@ def request_zip(catalog, archive_id, body, presign):
         return _err(400, "invalid zip name or size")
     if not catalog.get_archive(archive_id):
         return _err(404, "archive not found")
+    recorded = catalog.list_zips(archive_id)
+    same = next((z for z in recorded if z["name"] == fields[0] and int(z["size"]) == fields[1]), None)
+    if same:  # already added: no presign, so the browser does not upload the bytes again
+        return 200, {"zipId": same["zipId"], "duplicate": True}
     # A count, not a lock: two parallel presigns can pass at 49 (accepted, spec D7).
-    if len(catalog.list_zips(archive_id)) >= MAX_ZIPS:
+    if len(recorded) >= MAX_ZIPS:
         return _err(409, "zip limit reached")
     zip_id = secrets.token_hex(16)
     key = zip_key(archive_id, zip_id)
@@ -781,14 +798,15 @@ def set_state(store, catalog, archive_id, body, now):
             refused.append({"mediaId": mid, "reason": "unknown post"})
             continue
         state = states[mid][0]
-        if target == "skipped" and state in ("new", "skipped"):
+        # A removed post's photo is gone, so skipping it hides nothing; it also clears it from Removed.
+        if target == "skipped" and state in ("new", "skipped", "removed"):
             catalog.put_media_state(mid, {"state": "skipped", "archiveId": archive_id, "updatedAt": int(now())})
         elif target == "new" and state == "skipped":
             catalog.delete_media_state(mid)
         elif target == "new" and state == "new":
             pass
         else:
-            reason = "removed; re-import or set new" if target == "skipped" and state == "removed" else "already imported"
+            reason = "removed; skip or re-import" if state == "removed" else "already imported"
             refused.append({"mediaId": mid, "reason": reason})
             continue
         updated.append(mid)

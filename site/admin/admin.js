@@ -41,6 +41,8 @@ import {
   rememberPreview,
   uploadForm,
   runImport,
+  zipNeedsReupload,
+  createPendingZips,
 } from "./ig-archive.js";
 
 const $ = (id) => document.getElementById(id);
@@ -752,6 +754,7 @@ let igPreviewQueue = [];
 const igPreviewsLoading = new Set(); // `${igGen}:${mediaId}` of requests in flight
 const igPreviews = new Map(); // mediaId -> {src} | {note} (final notes only), see rememberPreview
 const igSelection = createSelection();
+const igPendingZips = createPendingZips(localStorage); // uploaded zips awaiting `complete`, survive expiry
 
 // Error text from the route's {error} body when present.
 const apiError = (err) => (typeof err?.body?.error === "string" ? err.body.error : errorText(err));
@@ -779,6 +782,7 @@ async function loadArchives() {
   try {
     const r = await fetchAuthed("/api/admin/archives");
     igArchives = (Array.isArray(r?.archives) ? r.archives : []).map(cleanArchive).filter(Boolean);
+    igPendingZips.keepArchives(igArchives.map((a) => a.id));
     renderArchives();
   } catch (err) {
     if (isUnauthorized(err)) {
@@ -884,6 +888,17 @@ async function openArchive(id, opener) {
   renderIgView();
   igModal.open(opener);
   await loadArchivePage(true);
+  await igResumePendingZips(id);
+}
+
+// Zips uploaded before a session expiry: re-send only `complete`, then index as after an upload.
+async function igResumePendingZips(id) {
+  const pending = igPendingZips.forArchive(id);
+  if (!pending.length || igArchive?.id !== id) return;
+  const rows = pending.map((p) => ({ file: { name: p.name, size: p.size }, state: "queued", zipId: p.zipId }));
+  igZipRows.push(...rows);
+  renderZipRows();
+  await igRunZipRows(rows);
 }
 
 function cleanCounts(c) {
@@ -1128,23 +1143,35 @@ async function igUploadZip(row) {
   row.state = "pending";
   renderZipRows();
   const meta = { name: row.file.name, size: row.file.size };
+  // Fixed at the start: a session expiry closes the view (igArchive null) while the upload runs on.
+  const archiveId = igArchive.id;
+  const base = `/api/admin/archives/${archiveId}`;
   try {
     // A row whose bytes already reached storage only retries `complete` (no second multi-GB upload).
     if (!row.zipId) {
-      const target = cleanUploadTarget(await fetchAuthed(igPath("/zips"), jsonRequest("POST", meta)));
+      const r = await fetchAuthed(`${base}/zips`, jsonRequest("POST", meta));
+      if (r?.duplicate === true) {
+        row.state = "duplicate"; // already recorded: the server gave no upload target
+        return "duplicate";
+      }
+      const target = cleanUploadTarget(r);
       if (!target) throw new Error("invalid upload target from server");
       const res = await fetch(target.url, { method: "POST", body: uploadForm(target.fields, row.file) });
       if (!res.ok) throw new Error(`Upload failed: ${res.status} ${res.statusText}`);
       row.zipId = target.zipId;
+      igPendingZips.add({ archiveId, zipId: row.zipId, ...meta });
     }
-    const done = await fetchAuthed(igPath(`/zips/${row.zipId}/complete`), jsonRequest("POST", meta));
+    const done = await fetchAuthed(`${base}/zips/${row.zipId}/complete`, jsonRequest("POST", meta));
+    igPendingZips.remove(row.zipId);
     row.state = done?.duplicate === true ? "duplicate" : "ok";
     return row.state === "ok" ? "added" : "duplicate";
   } catch (err) {
     row.state = "fail";
     row.message = apiError(err);
-    // A rejected `complete` (size mismatch, gone object) needs a fresh upload on retry.
-    if (err?.status && err.status !== 401) row.zipId = null;
+    if (row.zipId && zipNeedsReupload(err)) {
+      igPendingZips.remove(row.zipId);
+      row.zipId = null;
+    }
     return isUnauthorized(err) ? "expired" : "fail";
   } finally {
     renderZipRows();
