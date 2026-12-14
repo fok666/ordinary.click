@@ -53,6 +53,9 @@ Or run individually:
 - `python3 tests/test_api_handler.py`: API Lambda router authorization & hashtag parsing
 - `python3 tests/test_processor.py`: Processor Lambda image resizing, GPS extraction & DynamoDB updates
 - `node --test tests/test_site.js`: Client-side feature flags, plugin engine & helper parity tests
+- `python3 tests/test_ig_archive.py`: Instagram archive parser, index, import & privacy read-log
+- `python3 tests/test_api_ig_routes.py`: Instagram archive route validation & auth
+- `node --test tests/test_admin_ig_archive.js`: Admin Instagram archive helpers
 
 ## Code Conventions
 

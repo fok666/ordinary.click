@@ -139,7 +139,8 @@ Ways to add photos:
    unavailable) or search captions and `#hashtags`. Select posts, optionally
    set tags, a collection and a location (otherwise the post's own location
    is used), then **Import selected**. The caption becomes the description, so
-   its hashtags become tags. **Skip** hides posts you do not want.
+   its hashtags become tags. **Skip** marks posts you do not want (they show
+   as skipped and drop out of the *new* filter); **Unskip** returns them to new.
 4. Importing the same post again, even from a newer export, returns
    "already imported": posts are deduplicated by Instagram media id, and
    anything you edited in the gallery is never overwritten. A post whose photo
@@ -148,7 +149,8 @@ Ways to add photos:
 5. Deleting an archive (type its name to confirm) removes only its zips and
    index. Imported photos and the skip/import decisions are kept.
 
-Only the post HTML and post media inside the zips are ever read; messages,
+Only the post HTML and post media inside the zips are ever opened (the zip's
+file list is read to find them); messages,
 likes, saved items, stories, reels and profile files are ignored. Photos added
 by the old local `ig-upload.js` hack are not linked to media ids, so a first
 import of the same post creates a second photo; delete the old ones first if
