@@ -53,6 +53,9 @@ Or run individually:
 - `python3 tests/test_api_handler.py`: API Lambda router authorization & hashtag parsing
 - `python3 tests/test_processor.py`: Processor Lambda image resizing, GPS extraction & DynamoDB updates
 - `node --test tests/test_site.js`: Client-side feature flags, plugin engine & helper parity tests
+- `python3 tests/test_ig_archive.py`: Instagram archive parser, index, import & privacy read-log
+- `python3 tests/test_api_ig_routes.py`: Instagram archive route validation & auth
+- `node --test tests/test_admin_ig_archive.js`: Admin Instagram archive helpers
 
 ## Code Conventions
 
@@ -92,18 +95,36 @@ where a photo `<id>` is the SHA-256 of its bytes. A photo's effective tags =
 stored tag set (attribute still named `categories` — legacy, no migration) +
 `#hashtags` parsed from its description.
 
+Instagram archive import (`lambda/api/ig_archive.py`, stdlib only, shared with the dev server):
+
+- `pk="IGARCHIVE" sk=<archiveId>`: `name`, `createdAt`, optional `indexedAt`, `postCount`, `unresolved`
+- `pk="IGZIP" sk="<archiveId>#<zipId>"`: `name`, `size`, `createdAt` (one item per uploaded zip)
+- `pk="IGMEDIA" sk=<igMediaId>`: curation ledger, `state` (`skipped`|`imported`), `photoId`, `archiveId`, `updatedAt`.
+  No item means "new"; "removed" is derived (imported, photo since deleted). Kept when an archive is deleted.
+- PHOTO items created by import also carry `igMediaId`, `takenAt` (`YYYY-MM-DDTHH:MM`, no zone),
+  `source="instagram"`, `filename="ig-<mediaId>.<ext>"`. Written with `if_not_exists`; only tags merge (`ADD`).
+  Dedup across exports is by Instagram media id, not SHA-256.
+
 S3 (images bucket):
 
 ```text
 originals/<id>.<ext>    # User uploads (kept forever)
 display/<id>.<ext>      # Display size (≤ 2048px), served as /images/<id>.<ext>
 thumbs/<id>.<ext>       # Thumbnails (≤ 400px)
+archives/<archiveId>/<zipId>.zip   # Uploaded Instagram export zips (private, API-only)
+archives/<archiveId>/index.json    # Post index built server-side from the zips
 ```
 
 ## API Endpoints
 
 - `GET /api/catalog`, `/api/tags`, `/api/tags/<name>`, `/api/collections`, `/api/collections/<id>`, `/api/geo` — public, 60s CloudFront cache (`categories` accepted as path alias for `tags`)
 - `POST/PUT/DELETE /api/admin/*` (uploads, photos, collections, tags) — Cognito JWT required
+- Instagram archives (admin, JWT, `Cache-Control: no-store`): `POST/GET /api/admin/archives`,
+  `POST /api/admin/archives/<id>/zips` (7-day presigned POST), `POST .../zips/<zipId>/complete`,
+  `POST .../index`, `GET /api/admin/archives/<id>?status=&q=&offset=&limit=`, `GET .../media/<mediaId>` (base64 preview ≤ 4 MiB),
+  `POST .../import` (1–10 ids), `POST .../state` (`skipped`|`new`), `DELETE /api/admin/archives/<id>` (body `{confirm: <name>}`).
+  Only allowlisted zip entries are read (`posts_N.html`, `archived_posts.html`, `posts.html`, `media/posts|archived_posts/*`); never DMs, likes, stories, reels.
+  Spec: [docs/specs/admin-ig-import.md](docs/specs/admin-ig-import.md)
 - Tag names, photo ids and collection ids are regex-validated server-side
 
 ## Security Notes

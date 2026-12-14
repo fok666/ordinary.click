@@ -53,7 +53,7 @@ Terraform; the site and API deploy from this repo.
 | Path | Purpose |
 | --- | --- |
 | `terraform/` | All AWS infrastructure (S3, CloudFront, ACM, Route53, Lambda, DynamoDB, Cognito, IAM, GitHub OIDC). |
-| `lambda/api/` | Python 3.14 Lambda serving the catalog (tags, collections, geo) and the admin API (presigned uploads, metadata edits) from DynamoDB. |
+| `lambda/api/` | Python 3.14 Lambda serving the catalog (tags, collections, geo) and the admin API (presigned uploads, metadata edits, Instagram archive import) from DynamoDB. |
 | `lambda/processor/` | Python 3.14 Lambda (Pillow, AWS Rekognition) that resizes uploads, extracts EXIF GPS, suggests AI tags, and marks photos ready. |
 | `site/` | Static front-end deployed to the site bucket. |
 | `docs/` | Comprehensive setup guides, including [DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md). |
@@ -96,7 +96,7 @@ After the first apply:
 
 ## Adding photos
 
-Two ways to upload:
+Ways to add photos:
 
 ### From the website (recommended)
 
@@ -126,6 +126,36 @@ Two ways to upload:
    tag bar, edit metadata per photo (✏️), or delete a photo (🗑 — original +
    display + thumb + catalog item together).
 
+### From an Instagram export
+
+1. In Instagram, request your account data download in **HTML** format and
+   download every zip of the export (a large export comes split in parts).
+2. Open `/admin/`, find **Instagram archives** and click **+ New Archive**.
+   Open it and use **Add zips…** to pick all parts of one export (you can add
+   more exports to the same archive later). Each zip goes straight to S3
+   (`archives/`, private) and the archive is indexed automatically after the
+   batch; use **Re-index** after adding a missing part.
+3. Browse the posts, filter by state (new, imported, skipped, removed,
+   unavailable) or search captions and `#hashtags`. Select posts, optionally
+   set tags, a collection and a location (otherwise the post's own location
+   is used), then **Import selected**. The caption becomes the description, so
+   its hashtags become tags. **Skip** marks posts you do not want (they show
+   as skipped and drop out of the *new* filter); **Unskip** returns them to new.
+4. Importing the same post again, even from a newer export, returns
+   "already imported": posts are deduplicated by Instagram media id, and
+   anything you edited in the gallery is never overwritten. A post whose photo
+   you deleted in the gallery shows as *removed*; tick **Re-import removed** to
+   bring it back, or **Skip** it to clear it from *removed*.
+5. Deleting an archive (type its name to confirm) removes only its zips and
+   index. Imported photos and the skip/import decisions are kept.
+
+Only the post HTML and post media inside the zips are ever opened (the zip's
+file list is read to find them); messages,
+likes, saved items, stories, reels and profile files are ignored. Photos added
+by the old local `ig-upload.js` hack are not linked to media ids, so a first
+import of the same post creates a second photo; delete the old ones first if
+that matters.
+
 There is no supported CLI upload path: photos are keyed by content hash and
 their metadata lives in DynamoDB, so objects dropped straight into the bucket
 would never appear in the catalog.
@@ -137,6 +167,7 @@ S3 layout (`<id>` = SHA-256 of the original bytes):
 | `originals/<id>.<ext>` | uploaded original (kept) | _private_ |
 | `display/<id>.<ext>` | display image (≤ 2048 px long edge) | `/images/<id>.<ext>` |
 | `thumbs/<id>.<ext>` | thumbnail (≤ 400 px long edge) | `/thumbs/<id>.<ext>` |
+| `archives/<archiveId>/…` | uploaded Instagram export zips and their post index | _private_ |
 
 The API caches public reads (catalog, tag and collection listings, geo) for
 60 seconds at the edge.
@@ -150,6 +181,8 @@ backdrop) to close.
 ## Cost notes
 
 * CloudFront `PriceClass_100` keeps egress costs low (NA + EU edges only).
-* Lambda is ARM64 with 256 MB — cheapest tier with usable cold starts.
+* The API Lambda is ARM64 with 1024 MB: the Instagram archive index parses
+  tens of MB of HTML in pure Python within a 20 s deadline, and CPU scales with
+  memory. It scales to zero, so idle cost is unchanged.
 * S3 lifecycle rule expires non-current site object versions after 30 days.
 * Logs are retained for 14 days by default (override `lambda_log_retention_days`).

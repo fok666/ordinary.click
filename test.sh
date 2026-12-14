@@ -10,6 +10,8 @@ export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-eu-west-1}"
 echo "=== 1. API Handler Tests (lambda/api) ==="
 python3 tests/test_api_handler.py
 python3 tests/test_api_admin.py
+python3 tests/test_ig_archive.py
+python3 tests/test_api_ig_routes.py
 
 echo ""
 echo "=== 2. Processor Lambda Tests (lambda/processor) ==="
@@ -38,7 +40,7 @@ node --test tests/test_site.js tests/test_home.js tests/test_route_core.js tests
     tests/test_admin_location_map.js tests/test_admin_location_picker.js \
     tests/test_admin_tag_rules.js tests/test_admin_photo_selection.js tests/test_admin_tag_paint.js \
     tests/test_admin_tag_bar.js tests/test_admin_feedback.js tests/test_admin_modal.js \
-    tests/test_admin_upload_batch.js tests/test_admin_pending_poll.js
+    tests/test_admin_upload_batch.js tests/test_admin_pending_poll.js tests/test_admin_ig_archive.js
 
 echo ""
 echo "=========================================="

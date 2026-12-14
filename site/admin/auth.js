@@ -61,6 +61,11 @@ export async function fetchJSON(path, opts = {}) {
   if (!res.ok) {
     const err = new Error(`${res.status} ${res.statusText}`);
     err.status = res.status;
+    try {
+      err.body = await res.json(); // route error details, e.g. the archive index 503 reason
+    } catch {
+      // non-JSON error body
+    }
     throw err;
   }
   return res.status === 204 ? null : res.json();

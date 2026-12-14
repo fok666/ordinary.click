@@ -76,6 +76,15 @@ data "aws_iam_policy_document" "api_inline" {
     ]
   }
 
+  # Instagram archive zips and their post index (archives/<id>/...). Not under
+  # originals/, so the processor notification never fires for these writes.
+  statement {
+    sid       = "ArchiveObjects"
+    effect    = "Allow"
+    actions   = ["s3:PutObject", "s3:DeleteObject"]
+    resources = ["${aws_s3_bucket.images.arn}/archives/*"]
+  }
+
   statement {
     sid    = "CatalogMetadata"
     effect = "Allow"
@@ -114,7 +123,8 @@ resource "aws_lambda_function" "api" {
   source_code_hash = data.archive_file.api.output_base64sha256
 
   memory_size = var.lambda_memory_mb
-  timeout     = 10
+  # API Gateway HTTP API integration maximum; archive index and import stop at 20 s.
+  timeout = 30
 
   environment {
     variables = {

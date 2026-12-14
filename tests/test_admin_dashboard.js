@@ -40,7 +40,7 @@ const GLOBAL_NAMES = [
   "clearTimeout",
 ];
 
-const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection"];
+const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection", "ig-section"];
 
 let saved;
 let env;
@@ -264,6 +264,7 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   // Controls start in the state opposite to what the dashboard must set, so the test sees the toggle.
   for (const id of CONTROL_IDS) add(id, { hidden: signedIn });
   add("upload-status");
+  add("ig-archives-list");
   add("upload-categories");
   add("upload-chips");
   add("upload-tag-input");

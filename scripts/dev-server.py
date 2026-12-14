@@ -2,8 +2,8 @@
 """Zero-dependency local development server with mock API for ordinary.click.
 
 Usage:
-    python3 scripts/dev-server.py [port]
-    Default port: 8000
+    python3 scripts/dev-server.py [port] [--lan]
+    Default port: 8000. Binds 127.0.0.1 unless --lan is given (every interface).
 
 Features:
 - Serves static files from site/ with proper MIME types and no caching.
@@ -25,6 +25,8 @@ Features:
     DELETE /api/admin/collections/<id>
     PUT  /api/admin/tags/<name>         (bulk stored-tag rename/merge; alias: categories)
     DELETE /api/admin/tags/<name>       (bulk stored-tag removal; alias: categories)
+    GET/POST/DELETE /api/admin/archives/...  (Instagram archives, shared ig_archive logic)
+    POST /api/dev/archive-receiver?key=<key>  (streamed zip upload target)
     GET  /api/dev/auth  (provides a mock JWT token for offline admin testing)
 - Dynamic image generator for /images/<id>.<ext> and /thumbs/<id>.<ext>
   so local development does not require S3 or CloudFront.
@@ -60,6 +62,20 @@ PENDING_UPLOADS: dict[str, dict[str, Any]] = {}
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SITE_DIR = os.path.join(REPO_ROOT, "site")
+# `lambda` is a keyword, so lambda/api is not importable as a package (spec D12).
+sys.path.insert(0, os.path.join(REPO_ROOT, "lambda", "api"))
+import ig_archive  # noqa: E402
+
+# Instagram archives: zips and index.json under .dev-data/<key> (gitignored).
+DEV_DATA = os.path.join(REPO_ROOT, ".dev-data")
+MOCK_ARCHIVES: dict[str, dict[str, Any]] = {}  # archiveId -> {id, name, createdAt, indexedAt?, ...}
+MOCK_IG_ZIPS: dict[str, dict[str, dict[str, Any]]] = {}  # archiveId -> zipId -> zip item
+MOCK_IG_MEDIA: dict[str, dict[str, Any]] = {}  # ledger: mediaId -> {state, photoId?, archiveId, updatedAt}
+PENDING_ZIPS: dict[str, int] = {}  # presigned key -> exact size (the S3 POST policy stand-in)
+_ZIP_KEY_RE = re.compile(r"archives/[0-9a-f]{32}/[0-9a-f]{32}\.zip")
+PRIVATE_PREFIXES = ("/api/admin/archives", "/api/dev/archive-receiver")  # real archive data: no CORS
+CHUNK = 1024 * 1024
+MAX_TAGS_PER_PHOTO = 25
 
 # ---------------------------------------------------------------------------
 # In-Memory Mock Catalog
@@ -334,6 +350,142 @@ def _tag_counts() -> dict[str, int]:
     return counts
 
 
+# ---------------------------------------------------------------------------
+# Instagram archive ports (same ig_archive logic as the Lambda, spec R9)
+# ---------------------------------------------------------------------------
+
+class _DirStore:
+    """Store port over DEV_DATA. Keys are server-made; a key that leaves DEV_DATA is refused."""
+
+    def _path(self, key: str) -> str:
+        root = os.path.realpath(DEV_DATA)
+        path = os.path.realpath(os.path.join(root, key))
+        if not path.startswith(root + os.sep):
+            raise ValueError("key outside dev data")
+        return path
+
+    def head(self, key: str) -> int | None:
+        path = self._path(key)
+        return os.path.getsize(path) if os.path.isfile(path) else None
+
+    def read(self, key: str, start: int, length: int) -> bytes:
+        with open(self._path(key), "rb") as fh:
+            fh.seek(start)
+            return fh.read(length)
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        path = self._path(key)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        if key.startswith("originals/"):
+            # Processor stand-in: no display or thumbs, the SVG placeholder serves them.
+            photo_id = key.split("/", 1)[1].rsplit(".", 1)[0]
+            for p in MOCK_PHOTOS:
+                if p["id"] == photo_id:
+                    p["ready"] = True
+
+    def exists(self, key: str) -> bool:
+        return self.head(key) is not None
+
+    def delete_many(self, keys) -> None:
+        for key in keys:
+            try:
+                os.remove(self._path(key))
+            except FileNotFoundError:
+                pass
+
+    def list_keys(self, prefix: str) -> list[str]:
+        root = os.path.realpath(DEV_DATA)
+        keys = []
+        for dirpath, _dirs, files in os.walk(root):
+            for f in files:
+                key = os.path.relpath(os.path.join(dirpath, f), root).replace(os.sep, "/")
+                if key.startswith(prefix):
+                    keys.append(key)
+        return sorted(keys)
+
+
+class _DictCatalog:
+    """Catalog port over the in-memory dicts and MOCK_PHOTOS."""
+
+    def get_archive(self, archive_id: str) -> dict | None:
+        item = MOCK_ARCHIVES.get(archive_id)
+        return dict(item) if item else None
+
+    def save_archive(self, item: dict) -> bool:
+        if item["id"] not in MOCK_ARCHIVES:
+            return False
+        MOCK_ARCHIVES[item["id"]].update(item)
+        return True
+
+    def list_archives(self) -> list[dict]:
+        return [dict(a) for a in MOCK_ARCHIVES.values()]
+
+    def create_archive(self, item: dict) -> None:
+        MOCK_ARCHIVES[item["id"]] = dict(item)
+
+    def delete_archive_items(self, archive_id: str) -> None:
+        MOCK_IG_ZIPS.pop(archive_id, None)
+        MOCK_ARCHIVES.pop(archive_id, None)
+
+    def put_zip(self, archive_id: str, item: dict) -> bool:
+        zips = MOCK_IG_ZIPS.setdefault(archive_id, {})
+        if item["zipId"] in zips:
+            return False
+        zips[item["zipId"]] = dict(item)
+        return True
+
+    def list_zips(self, archive_id: str) -> list[dict]:
+        return [dict(z) for z in MOCK_IG_ZIPS.get(archive_id, {}).values()]
+
+    def media_states(self) -> dict:
+        return {k: dict(v) for k, v in MOCK_IG_MEDIA.items()}
+
+    def get_media_state(self, media_id: str) -> dict | None:
+        item = MOCK_IG_MEDIA.get(media_id)
+        return dict(item) if item else None
+
+    def put_media_state(self, media_id: str, item: dict) -> None:
+        MOCK_IG_MEDIA[media_id] = dict(item)
+
+    def delete_media_state(self, media_id: str) -> None:
+        MOCK_IG_MEDIA.pop(media_id, None)
+
+    def photo_status(self, ids) -> dict:
+        wanted = set(ids)
+        return {p["id"]: {k: p[k] for k in ("ready", "processingError") if k in p}
+                for p in MOCK_PHOTOS if p["id"] in wanted}
+
+    def collection_exists(self, cid: str) -> bool:
+        return any(c["id"] == cid for c in MOCK_COLLECTIONS)
+
+    def upsert_photo(self, photo_id: str, fields: dict, categories: list) -> dict:
+        """Production's import upsert: scalars only when absent, tags merged (spec D9)."""
+        photo = next((p for p in MOCK_PHOTOS if p["id"] == photo_id), None)
+        if photo is None:
+            ext = fields.get("ext", "jpg")
+            photo = {"id": photo_id, "url": f"/images/{photo_id}.{ext}", "thumb": f"/thumbs/{photo_id}.{ext}",
+                     "categories": [], "width": 1200, "height": 800}
+            MOCK_PHOTOS.append(photo)
+        for k, v in fields.items():
+            photo.setdefault(k, v)
+        cats = photo.setdefault("categories", [])
+        keys = {_fold(c) for c in cats}
+        for c in categories[:MAX_TAGS_PER_PHOTO]:
+            name = _safe_name(c)
+            if name and _fold(name) not in keys:
+                keys.add(_fold(name))
+                cats.append(name)
+        photo["tags"] = _effective_tags(photo)
+        photo["updatedAt"] = int(time.time())
+        return {"ready": bool(photo.get("ready")), "ext": photo.get("ext")}
+
+
+_ig_store = _DirStore()
+_ig_catalog = _DictCatalog()
+
+
 def _generate_svg_placeholder(photo_id: str, is_thumb: bool = False) -> bytes:
     """Generate an attractive SVG image placeholder."""
     hue = (hash(photo_id) % 360 + 360) % 360
@@ -365,6 +517,13 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         super().end_headers()
 
+    def log_message(self, format: str, *args: Any) -> None:
+        """Archive routes log the path only, never the query (spec D14: search text, keys)."""
+        path = getattr(self, "path", "")
+        if "?" in path and path.startswith(("/api/admin/archives", "/api/dev/archive-receiver")):
+            args = tuple(a.replace(path, path.split("?", 1)[0]) if isinstance(a, str) else a for a in args)
+        super().log_message(format, *args)
+
     def _host(self) -> str:
         return self.headers.get("Host") or f"localhost:{self.server.server_address[1]}"
 
@@ -380,6 +539,9 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         return json.loads(raw.decode("utf-8")) if raw else {}
 
     def _send_cors_headers(self) -> None:
+        # Archive routes serve the owner's real Instagram data: same-origin only, no CORS for other sites.
+        if urllib.parse.urlsplit(self.path).path.startswith(PRIVATE_PREFIXES):
+            return
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -393,6 +555,82 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _archives(self, parsed: urllib.parse.ParseResult) -> bool:
+        """Serve /api/admin/archives/... through ig_archive.route, like the Lambda. True if handled."""
+        parts = [p for p in parsed.path.split("/") if p]
+        if parts[:3] != ["api", "admin", "archives"]:
+            return False
+        try:
+            raw = self._raw_body()
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            self._send_json({"error": "invalid json body"}, 400)
+            return True
+        host = self._host()
+
+        def presign(key: str, size: int) -> dict:
+            PENDING_ZIPS[key] = size
+            return {"url": f"http://{host}/api/dev/archive-receiver?key={urllib.parse.quote(key, safe='')}",
+                    "fields": {}}
+
+        query = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+        status, out = ig_archive.route(_ig_store, _ig_catalog, self.command,
+                                       [urllib.parse.unquote(p) for p in parts[3:]], body, presign, query=query)
+        self._send_json(out, status)
+        return True
+
+    def _archive_receiver(self, parsed: urllib.parse.ParseResult) -> None:
+        """S3 POST stand-in: stream the multipart body to disk, never via _raw_body (spec, dev parity)."""
+        key = urllib.parse.parse_qs(parsed.query).get("key", [""])[0]
+        size = PENDING_ZIPS.get(key) if _ZIP_KEY_RE.fullmatch(key) else None
+        m = re.search(r"boundary=\"?([^\";]+)", self.headers.get("Content-Type", ""))
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._send_json({"error": "bad content length"}, 400)
+        if size is None or not m:
+            left = length  # drain the body so the browser reads the 400, not a reset socket
+            while left > 0 and (chunk := self.rfile.read(min(CHUNK, left))):
+                left -= len(chunk)
+            return self._send_json({"error": "unknown upload key or not multipart"}, 400)
+        tmp_dir = os.path.join(DEV_DATA, "tmp")
+        os.makedirs(tmp_dir, exist_ok=True)
+        tmp = os.path.join(tmp_dir, f"{os.getpid()}-{time.time_ns()}.part")
+        try:
+            with open(tmp, "w+b") as fh:
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(CHUNK, left))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    left -= len(chunk)
+                fh.seek(0)
+                head = fh.read(64 * 1024)
+                at = head.find(b'filename="')
+                start = head.find(b"\r\n\r\n", at) + 4 if at >= 0 else 3
+                end_marker = b"\r\n--" + m.group(1).encode("latin-1")
+                tail_at = max(0, fh.seek(0, 2) - 64 * 1024)
+                fh.seek(tail_at)
+                end = fh.read().rfind(end_marker)
+                end = tail_at + end if end >= 0 else -1
+                if start < 4 or end < start or end - start != size:
+                    return self._send_json({"error": "bad multipart body or size"}, 400)
+                dest = _ig_store._path(key)
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                fh.seek(start)
+                with open(dest, "wb") as out:
+                    left = end - start
+                    while left > 0:
+                        chunk = fh.read(min(CHUNK, left))
+                        out.write(chunk)
+                        left -= len(chunk)
+        finally:
+            os.remove(tmp)
+        PENDING_ZIPS.pop(key, None)
+        self.send_response(204)
+        self.end_headers()
+
     def do_OPTIONS(self) -> None:
         self.send_response(204)
         self._send_cors_headers()
@@ -401,6 +639,8 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if self._archives(parsed):
+            return
 
         # 1. API: Config
         if path == "/api/config":
@@ -519,6 +759,10 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if path == "/api/dev/archive-receiver":
+            return self._archive_receiver(parsed)
+        if self._archives(parsed):
+            return
 
         # Dev: upload receiver (multipart body is consumed, not parsed)
         if path == "/api/dev/mock-upload-receiver":
@@ -673,6 +917,8 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     def do_PUT(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if self._archives(parsed):
+            return
         body = self._json_body()
 
         # Admin: Bulk rename/merge a stored tag
@@ -704,6 +950,8 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     def do_DELETE(self) -> None:
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+        if self._archives(parsed):
+            return
 
         # Admin: Bulk delete a stored tag
         m_tag = _TAG_ROUTE_RE.match(path)
@@ -737,9 +985,10 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         return self._send_json({"error": "Not found"}, 404)
 
 
-def run(port: int = 8000) -> None:
+def run(port: int = 8000, host: str = "127.0.0.1") -> None:
+    """Loopback only by default; --lan binds every interface (archive routes have no auth)."""
     socketserver.TCPServer.allow_reuse_address = True
-    with socketserver.TCPServer(("", port), GalleryDevHandler) as httpd:
+    with socketserver.TCPServer((host, port), GalleryDevHandler) as httpd:
         print(f"ordinary.click local dev server running at: http://localhost:{port}")
         print(f"Serving static site from: {SITE_DIR}")
         print(f"Mock API active at: http://localhost:{port}/api/catalog")
@@ -751,5 +1000,5 @@ def run(port: int = 8000) -> None:
 
 
 if __name__ == "__main__":
-    port_arg = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
-    run(port_arg)
+    args = [a for a in sys.argv[1:] if a != "--lan"]
+    run(int(args[0]) if args else 8000, "" if "--lan" in sys.argv[1:] else "127.0.0.1")
