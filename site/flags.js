@@ -118,6 +118,14 @@ export const FLAG_DEFINITIONS = {
     impact: "Disabled by default so #/ renders the structured chronological photo stream; enable via ?flag:spatialHome=1 or ?beta=1.",
     default: false,
   },
+  routeHome: {
+    id: "routeHome",
+    label: "Route Home",
+    category: "Discovery & Navigation",
+    purpose: "Renders Route, the braided river of photos, at #/ and every unclaimed hash; the chronological stream moves to #/stream.",
+    impact: "When off, #/ and every hash Route would claim render the chronological stream with the site shell, as #/stream does; turning the default off and deploying site/ reverts the home for everyone.",
+    default: true,
+  },
 };
 
 export const DEFAULT_FLAGS = Object.fromEntries(

@@ -1,0 +1,1493 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>O · Route — ordinary.click</title>
+<style>
+:root{--wall:#f2efe9;--ink:#24211d;--muted:#8d857b;--line:#d8d1c6;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,monospace;--ease:cubic-bezier(.2,.7,.2,1)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--wall);color:var(--ink);font-family:var(--sans);overflow:hidden}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+figure{margin:0}
+a{color:inherit}
+header.top{position:fixed;top:0;left:0;right:0;height:64px;display:flex;align-items:center;gap:24px;padding:0 44px;z-index:6;background:var(--wall)}
+.mark{font:20px var(--serif);text-decoration:none;white-space:nowrap}
+.mark i{color:var(--muted);font-style:normal}
+#ttl{display:flex;align-items:baseline;gap:12px;min-width:0;white-space:nowrap;border-left:1px solid var(--line);padding-left:24px}
+#ttl:empty{display:none}
+#ttl .t{font:24px/1 var(--serif)}
+#ttl .sub{font:italic 13px var(--serif);color:var(--muted);overflow:hidden;text-overflow:ellipsis}
+#ttl .mo,#ttl .c{font:10.5px var(--mono);color:var(--muted)}
+@media (max-width:760px){#ttl,#amap{display:none}}
+.hint{margin-left:auto;min-width:0;font:10.5px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#desk{position:fixed;top:64px;left:0;right:0;bottom:0}
+#lanes{position:absolute;top:0;left:0;right:300px;overflow:hidden}
+.lane{position:absolute;left:0;right:0;overflow:hidden;transition:opacity .4s ease .4s}
+.lane.out{opacity:0;pointer-events:none;transition:opacity .2s ease}
+.lab{display:none;position:absolute;left:44px;width:196px;top:0;bottom:0;flex-direction:column;justify-content:center;padding-right:10px;z-index:2;pointer-events:none}
+.lab .t{font-family:var(--serif);line-height:1.12}
+.lab .sub{font:italic 13px/1.3 var(--serif);color:var(--muted);margin-top:5px}
+.lab .mo{font:10.5px/1.4 var(--mono)}
+.lab .c{font:10.5px/1.4 var(--mono);color:var(--muted);margin-top:6px}
+.track{position:absolute;top:0;bottom:0;left:44px;right:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}
+.track::-webkit-scrollbar{display:none}
+.strip{position:absolute;left:0;top:0;bottom:0}
+.ph{position:absolute;margin:0}
+.ph img{display:block;max-width:none;background:#e6e1d8;box-shadow:0 1px 2px rgba(0,0,0,.06),0 30px 60px -30px rgba(50,35,20,.5);cursor:pointer}
+.ph .sl{display:none;position:absolute;left:0;right:0;bottom:-7px;height:1px;background:var(--ink)}
+.ph.sel .sl{display:block}
+.dv{position:absolute;top:0;bottom:0;width:1px;transition:left .55s var(--ease)}
+.dv i{position:absolute;left:0;top:0;bottom:0;width:1px;background:var(--muted)}
+.dv span{position:absolute;left:7px;top:2px;white-space:nowrap;font:italic 13px/1.2 var(--serif);color:var(--ink)}
+.dv span b{font:10.5px var(--mono);font-style:normal;font-weight:400;color:var(--muted);margin-left:7px}
+.dv.jo i{background:var(--ink);width:1px}
+.dv.jo span{font-size:13px}
+.lead{position:absolute;top:0;bottom:0;width:520px;display:flex;flex-direction:column;justify-content:flex-end;padding:0 40px 16px 0}
+.lm{font:11px/1.4 var(--mono);letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+.lead h2{font:400 60px/1 var(--serif);margin:14px 0 24px;letter-spacing:-.01em}
+.lm.sh{font:10.5px var(--sans);letter-spacing:.14em;margin:0 0 4px}
+.starts{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:26px}
+.start{display:flex;justify-content:space-between;align-items:baseline;gap:10px;border-top:1px solid var(--line);padding:8px 0;font:16px/1.25 var(--serif);min-width:0}
+.start:hover .lbl{font-style:italic}
+.start .lbl{min-width:0}
+.pre{font:10px var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-right:6px}
+.ec{font:11.5px var(--mono);color:var(--muted);white-space:nowrap}
+#cv{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:3}
+#maphit{position:absolute;left:0;right:300px;bottom:0;z-index:5;touch-action:none}
+#maphit.hov{cursor:pointer}
+#fnoteBox{position:absolute;right:44px;top:4px;z-index:4}
+.note{font:10px var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);white-space:nowrap;cursor:pointer}
+.note:hover{color:var(--ink)}
+.fmore{position:absolute;right:0;top:20px;width:340px;max-height:50vh;overflow-y:auto;background:var(--wall);border:1px solid var(--line);box-shadow:0 20px 40px -24px rgba(50,35,20,.5);padding:6px 14px;scrollbar-width:none}
+.fitem{display:flex;justify-content:space-between;align-items:baseline;gap:12px;width:100%;border-top:1px solid var(--line);padding:7px 0;font:15px/1.25 var(--serif);min-width:0}
+.fitem:first-child{border-top:0}
+.fitem span{font:11px var(--mono);color:var(--muted);white-space:nowrap}
+.fitem:hover{font-style:italic}
+#panel{position:fixed;top:64px;bottom:0;right:0;width:300px;padding:0 40px 0 34px;display:flex;flex-direction:column;justify-content:center;overflow-y:auto;scrollbar-width:none}
+#panel::-webkit-scrollbar{display:none}
+.no{font:11px/1.4 var(--mono);letter-spacing:.06em;color:var(--muted)}
+.pin{font:italic 13px/1.3 var(--serif);color:var(--muted);margin-top:4px}
+.ptitle{font:400 30px/1.12 var(--serif);margin:12px 0 4px}
+.coord{font:11px/1.4 var(--mono);color:var(--muted);margin:2px 0 10px}
+.pdesc{font:italic 15px/1.42 var(--serif);color:var(--muted);margin:6px 0 0;overflow-wrap:break-word;max-height:9.5em;overflow-y:auto}
+.rule{width:28px;height:1px;background:var(--ink);margin:16px 0 14px}
+.exh{font:10px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.exits{display:flex;flex-direction:column}
+.exit{display:flex;flex-direction:column;align-items:stretch;gap:3px;width:100%;border-top:1px solid var(--line);padding:9px 0;font:16px/1.3 var(--serif);text-align:left}
+.exits .exit:last-of-type{border-bottom:1px solid var(--line)}
+.exit .en{display:block;min-width:0}
+.exit .ec{white-space:normal;text-align:left;line-height:1.35;font-size:11px}
+.exit:hover .en{font-style:italic}
+.exit.geo .en{font-size:14px}
+.ring{display:inline-block;width:8px;height:8px;border:1px solid var(--ink);border-radius:50%;margin-right:9px;vertical-align:.12em}
+.more{margin-top:8px;font:10.5px var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.more:hover{color:var(--ink)}
+.legend{font:italic 12.5px/1.35 var(--serif);color:var(--muted);margin:12px 0 0}
+.none{font:italic 14px/1.4 var(--serif);color:var(--muted);margin:14px 0 0}
+#phone{display:none}
+@media (max-width:760px){
+  html,body{overflow:auto;height:auto}
+  header.top{position:sticky;height:auto;display:block;padding:14px 18px 8px}
+  .mark{font-size:18px;display:block}
+  .hint{margin:6px 0 0;white-space:normal;overflow:visible;font:italic 15px/1.3 var(--serif);letter-spacing:0;text-transform:none;color:var(--muted)}
+  #desk{display:none}
+  #phone{display:block}
+  #plead{padding:0 18px}
+  .lead.ph{position:static;width:auto;height:auto;padding:8px 0 0;display:block}
+  .lead.ph h2{font-size:42px;margin:12px 0 18px}
+  .pttl{padding:16px 0 4px}
+  .pttl h1{font:400 34px/1.1 var(--serif);margin:0 0 6px}
+  .starts{display:flex;flex-wrap:wrap;gap:8px}
+  .start{border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:15px}
+  .start .ec{display:none}
+  .start .pre{font-size:9px}
+  #pmain{padding:14px 18px calc(30vh + 64px)}
+  .pv{margin:0 0 30px}
+  .pv img{display:block;width:100%;background:#e6e1d8;box-shadow:0 1px 2px rgba(0,0,0,.06),0 24px 40px -26px rgba(50,35,20,.5)}
+  .pc{height:22px;margin-top:8px;font:italic 14px/22px var(--serif);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pdv{display:flex;align-items:center;gap:8px;height:34px;font:italic 14px var(--serif)}
+  .pdv i{order:2;flex:1;height:1px;background:var(--line)}
+  .pdv span{order:1;white-space:nowrap}
+  .pdv b{order:3;font:11px var(--mono);font-weight:400;color:var(--muted)}
+  .pdv.jo i{background:var(--ink)}
+  #dock{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--wall);border-top:1px solid var(--line);box-shadow:0 -10px 30px -18px rgba(50,35,20,.45)}
+  #pstrip{padding:6px 18px 0}
+  #pstrip:empty{display:none}
+  .pslab{font:9.5px/1.35 var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .pslab b{font:italic 14px/1.2 var(--serif);letter-spacing:0;text-transform:none;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pcv{display:block;width:100%;height:76px}
+  .pmore{font:10px var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:4px 10px;white-space:nowrap}
+  #psheet{max-height:18vh;overflow-y:auto;padding:8px 18px 12px;scrollbar-width:none}
+  .shead{display:flex;justify-content:space-between;gap:12px;align-items:baseline;font:11px var(--mono);color:var(--muted)}
+  .pdesc{font:italic 15px/1.35 var(--serif);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-height:none}
+  .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .chip{max-width:100%;border:1px solid var(--line);border-radius:999px;padding:5px 12px;font:15px/1.25 var(--serif);text-align:left}
+  .chip span{font:11px var(--mono);color:var(--muted);margin-left:7px}
+  .chip.geo{border-style:dashed}
+  .chip.more{font:10.5px var(--sans);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+}
+</style>
+</head>
+<body>
+<header class="top"><a class="mark" href="#/">ordinary<i>.click</i></a><div id="ttl"></div><div class="hint" id="hint"></div><button class="note" id="amap" title="Press M"></button></header>
+<div id="desk">
+  <div id="lanes" aria-label="Main lane"></div>
+  <canvas id="cv" aria-hidden="true"></canvas>
+  <div id="maphit" aria-label="Photo map"><div id="fnoteBox"></div></div>
+</div>
+<aside id="panel" aria-live="polite"></aside>
+<div id="phone">
+  <div id="plead"></div>
+  <main id="pmain"><div id="pbox"></div></main>
+  <div id="dock"><div id="pstrip"></div><div id="psheet"></div></div>
+</div>
+<script src="data.js"></script>
+<script>
+(function(){
+'use strict';
+var OC=window.OC, NF=new Intl.NumberFormat('en-US');
+var MQ=window.matchMedia('(max-width: 760px)');
+var HEAD=64, PANEL=300, RGT=44, GX0=196, LEADW=520, DIVW=28, GAPX=14, CH=60, LIM=6, ELIM=6, MAXD=6;
+var MAINBAND=20, DOTPX=4, DOTMIN=10, RGAP=6;
+var SERIF='"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif';
+var MONO='ui-monospace,"SF Mono",Menlo,monospace';
+var INK='#24211d', MUTED='#8d857b', LINE='#d8d1c6', PHBG='#e6e1d8';
+var HOVP=170, SHORT=false, MAINROW=56, GX1=0, GW=0, BOTPAD=20, WALL='#f2efe9';
+var GEO_RE=/^g:([0-9a-f]{64})@(1|25)$/;
+var LANES=[], SEL=null, HOVER=null, MORE=false, EMORE=false, PMORE=false, FMORE=false, STARTS=null;
+var FOOTD=[], MAIN_CANDS=[], BRS=[], GEO=null, MRY={y:0,t:0}, MAIN_EL=null, MAIN_L=null;
+var PT=0, PTT=0, LST=new Map(), STRANDS=[], STUBS=[], STUBHOV=null, STUBC=new Map();
+var AUTOHIDE=false, MAPOPEN=false, closeT=0; try{ AUTOHIDE=localStorage.getItem('oc-map')==='auto'; }catch(e){}
+var IMGS=new Map(), TW=0, TLAST=0, DRAW=0, DRAGGING=false, NOTE_KEY='';
+var DIVX=[], DIVHOV=null, MKS=[], MKHOV=null, ECHQ=null, ECHL=null, ECHM=0;
+function setScale(){ SHORT=innerHeight<800; BOTPAD=SHORT?16:20; HOVP=SHORT?150:170; MAINROW=SHORT?50:56; GX1=innerWidth-PANEL-RGT; GW=GX1-GX0; }
+setScale();
+var hoverT=0, hashT=0, lastHash=null;
+function $(s){return document.querySelector(s);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function capF(s){return s.charAt(0).toUpperCase()+s.slice(1);}
+function shorten(s,n){ if(s.length<=n) return s; var c=s.slice(0,n-1), sp=c.lastIndexOf(' '); if(sp>n*0.55) c=c.slice(0,sp); return c+'…'; }
+function fitWord(t,maxPx,base){ var w=0; String(t).split(/\s+/).forEach(function(x){ if(x.length>w) w=x.length; }); return Math.max(11,Math.min(base,Math.floor(maxPx/(Math.max(1,w)*0.52)))); }
+function prose(s){return String(s==null?'':s).replace(/#[\p{L}\p{N}_]*/gu,'').replace(/\s+/g,' ').replace(/\s+([.,!?])/g,'$1').trim();}
+function imgUrl(p){return OC.base+'/images/'+p.id+'.'+p.e;}
+function thumbUrl(p){return OC.base+'/thumbs/'+p.id+'.'+p.e;}
+function coords(p){return Math.abs(p.la).toFixed(2)+'° '+(p.la>=0?'N':'S')+' '+Math.abs(p.lo).toFixed(2)+'° '+(p.lo>=0?'E':'W');}
+function dateLong(t){return new Date(t*1000).toLocaleDateString('en',{day:'numeric',month:'long',year:'numeric'});}
+function yearOf(t){return new Date(t*1000).getFullYear();}
+function fit(ctx,t,maxW){
+  if(ctx.measureText(t).width<=maxW) return t;
+  var ws=String(t).split(/\s+/), c;
+  for(var n=ws.length-1;n>=1;n--){ c=ws.slice(0,n).join(' ')+' …'; if(ctx.measureText(c).width<=maxW) return c; }
+  var s=t; while(s.length>1&&ctx.measureText(s+'…').width>maxW) s=s.slice(0,-1); return s+'…';
+}
+function fitW(ctx,t,maxW){
+  if(ctx.measureText(t).width<=maxW) return t;
+  var ws=String(t).split(/\s+/);
+  for(var n=ws.length-1;n>=1;n--){ var c=ws.slice(0,n).join(' ')+' …'; if(ctx.measureText(c).width<=maxW) return c; }
+  return '';
+}
+function knock(ctx,x,y,w,h){ ctx.fillStyle=WALL; ctx.fillRect(x,y,w,h); }
+
+/* ---------- data: newest first; P index = Everything position ---------- */
+var P=OC.photos.slice().sort(function(a,b){return (b.t-a.t)||(a.id<b.id?-1:1);}).map(function(p,i){
+  var has=p.la!=null&&p.lo!=null, seen={}, tags=[];
+  (p.g||[]).forEach(function(t){ var k=String(t).trim().toLowerCase(); if(k&&!seen[k]){ seen[k]=1; tags.push(k); } });
+  return {i:i,id:p.id,e:p.e,w:+p.w,h:+p.h,ar:(+p.w)/(+p.h),tags:tags,coll:p.c||'',desc:prose(p.d),t:p.t,la:has?p.la:null,lo:has?p.lo:null,gps:has};
+});
+var N=P.length, IDX=new Map(P.map(function(p){return [p.id,p.i];}));
+var COLL=new Map((OC.collections||[]).map(function(c){return [c.id,c.title];}));
+function mkSet(arr){return {arr:arr,set:new Set(arr),size:arr.length};}
+var STEP=new Map();
+(function(){
+  var tmp=new Map();
+  function add(k,i){ var a=tmp.get(k); if(!a){ a=[]; tmp.set(k,a); } a.push(i); }
+  P.forEach(function(p){ p.tags.forEach(function(t){ add('t:'+t,p.i); }); if(p.coll) add('c:'+p.coll,p.i); });
+  tmp.forEach(function(arr,k){ STEP.set(k,mkSet(arr)); });
+})();
+var CL={1:new Map(),25:new Map()}, CM={1:new Map(),25:new Map()};
+(function(){
+  var RAD=Math.PI/180, RE=6371, G=[];
+  P.forEach(function(p){ if(p.gps) G.push(p.i); });
+  var n=G.length, D=new Float64Array(n*n);
+  for(var a=0;a<n;a++) for(var b=a+1;b<n;b++){
+    var pa=P[G[a]], pb=P[G[b]], dla=(pb.la-pa.la)*RAD, dlo=(pb.lo-pa.lo)*RAD;
+    var h=Math.sin(dla/2)*Math.sin(dla/2)+Math.cos(pa.la*RAD)*Math.cos(pb.la*RAD)*Math.sin(dlo/2)*Math.sin(dlo/2);
+    D[a*n+b]=2*RE*Math.asin(Math.min(1,Math.sqrt(h)));
+  }
+  [1,25].forEach(function(R){
+    var par=[]; for(var k=0;k<n;k++) par.push(k);
+    function find(x){ while(par[x]!==x){ par[x]=par[par[x]]; x=par[x]; } return x; }
+    for(var x=0;x<n;x++) for(var y=x+1;y<n;y++) if(D[x*n+y]<=R) par[find(x)]=find(y);
+    var groups=new Map();
+    for(var q=0;q<n;q++){ var r=find(q); if(!groups.has(r)) groups.set(r,[]); groups.get(r).push(G[q]); }
+    groups.forEach(function(mem){
+      mem.sort(function(p,q){return p-q;});
+      CM[R].set(mem[0],mkSet(mem));
+      mem.forEach(function(i){ CL[R].set(i,mem[0]); });
+    });
+  });
+})();
+function setOf(key){
+  var s=STEP.get(key); if(s) return s;
+  var m=GEO_RE.exec(key); if(!m) return null;
+  var rep=IDX.get(m[1]); if(rep===undefined||!CM[m[2]].has(rep)) return null;
+  s=CM[m[2]].get(rep); STEP.set(key,s); return s;
+}
+function geoKey(i,R){ var r=CL[R].get(i); return r===undefined?null:'g:'+P[r].id+'@'+R; }
+function keysOfPhoto(i){
+  var p=P[i], out=[];
+  p.tags.forEach(function(t){ out.push('t:'+t); });
+  if(p.coll) out.push('c:'+p.coll);
+  if(p.gps){
+    var k1=geoKey(i,1), k25=geoKey(i,25);
+    if(k1) out.push(k1);
+    if(k25){
+      var n1=CM[1].get(CL[1].get(i)).size, n25=CM[25].get(CL[25].get(i)).size;
+      if(n25>=1.5*n1&&n25>=n1+5) out.push(k25);
+    }
+  }
+  return out;
+}
+function isGeo(key){ return key.charAt(0)==='g'; }
+function nm(key,first){
+  var m=GEO_RE.exec(key);
+  if(m) return (first?'Within ':'within ')+m[2]+' km';
+  var r=key.charAt(0)==='t'?key.slice(2):(COLL.get(key.slice(2))||'Collection');
+  return capF(r);
+}
+function capName(key){
+  var m=GEO_RE.exec(key);
+  if(m) return 'Within '+m[2]+' km · '+coords(P[IDX.get(m[1])]);
+  return nm(key,true);
+}
+function sameSet(a,b){
+  if(!a||!b) return false;
+  var s=a.size<=b.size?a:b, g=s===a?b:a;
+  if(s.size/g.size<0.7) return false;
+  var c=0; s.arr.forEach(function(j){ if(g.set.has(j)) c++; });
+  return c/s.size>=0.85;
+}
+// plain words for a group inside a lane; at most two context names, each shortened
+function groupLabel(path,K){
+  var bits=[], j;
+  for(j=path.length-1;j>=0;j--) if(K&(1<<j)) bits.push(j);
+  if(!bits.length) return 'Everything';
+  if(bits.length===1) return bits[0]===0 ? 'Rest of '+nm(path[0],false) : 'More '+nm(path[bits[0]],false);
+  var ctxs=bits.slice(1).map(function(b){ return nm(path[b],false); });
+  var geoOnly=bits.slice(1).every(function(b){ return isGeo(path[b]); });
+  var more=ctxs.length>1?' +'+(ctxs.length-1):'';
+  if(geoOnly) return nm(path[bits[0]],true);
+  return nm(path[bits[0]],true)+' in '+shorten(ctxs[0],22)+more;
+}
+/* A lane's set = union of its steps, braided: bit j = path[j], newest step highest.
+   Its full sequence = set, then the Everything river from the root junction + 1 (wrapping),
+   skipping set members, so every photo appears once and no lane ends. */
+function makeLane(path,J,parentRoot){
+  var k=path.length, key=new Uint16Array(N), set=[], i, q;
+  path.forEach(function(s,j){ var st=setOf(s); if(!st) return; var b=1<<j; for(var x=0;x<st.size;x++) key[st.arr[x]]|=b; });
+  if(!k){ for(i=0;i<N;i++) set.push(i); }
+  else {
+    for(i=0;i<N;i++) if(key[i]) set.push(i);
+    set.sort(function(a,b){ return (key[b]-key[a])||(a-b); });
+  }
+  var setN=set.length;
+  if(k&&J!=null&&setN&&key[J]&&key[J]===key[set[0]]){ var at=set.indexOf(J); if(at>0){ set.splice(at,1); set.unshift(J); } }
+  var rootJ=null;
+  if(k===1) rootJ=J!=null?J:(setN?set[0]:null);
+  else if(k>1) rootJ=parentRoot!=null?parentRoot:(setN?set[0]:null);
+  var arr=set;
+  if(k&&rootJ!=null){ var st0=(rootJ+1)%N; for(var t=0;t<N;t++){ var ii=(st0+t)%N; if(!key[ii]) arr.push(ii); } }
+  var total=arr.length, pos=new Int32Array(N).fill(-1), ar=new Float64Array(total), groups=[];
+  for(q=0;q<total;q++){ pos[arr[q]]=q; ar[q]=P[arr[q]].ar; }
+  if(k){
+    var start=0;
+    for(q=1;q<=setN;q++){
+      if(q===setN||key[arr[q]]!==key[arr[start]]){ groups.push({start:start,n:q-start,label:groupLabel(path,key[arr[start]])}); start=q; }
+    }
+  }
+  if(groups.length<2) groups=[];
+  var marks=groups.map(function(g){ return {k:g.start,n:g.n,label:g.label,join:false}; });
+  if(k&&rootJ!=null&&setN<N) marks.push({k:setN,n:0,label:'Back into Everything',join:true});
+  var markAt=new Map(); marks.forEach(function(m,mi){ markAt.set(m.k,mi); });
+  var title='Everything', subHtml='';
+  if(k){
+    title=nm(path[k-1],true);
+    if(k===1) subHtml='from Everything';
+    else {
+      var ps=path[k-2], gm=GEO_RE.exec(ps);
+      subHtml=gm?'from Within '+gm[2]+' km · <span class="mo">'+esc(coords(P[IDX.get(gm[1])]))+'</span>':'from '+esc(nm(ps,true));
+    }
+  }
+  var L={path:path,J:J,rootJ:rootJ,key:key,arr:arr,pos:pos,ar:ar,setN:setN,total:total,groups:groups,marks:marks,markAt:markAt,
+    title:title,subHtml:subHtml,focus:0,el:null,strip:null,track:null,lab:null,rend:0,lead:false,
+    px:null,pw:null,mx:null,dw:null,totalW:0,h:0,ph:0,band:0,py:null,hk:null,pTop:0,phRend:0,lock:0,raf:0};
+  if(J!=null&&pos[J]>=0) L.focus=pos[J];
+  return L;
+}
+function validChild(base,L){
+  if(L.setN<2) return false;
+  return base.path.length ? L.setN>base.setN : L.setN<N;
+}
+// a candidate fork: its step, what it adds to the lane's set, and how many sit in the top group
+function candidate(L,key,rank){
+  if(L.path.length>=MAXD) return null;
+  if(L.path.indexOf(key)>=0) return null;
+  var s=setOf(key); if(!s||s.size<2) return null;
+  var k=L.path.length, full=(1<<k)-1, add=0, here=0, M=L.key, q, j;
+  if(!k){ add=s.size; here=s.size; }
+  else {
+    for(q=0;q<s.size;q++){ j=s.arr[q]; if(!M[j]) add++; else if(M[j]===full) here++; }
+    if(add<1) return null;
+  }
+  for(var pi=0;pi<L.path.length;pi++){ if(sameSet(setOf(L.path[pi]),s)) return null; }
+  var gm=GEO_RE.exec(key), label=nm(key,true), sub=gm?coords(P[IDX.get(gm[1])]):'';
+  return {key:key,rank:rank,s:s,add:add,here:here,total:k?L.setN+add:s.size,label:label,sub:sub,names:[label]};
+}
+function mergeExits(cands){
+  cands.sort(function(a,b){ return a.rank-b.rank||b.add-a.add||(a.label<b.label?-1:1); });
+  var kept=[];
+  cands.forEach(function(c){
+    var k=kept.find(function(x){ return sameSet(x.s,c.s); });
+    if(k){ if(c.rank===3&&k.names.indexOf(c.label)<0) k.names.push(c.label); }
+    else kept.push(c);
+  });
+  kept.forEach(function(k){
+    if(k.names.length>1) k.sub='';
+    if(k.names.length>1) k.label=k.names.length>2?k.names.slice(0,2).join(' / ')+' +'+(k.names.length-2):k.names.join(' / ');
+  });
+  return kept;
+}
+function rankOf(key){ return key.charAt(0)==='g'?(key.slice(-2)==='@1'?0:1):(key.charAt(0)==='c'?2:3); }
+function exitsFor(L,i){
+  var cands=[];
+  keysOfPhoto(i).forEach(function(key){ var c=candidate(L,key,rankOf(key)); if(c) cands.push(c); });
+  return mergeExits(cands);
+}
+function countTxt(c){
+  return c.here>0&&c.here<c.total ? NF.format(c.here)+' here · '+NF.format(c.total)+' in all' : NF.format(c.total)+' in all';
+}
+function startsList(){
+  if(STARTS) return STARTS;
+  var cands=[];
+  STEP.forEach(function(s,key){
+    if(key.charAt(0)==='g'||s.size<2||s.size>=N) return;
+    var nmx=capName(key);
+    cands.push({key:key,rank:key.charAt(0)==='c'?2:3,s:s,add:s.size,here:s.size,total:s.size,label:nmx,names:[nmx]});
+  });
+  var kept=mergeExits(cands);
+  STARTS=kept.filter(function(c){return c.rank===2;}).concat(kept.filter(function(c){return c.rank===3;}).slice(0,12));
+  return STARTS;
+}
+function fitFs(t){
+  var w=Math.max.apply(null,t.split(/\s+/).map(function(x){return x.length;}));
+  return Math.max(16,Math.min(28,Math.floor(180/(Math.max(1,w)*0.55))));
+}
+function posText(L,k){
+  return k<L.setN ? 'No. '+NF.format(k+1)+' / '+NF.format(L.setN) : 'Everything · No. '+NF.format(P[L.arr[k]].i+1)+' / '+NF.format(N);
+}
+function view(){
+  if(HOVER&&LANES.indexOf(HOVER.L)>=0) return HOVER;
+  if(SEL&&LANES.indexOf(SEL.L)>=0) return SEL;
+  var m=curL(); return {L:m,i:m.arr[m.focus]};
+}
+function curL(){ return LANES[LANES.length-1]; }
+function jointOf(L){
+  var q=LANES.indexOf(L), ch=LANES[q+1];
+  if(!ch) return L.focus;
+  var jp=ch.J!=null?ch.J:ch.rootJ;
+  return jp!=null&&L.pos[jp]>=0?L.pos[jp]:L.focus;
+}
+
+/* ---------- main lane: DOM strip of the current lane's photos ---------- */
+function leadHtml(phone){
+  var span=yearOf(P[N-1].t)+'–'+yearOf(P[0].t);
+  return '<section class="lead'+(phone?' ph':'')+'"'+(phone?'':' data-id="lead" style="left:0px;width:'+LEADW+'px"')+'>'+
+    '<div class="lm">'+NF.format(N)+' photographs · '+span+'</div><h2>Everything</h2><div class="lm sh">Start from</div><div class="starts">'+
+    startsList().map(function(s){
+      return '<button class="start" data-fork="'+esc(s.key)+'" data-li="0" data-i="">'+
+        '<span class="lbl">'+(s.rank===2?'<span class="pre">Collection</span>':'')+esc(s.label)+'</span><span class="ec">'+NF.format(s.total)+'</span></button>';
+    }).join('')+'</div></section>';
+}
+function createEl(L){
+  var el=document.createElement('section'); el.className='lane main';
+  el.style.top='0px'; el.style.height='0px';
+  el.innerHTML='<div class="lab"></div><div class="track"><div class="strip"></div></div>';
+  $('#lanes').appendChild(el);
+  L.el=el; L.lab=el.querySelector('.lab'); L.track=el.querySelector('.track'); L.strip=el.querySelector('.strip');
+  L.rend=0; L.lead=false; L.lock=0;
+  L.track.addEventListener('scroll',function(){ onTrack(L); },{passive:true});
+}
+// the title says where the focus is: past the join it is Everything, flowing on from the lane (the hash is unchanged)
+function headOf(L){
+  if(L.path.length&&L.focus>=L.setN) return {title:'Everything',sub:'flowing on from '+esc(L.title),count:N,past:true};
+  return {title:L.title,sub:L.subHtml,count:L.setN,past:false};
+}
+function labelHtml(L){
+  if(L.lead){ $('#ttl').innerHTML=''; return; }
+  // the top bar says why the map has fewer strands than the lane has forks: earlier forks are out of view at this point
+  var cap='', hid=0, q, H=headOf(L);
+  if(L===curL()&&L.path.length){
+    for(q=1;q<LANES.length-1;q++) if(!applied(LANES[q])) hid++;
+    if(!H.past&&hid) cap=' · '+hid+(hid>1?' forks':' fork')+' out of view';
+  }
+  $('#ttl').innerHTML='<div class="t">'+esc(H.title)+'</div>'+
+    (L.path.length?'<div class="sub">'+H.sub+'</div>':'')+'<div class="c">'+NF.format(H.count)+' photographs'+cap+'</div>';
+}
+function layoutX(L){
+  var tw=L.track.clientWidth||(innerWidth-PANEL-40), padX=40, n=L.total;
+  // the lead text sits left of the first photo; on narrow tracks the first photo steps in so it stays fully visible
+  var x=L.lead?Math.min(LEADW,tw-L.ph*L.ar[0]-12):0;
+  L.px=new Float64Array(n); L.pw=new Float64Array(n); L.mx=new Float64Array(L.marks.length);
+  for(var k=0;k<n;k++){
+    var mi=L.markAt.get(k); if(mi!==undefined){ L.mx[mi]=x; x+=DIVW; }
+    var w=Math.max(6,L.ph*L.ar[k]);
+    L.px[k]=x; L.pw[k]=w; x+=w+GAPX;
+  }
+  L.totalW=x+padX;
+  L.dw=new Float64Array(L.marks.length);
+  for(var q=0;q<L.marks.length;q++) L.dw[q]=(q+1<L.marks.length?L.mx[q+1]:L.totalW)-L.mx[q];
+}
+function dvFits(L,mi){
+  var m=L.marks[mi], txt=m.join?m.label:m.label+' · '+NF.format(m.n);
+  return L.band>=MAINBAND && txt.length*6.4+12<=L.dw[mi]-10;
+}
+function applyLayout(L){
+  if(!L.strip) return;
+  layoutX(L);
+  L.strip.style.width=L.totalW+'px';
+  var lead=L.strip.querySelector('[data-id="lead"]');
+  if(L.lead&&!lead) L.strip.insertAdjacentHTML('afterbegin',leadHtml(false));
+  else if(!L.lead&&lead) lead.remove();
+  L.strip.querySelectorAll('[data-id]').forEach(function(el){
+    var id=el.dataset.id, c=id.charAt(0);
+    if(c==='p'){
+      var k=+id.slice(1), im=el.querySelector('img');
+      el.style.left=L.px[k]+'px'; el.style.top=L.band+'px';
+      im.style.width=L.pw[k]+'px'; im.style.height=L.ph+'px';
+    } else if(c==='d'){
+      var mi=+id.slice(1);
+      el.style.left=L.mx[mi]+'px';
+      el.querySelector('span').style.display=dvFits(L,mi)?'':'none';
+    }
+  });
+}
+function dvHtml(L,mi){
+  var m=L.marks[mi], fits=dvFits(L,mi)?'':' style="display:none"';
+  var inner=m.join?'<span'+fits+'>'+esc(m.label)+'</span>':'<span'+fits+'>'+esc(m.label)+'<b>'+NF.format(m.n)+'</b></span>';
+  return '<div class="dv'+(m.join?' jo':'')+'" data-id="d'+mi+'" style="left:'+L.mx[mi]+'px"><i></i>'+inner+'</div>';
+}
+function photoHtml(L,k){
+  var p=P[L.arr[k]], mi=L.markAt.get(k), out='';
+  if(mi!==undefined) out+=dvHtml(L,mi);
+  out+='<figure class="ph" data-id="p'+k+'" data-k="'+k+'" style="left:'+L.px[k]+'px;top:'+L.band+'px">'+
+    '<img src="'+esc(imgUrl(p))+'" width="'+p.w+'" height="'+p.h+'" alt="" loading="lazy" decoding="async" style="width:'+L.pw[k]+'px;height:'+L.ph+'px"><i class="sl"></i></figure>';
+  return out;
+}
+function ensure(L,upto){
+  upto=Math.min(L.total,upto);
+  if(upto<=L.rend) return;
+  var html='';
+  for(var k=L.rend;k<upto;k++) html+=photoHtml(L,k);
+  L.strip.insertAdjacentHTML('beforeend',html);
+  L.rend=upto;
+}
+function mountMain(){
+  var L=curL();
+  if(MAIN_L===L&&MAIN_EL) return;
+  var fade=!!MAIN_EL;
+  if(MAIN_EL){ var old=MAIN_EL; old.classList.add('out'); setTimeout(function(){ old.remove(); },260); }
+  createEl(L); MAIN_EL=L.el; MAIN_L=L;
+  if(fade){ L.el.style.opacity='0'; void L.el.offsetHeight; L.el.style.opacity=''; }
+  void L.el.offsetHeight;
+}
+function setMainLane(L,g){
+  $('#lanes').style.height=g.layTop+'px'; $('#maphit').style.height=g.MAPH+'px'; $('#maphit').style.bottom=BOTPAD+'px';
+  var el=L.el; el.style.top='0px'; el.style.height=g.mainH+'px'; el.className='lane main';
+  L.lead=L.path.length===0; L.h=g.mainH; L.ph=g.mainPh; L.band=MAINBAND;
+  labelHtml(L); applyLayout(L); ensure(L,L.focus+CH);
+}
+function centreLaneTo(L,k,smooth){
+  if(!L.total||!L.px||!L.track) return;
+  var x=(L.lead&&k===0)?0:L.px[k]+L.pw[k]/2-L.track.clientWidth/2;
+  L.lock=Date.now()+(smooth?800:250);
+  L.track.scrollTo({left:Math.max(0,x),behavior:smooth?'smooth':'auto'});
+}
+function centreMain(){ var L=curL(); if(!L.total||!L.px) return; ensure(L,L.focus+CH); centreLaneTo(L,L.focus,false); }
+function onTrack(L){
+  if(L!==curL()||L.raf) return;
+  L.raf=requestAnimationFrame(function(){
+    L.raf=0;
+    if(!L.total||!L.px||!L.track) return;
+    var tw=L.track.clientWidth, c=L.track.scrollLeft+tw/2;
+    if(L.rend<L.total&&L.px[L.rend-1]<c+tw*1.5) ensure(L,L.rend+CH);
+    var lo=0, hi=L.total-1;
+    while(lo<hi){ var m=(lo+hi)>>1; if(L.px[m]+L.pw[m]/2<c) lo=m+1; else hi=m; }
+    var k=lo;
+    if(lo>0&&Math.abs(L.px[lo-1]+L.pw[lo-1]/2-c)<Math.abs(L.px[lo]+L.pw[lo]/2-c)) k=lo-1;
+    if(Date.now()<L.lock) return;
+    // at either end the scroll cannot centre the focus photo; keep it while it is fully in view
+    var sl=L.track.scrollLeft, f=L.focus;
+    if((sl<=1||sl>=L.totalW-tw-1)&&L.px[f]>=sl&&L.px[f]+L.pw[f]<=sl+tw) return;
+    if(k!==L.focus){ L.focus=k; updatePanel(); schedHash(); }
+  });
+}
+function moveFocus(L,k,smooth){
+  if(!L||!L.total) return;
+  k=Math.max(0,Math.min(L.total-1,k));
+  L.focus=k; ensure(L,k+CH);
+  centreLaneTo(L,k,smooth);
+  if(L===curL()) updatePanel();
+  schedHash();
+}
+
+/* ---------- panel: the photo under the pointer (any row), else the selected one ---------- */
+function panelHtml(v){
+  var L=v.L, i=v.i, p=P[i], li=LANES.indexOf(L), k=L.pos[i], ex=exitsFor(L,i), h='';
+  h+='<div class="no">'+esc(posText(L,k))+'</div>';
+  if(L!==curL()) h+='<div class="pin">in '+esc(L.title)+'</div>';
+  h+='<div class="ptitle">'+esc(dateLong(p.t))+'</div>';
+  if(p.gps) h+='<div class="coord">'+esc(coords(p))+'</div>';
+  if(p.desc&&/[\p{L}\p{N}]/u.test(p.desc)) h+='<p class="pdesc">'+esc(p.desc)+'</p>';
+  h+='<div class="rule"></div>';
+  if(!ex.length) return h+'<p class="none">Nothing further to open from this photo.</p>';
+  var shown=MORE?ex:ex.slice(0,LIM);
+  h+='<div class="exh">Drill into</div><div class="exits">'+shown.map(function(c){
+    var geo=c.key.charAt(0)==='g';
+    return '<button class="exit'+(geo?' geo':'')+'" data-fork="'+esc(c.key)+'" data-li="'+li+'" data-i="'+i+'" title="'+esc(c.names.join(' / '))+'">'+
+      '<span class="en" style="font-size:'+fitWord(c.label,222,16)+'px">'+(geo?'<i class="ring"></i>':'')+esc(c.label)+'</span><span class="ec">'+(c.sub?esc(c.sub)+' · ':'')+esc(countTxt(c))+'</span></button>';
+  }).join('')+(!MORE&&ex.length>LIM?'<button class="more" data-more="1">+'+(ex.length-LIM)+' more</button>':'')+'</div>'+
+  '<p class="legend">here = top group of the new lane · in all = its set</p>';
+  return h;
+}
+function selK(L){
+  if(SEL&&SEL.L===L) return L.pos[SEL.i];
+  if(!SEL&&L===curL()) return L.focus;
+  return -1;
+}
+function markSel(){
+  var L=curL(); if(!L.strip) return;
+  var old=L.strip.querySelector('.ph.sel'); if(old) old.classList.remove('sel');
+  var s=selK(L); if(s<0) return;
+  var el=L.strip.querySelector('[data-id="p'+s+'"]'); if(el) el.classList.add('sel');
+}
+function updatePanel(){
+  evalApplies(); labelHtml(curL());
+  $('#panel').innerHTML=panelHtml(view());
+  markSel(); updateHint(); schedDraw(); kick();
+}
+function schedPanel(){ clearTimeout(hoverT); hoverT=setTimeout(updatePanel,60); }
+function schedHash(){
+  clearTimeout(hashT);
+  hashT=setTimeout(function(){ var h=buildHash(); lastHash=h; try{ history.replaceState(null,'',h); }catch(e){} },250);
+}
+
+/* ---------- geometry: main lane above, a stack of rows below (nearest parent first, Everything last) ---------- */
+// row state: y/band/peak/cx/fx/a ease toward tgt; rows keep their items for hit tests
+// one layout per row. At rest the joint is the bulge. Under the pointer the row behaves like a dock:
+// the index under the pointer (u) is read from the REST layout, so it does not feed back on itself,
+// and the grown layout is anchored so that index stays under the pointer.
+function bump(t){ return 0.85*Math.exp(-(t*t)/6.48)+0.15*Math.exp(-(t*t)/20.48); }
+function rowCore(rs,m){
+  var L=rs.L, n=L.total, jf=Math.max(0,Math.min(n-1,rs.fx)), u=m>0?Math.max(0,Math.min(n-1,rs.u)):jf;
+  var P0=rs.peak, P1=Math.max(P0,HOVP), keep=1-0.55*m;
+  var lo=Math.max(0,Math.floor(Math.min(jf,u))-160), hi=Math.min(n-1,Math.ceil(Math.max(jf,u))+160);
+  var len=hi-lo+1, pos=new Float64Array(len), hh=new Float64Array(len), ww=new Float64Array(len), x=0, pw=0, k, h, w;
+  for(k=lo;k<=hi;k++){
+    h=DOTPX+Math.max(0,P0-DOTPX)*bump(k-jf)*keep+(m>0?(P1-DOTPX)*bump(k-u)*m:0);
+    if(h<DOTMIN){ h=DOTPX; w=DOTPX; } else w=h*L.ar[k];
+    if(k>lo) x+=pw/2+RGAP+w/2;
+    pos[k-lo]=x; hh[k-lo]=h; ww[k-lo]=w; pw=w;
+  }
+  function at(f){ f=Math.max(lo,Math.min(hi,f)); var a=Math.floor(f), b=Math.min(hi,a+1); return pos[a-lo]+(pos[b-lo]-pos[a-lo])*(f-a); }
+  // rest: joint at the centre, unless that leaves one side empty while the other overflows
+  var rest=rs.cx-at(jf), left=pos[0]-ww[0]/2+rest, right=pos[len-1]+ww[len-1]/2+rest;
+  if(lo===0&&left>rs.gx0&&right>rs.gx1) rest-=Math.min(left-rs.gx0,right-rs.gx1);
+  else if(hi===n-1&&right<rs.gx1&&left<rs.gx0) rest+=Math.min(rs.gx1-right,rs.gx0-left);
+  var shift=rest;
+  if(m>0){
+    var hov=rs.hx-at(u), c=Math.round(u)-lo, cl=pos[c]-ww[c]/2+hov, cr=pos[c]+ww[c]/2+hov;
+    if(cl<rs.gx0) hov+=rs.gx0-cl; else if(cr>rs.gx1) hov-=cr-rs.gx1;
+    shift=rest+(hov-rest)*m;
+  }
+  return {lo:lo,hi:hi,pos:pos,hh:hh,ww:ww,shift:shift};
+}
+function layoutRow(rs){
+  var c=rowCore(rs,rs.m||0), items=[], byK=new Map(), maxh=0;
+  for(var k=c.lo;k<=c.hi;k++){
+    var q=k-c.lo, x=c.pos[q]+c.shift, w=c.ww[q];
+    if(x-w/2<rs.gx0||x+w/2>rs.gx1) continue;
+    var it={k:k,x:x,h:c.hh[q],w:w}; items.push(it); byK.set(k,it); if(it.h>maxh) maxh=it.h;
+  }
+  rs.items=items; rs.byK=byK; rs.maxh=maxh;
+  // a grown row lifts over its neighbours but never leaves the window
+  rs.yc=Math.min(rs.y+rs.band/2,innerHeight-HEAD-6-maxh/2);
+}
+// fractional photo index under x in the row's resting layout
+function srcFor(p,big){
+  var key=(big?'d':'t')+p.i, im=IMGS.get(key);
+  if(!im){ im=new Image(); im.decoding='async'; im.onload=schedDraw; im.src=big?imgUrl(p):thumbUrl(p); IMGS.set(key,im); }
+  return im;
+}
+function ready(im){ return !!im&&im.complete&&im.naturalWidth>0; }
+function curve(ctx,x1,y1,x2,y2,alpha,dash){
+  ctx.save(); ctx.globalAlpha=alpha; ctx.strokeStyle=INK; ctx.lineWidth=1;
+  ctx.setLineDash(dash?[2,3]:[]); ctx.beginPath(); ctx.moveTo(x1,y1);
+  var dy=(y2-y1)*0.5; ctx.bezierCurveTo(x1,y1+dy,x2,y2-dy,x2,y2); ctx.stroke(); ctx.restore();
+}
+// the main lane's slim row: every photo as a dot, dividers, the position marker and fork branches
+function drawMain(ctx){
+  var L=curL(), n=L.total, y0=MRY.y, yb=y0+MAINROW/2, d=LANES.length-1, H=headOf(L);
+  var X=function(k){ return GX0+(n>1?k/(n-1):0)*GW; };
+  var hit=function(r){ for(var q=0;q<rects.length;q++){ var o=rects[q]; if(r.x1<o.x2&&r.x2>o.x1&&r.y1<o.y2&&r.y2>o.y1) return true; } return false; };
+  var rects=[{x1:GX1-270,x2:GX1+4,y1:y0,y2:y0+18}];
+  ctx.save();
+  ctx.font='14px '+SERIF; ctx.fillStyle=INK;
+  var mcnt=NF.format(H.count); ctx.font='10.5px '+MONO; var mcw=ctx.measureText(mcnt).width; ctx.font='14px '+SERIF;
+  var mname=fit(ctx,H.title,GX0-RGT-mcw-22), mnw=ctx.measureText(mname).width;
+  ctx.fillText(mname,RGT,yb+5); ctx.font='10.5px '+MONO; ctx.fillStyle=MUTED; ctx.fillText(mcnt,RGT+mnw+8,yb+5);
+  ctx.fillStyle=INK; ctx.fillStyle=LINE; ctx.fillRect(GX0,yb,GW,1);
+  for(var k=0;k<n;k++){ ctx.fillStyle=k<L.setN?MUTED:'rgba(141,133,123,.45)'; ctx.fillRect(X(k)-0.5,yb-2,1.2,4); }
+  // a hovered tick's full label is an obstacle for every other label, so nothing is cut under it
+  var hovT=null;
+  if(DIVHOV!=null&&L.marks[DIVHOV]){
+    var dm=L.marks[DIVHOV], dx=X(dm.k);
+    ctx.font=dm.join?'italic 12px '+SERIF:'10.5px '+MONO;
+    hovT={t:dm.join?dm.label:dm.label+' · '+NF.format(dm.n)};
+    hovT.w=ctx.measureText(hovT.t).width;
+    // the join label sits right of the join tick: the hovered label takes the side of its own tick that leaves it clear
+    var jmk=L.marks.filter(function(m){ return m.join; })[0], jr=null;
+    if(jmk&&jmk!==dm){ ctx.font='italic 12px '+SERIF; var jw=ctx.measureText(jmk.label).width, jx=X(jmk.k); jr={x1:jx+3,x2:jx+jw+13,y1:y0+1,y2:y0+17}; }
+    // placements in order: beside the tick on the tip row (right, then left), then the same two under the row
+    var fitsAt=function(c){ var r={x1:c.lx-4,x2:c.lx+hovT.w+4,y1:c.ly-12,y2:c.ly+4};
+      return c.lx>=GX0&&c.lx+hovT.w+8<=GX1&&!(jr&&r.x1<jr.x2&&r.x2>jr.x1&&r.y1<jr.y2&&r.y2>jr.y1); };
+    var cands=[{lx:dx+5,ly:y0+13},{lx:dx-5-hovT.w,ly:y0+13},{lx:dx+5,ly:y0+44},{lx:dx-5-hovT.w,ly:y0+44}];
+    var ok=cands.filter(fitsAt)[0]||{lx:dx+5+hovT.w+8>GX1?dx-5-hovT.w:dx+5,ly:y0+13};
+    hovT.lx=ok.lx; hovT.ly=ok.ly;
+    hovT.r={x1:hovT.lx-4,x2:hovT.lx+hovT.w+4,y1:hovT.ly-12,y2:hovT.ly+4};
+    rects.push(hovT.r);
+  }
+  // dividers: the join first so it always shows, then the group marks. Fallback: full label with count, name only, tick only
+  var order=L.marks.map(function(m,mi){ return mi; }).sort(function(a,b){ return (L.marks[b].join?1:0)-(L.marks[a].join?1:0); });
+  DIVX=[];
+  order.forEach(function(mi){
+    var m=L.marks[mi], x=X(m.k), nx=mi+1<L.marks.length?X(L.marks[mi+1].k):GX1, maxW=nx-x-10;
+    DIVX.push({mi:mi,x:x});
+    ctx.font=m.join?'italic 12px '+SERIF:'10.5px '+MONO;
+    var cands=m.join?[m.label,'Everything']:[m.label+' · '+NF.format(m.n), m.label];
+    var pick=null;
+    for(var c=0;c<cands.length&&!pick;c++){
+      var tw=ctx.measureText(cands[c]).width;
+      if(maxW<40||tw>maxW) continue;
+      var rr={x1:x+3,x2:x+tw+8,y1:y0+2,y2:y0+16};
+      if(hit(rr)) continue;
+      pick={t:cands[c],r:rr};
+    }
+    // the tick is an obstacle too, so no fork label can be drawn across a divider
+    ctx.fillStyle=m.join?INK:MUTED; ctx.fillRect(x-0.5,yb-7,1,14);
+    rects.push({x1:x-2,x2:x+2,y1:y0,y2:yb+8});
+    if(!pick) return;
+    rects.push(pick.r); knock(ctx,pick.r.x1-2,pick.r.y1,pick.r.x2-pick.r.x1+4,pick.r.y2-pick.r.y1);
+    ctx.fillStyle=m.join?INK:MUTED; ctx.fillText(pick.t,x+5,y0+13);
+  });
+  // fork branches: the largest first; those that do not fit are listed by the note
+  BRS=[]; var dropped=[];
+  MAIN_CANDS.forEach(function(c){
+    var xs=X(c.first), lab=c.label, cnt=NF.format(c.total), geo=c.key.charAt(0)==='g';
+    ctx.font=(geo?'10.5px '+MONO:'12px '+SERIF);
+    var lw=ctx.measureText(lab).width; ctx.font='10.5px '+MONO; var cw=ctx.measureText(cnt).width;
+    var w=lw+cw+12, placed=false, rows=[y0+46,y0+12];
+    for(var r=0;r<rows.length&&!placed;r++){
+      var yl=rows[r];
+      for(var o=0;o<2&&!placed;o++){
+        var sd=o===0?1:-1, lx=sd>0?xs+7:xs-7-w;
+        if(lx<GX0||lx+w>GX1) continue;
+        var lr={x1:lx-3,x2:lx+w+3,y1:yl-11,y2:yl+5}, sr={x1:xs-2,x2:xs+2,y1:Math.min(yb,yl)-2,y2:Math.max(yb,yl)+2};
+        if(hit(lr)||hit(sr)) continue;
+        rects.push(lr,sr); placed=true;
+        ctx.strokeStyle=INK; ctx.lineWidth=Math.max(1,Math.min(2.5,0.9+2.2*Math.sqrt(c.total/N)));
+        ctx.setLineDash(geo?[3,3]:[]);
+        ctx.beginPath(); ctx.moveTo(xs,yb); ctx.lineTo(xs,yl); ctx.lineTo(xs+sd*6,yl); ctx.stroke(); ctx.setLineDash([]);
+        knock(ctx,lr.x1,lr.y1,lr.x2-lr.x1,lr.y2-lr.y1); ctx.font=(geo?'10.5px '+MONO:'12px '+SERIF); ctx.fillStyle=INK; ctx.fillText(lab,lx,yl+4);
+        ctx.font='10.5px '+MONO; ctx.fillStyle=MUTED; ctx.fillText(cnt,lx+lw+8,yl+4);
+        BRS.push({x1:Math.min(lx,xs)-3,x2:Math.max(lx+w,xs)+3,y1:yl-12,y2:yl+6,key:c.key,i:L.arr[c.first],li:d,total:c.total,label:c.label});
+      }
+    }
+    if(!placed) dropped.push(c);
+  });
+  FOOTD=dropped;
+  // hovering a divider tick names it in full (knocked out, drawn over the other labels)
+  if(hovT){
+    ctx.font=L.marks[DIVHOV].join?'italic 12px '+SERIF:'10.5px '+MONO;
+    knock(ctx,hovT.r.x1,hovT.r.y1,hovT.r.x2-hovT.r.x1,hovT.r.y2-hovT.r.y1); ctx.fillStyle=INK; ctx.fillText(hovT.t,hovT.lx,hovT.ly);
+  }
+  // position marker
+  var fxm=X(L.focus);
+  ctx.fillStyle=INK; ctx.fillRect(fxm-1,yb-9,2,18);
+  ctx.restore();
+  renderNote();
+}
+function renderNote(){
+  var key=FOOTD.map(function(c){ return c.key+c.total; }).join('|')+FMORE;
+  if(key===NOTE_KEY) return; NOTE_KEY=key;
+  var host=$('#fnoteBox');
+  if(!FOOTD.length){ host.innerHTML=''; return; }
+  var big=FOOTD[0];
+  host.innerHTML='<button class="note" data-fnote="1">'+esc(big.label)+' '+NF.format(big.total)+(FOOTD.length>1?' and '+(FOOTD.length-1)+' more':'')+' · '+(FMORE?'hide':'all forks')+'</button>'+
+    (FMORE?'<div class="fmore">'+FOOTD.map(function(c){
+      return '<button class="fitem" data-fork="'+esc(c.key)+'" data-li="'+(LANES.length-1)+'" data-i="'+esc(curL().arr[c.first])+'">'+esc(c.label)+'<span>'+esc(countTxt(c))+'</span></button>';
+    }).join('')+'</div>':'');
+}
+function schedDraw(){ if(!DRAW) DRAW=requestAnimationFrame(function(){ DRAW=0; drawDesk(); }); }
+function kick(){ if(!TW){ TLAST=performance.now(); TW=requestAnimationFrame(stepTween); } }
+function nearestItem(rs,x){
+  var best=null, bd=1e9;
+  rs.items.forEach(function(it){ var dd=Math.abs(it.x-x); if(dd<bd){ bd=dd; best=it; } });
+  return best;
+}
+function hitBranch(x,y){
+  for(var q=0;q<BRS.length;q++){ var b=BRS[q]; if(x>=b.x1&&x<=b.x2&&y>=b.y1&&y<=b.y2) return b; }
+  return null;
+}
+function setAuto(on){
+  AUTOHIDE=on; MAPOPEN=false; try{ localStorage.setItem('oc-map',on?'auto':'shown'); }catch(e){}
+  $('#amap').textContent='Thumbnails · '+(on?'auto-hide':'shown');
+  if(!MQ.matches&&LANES.length) reflowMap();
+}
+function updateHint(){
+  var h=$('#hint');
+  if(MQ.matches){
+    var L=curL(), H=headOf(L);
+    h.textContent=H.past?'Everything · '+NF.format(P[L.arr[L.focus]].i+1)+' of '+NF.format(N):H.title+' · '+NF.format(L.focus+1)+' of '+NF.format(L.setN);
+  }
+  else h.textContent='← → move · ↓ parent · hover a strand, click to return';
+}
+
+/* ---------- route map: one strand per ancestor lane that still applies; the tip is the current lane ----------
+   Shared x scale: anchorX(k) is the k-th junction. Strands are ranked from the tip (g=1 is the nearest parent,
+   the largest), so junction size, spacing, line weight and label size all follow g and the map tapers toward
+   Everything. Each strand's row (offset, junction size, opacity) eases toward its target every frame, and the
+   main lane takes whatever height the map leaves. */
+var JHG=[42,31,23,17,13,11], RSTEP=8, STUBMIN=20, HOLD=200;
+var RS=new Map(), MAPC=0, APPL=new Map(), APPL_T=new Map(), APPL_TM=0, PTR=null;
+function anchorX(k){ return GX0+GW*k/LANES.length; }
+function jhOf(g){ return g<=JHG.length?JHG[g-1]:Math.max(DOTMIN,JHG[JHG.length-1]-2*(g-JHG.length)); }
+function ehOf(jh){ return jh<=DOTPX?DOTPX:Math.max(10,Math.round(jh*0.62)); }   // entry echo, drawn on the strand it leads from
+function stubLen(jh){ return Math.round(Math.max(5,Math.min(11,jh*0.35))); }
+function hoverJH(jh){ return jh<=DOTPX+0.5?jh:Math.min(64,Math.max(46,jh*1.6)); }
+// photo heights by distance from the junction: rest (at rest) and grown (under the pointer)
+function itemSizes(jh){
+  var hg=hoverJH(jh), n1=Math.max(DOTPX,0.62*jh);
+  return {rest:[jh,n1,DOTPX], grow:[hg,Math.max(n1,hg*0.7),Math.max(DOTPX,Math.min(28,hg*0.4))]};
+}
+/* Which strands apply. A group's key K has bit j set when it lies in path[j]; ancestor lane q's set is the union of
+   path[0..q-1], so the group lies in it when K has a bit below q. Everything (q=0) always applies. */
+function rawApplies(q,K){ return q===0||(K&((1<<q)-1))!==0; }
+function applied(L){ return APPL.get(L)!==false; }
+// commits the flags for the focused photo; a strand is hidden only after the focus has stayed out of it for HOLD ms
+// (no flicker while the focus sits on a divider); a strand is shown at once
+function evalApplies(){
+  var L=curL(), d=LANES.length-1, K=(L.total&&L.focus<L.setN)?L.key[L.arr[L.focus]]:0, now=Date.now(), wait=false, q;
+  for(q=1;q<d;q++){
+    var A=LANES[q], raw=rawApplies(q,K), cur=APPL.get(A);
+    if(raw||cur!==true){ APPL.set(A,raw); APPL_T.delete(A); }
+    else {
+      if(!APPL_T.has(A)) APPL_T.set(A,now);
+      if(now-APPL_T.get(A)>=HOLD){ APPL.set(A,false); APPL_T.delete(A); } else wait=true;
+    }
+  }
+  if(wait){ clearTimeout(APPL_TM); APPL_TM=setTimeout(updatePanel,HOLD+30); }
+}
+// target geometry: rows (offset from the map top, junction size, generation) for the applying strands, and the map height
+function layoutTargets(){
+  // generation g = distance from the tip (g=1 the nearest parent), so a strand keeps its size when strands between it and the tip collapse
+  var d=LANES.length-1, open=!AUTOHIDE||MAPOPEN, rows=new Map(), j=0, q, L, g, jh, c, pv=null, last=null, MAPH=MAINROW;
+  if(!d) return {MAPH:MAPH,rows:rows};
+  for(q=d-1;q>=0;q--){
+    L=LANES[q]; if(!applied(L)) continue;
+    g=d-q; jh=open?jhOf(g):DOTPX;
+    if(!open) c=MAINROW+6+12*j;
+    else if(!pv) c=MAINROW+RSTEP+jh/2;
+    else c=pv.c+jh/2+ehOf(pv.jh)/2+RSTEP+(g===2||g===3?2:0);
+    last=rows.set(L,{c:c,jh:jh,g:g}).get(L); pv=last; j++;
+  }
+  MAPH=!last?MAINROW:open?last.c+last.jh/2+(last.jh>=STUBMIN?stubLen(last.jh)+4:4)+10:last.c+8;
+  return {MAPH:MAPH,rows:rows};
+}
+function snapRows(){
+  var T=layoutTargets(); MAPC=T.MAPH; RS=new Map();
+  T.rows.forEach(function(t,L){ RS.set(L,{c:t.c,jh:t.jh,g:t.g,a:1}); });
+}
+function rowsNow(){   // visible strands, nearest parent first
+  var d=LANES.length-1, out=[];
+  for(var q=d-1;q>=0;q--){ var R=RS.get(LANES[q]); if(R&&R.a>0.01) out.push({q:q,L:LANES[q],R:R}); }
+  return out;
+}
+function mainGeom(maph){
+  var H=innerHeight-HEAD-BOTPAD, layTop=H-maph, mainH=Math.max(160,layTop-8);
+  return {H:H,MAPH:maph,layTop:layTop,mainH:mainH,mainPh:mainH-MAINBAND-2};
+}
+// the main lane follows the map's height; the focused photo stays centred while its size changes
+function applyMain(){
+  var G=mainGeom(MAPC), L=curL();
+  MRY.y=G.H-MAPC;
+  $('#lanes').style.height=G.layTop+'px'; $('#maphit').style.height=MAPC+'px';
+  if(!L.strip||Math.abs(G.mainPh-L.ph)<0.05) return;
+  var keep=L.focus;
+  L.el.style.height=G.mainH+'px'; L.h=G.mainH; L.ph=G.mainPh;
+  applyLayout(L);
+  centreLaneTo(L,keep,false);
+}
+function buildItems(q,jh){
+  var L=LANES[q], s=jointOf(L), n=L.total, sz=itemSizes(jh);
+  var EH=ehOf(jh), entry=q?(L.J!=null?L.J:L.rootJ):null, XE=q?anchorX(q):GX0, XJ=anchorX(q+1);
+  var minX=q?XE+EH*0.8/2+6:GX0;
+  var list=[], ju=-1, from=Math.max(0,s-64), to=Math.min(n-1,s+44), k, p, dist, c, base, grow;
+  for(k=from;k<=to;k++){
+    p=L.arr[k];
+    if(k!==s&&p===entry) continue;
+    dist=Math.abs(k-s); c=Math.min(2,dist);
+    base=sz.rest[c]; grow=sz.grow[c];
+    if(k===s) ju=list.length;
+    list.push({k:k,p:p,ar:P[p].ar,hRest:base,hGrow:Math.max(base,grow),side:k<s?-1:(k>s?1:0),dist:dist});
+  }
+  return {q:q,L:L,s:s,list:list,ju:ju,JH:jh,EH:EH,entry:entry,XE:XE,XJ:XJ,minX:minX,d:LANES.length-1};
+}
+// positions: the junction is pinned at its rest x (XJ), so the fork stays vertically aligned with the
+// entry on the strand above; m blends the magnification of the items near u, which grow around it.
+function placeItems(B,m,u){
+  var L=B.list, n=L.length, h=new Array(n), w=new Array(n), x=new Array(n), Q=new Array(n), i, it, g, gap;
+  for(i=0;i<n;i++){
+    it=L[i]; g=m>0?gfn(i-u):0;
+    h[i]=it.hRest+(it.hGrow-it.hRest)*m*g;
+    w[i]=h[i]<DOTMIN?DOTPX:h[i]*it.ar;
+  }
+  Q[0]=0;
+  for(i=1;i<n;i++){ gap=(h[i]<DOTMIN&&h[i-1]<DOTMIN)?3:7; Q[i]=Q[i-1]+w[i-1]/2+gap+w[i]/2; }
+  var sh=B.XJ-Q[B.ju];
+  for(i=0;i<n;i++) x[i]=Q[i]+sh;
+  return {x:x,h:h,w:w,jx:x[B.ju],jh:h[B.ju]};
+}
+function restIndex(xs,x){
+  var n=xs.length; if(n<2) return 0;
+  if(x<=xs[0]) return 0; if(x>=xs[n-1]) return n-1;
+  var lo=0, hi=n-1, mid;
+  while(hi-lo>1){ mid=(lo+hi)>>1; if(xs[mid]<=x) lo=mid; else hi=mid; }
+  return lo+(x-xs[lo])/(xs[lo+1]-xs[lo]);
+}
+function gfn(t){ return Math.exp(-t*t/2.4); }
+// per-lane hover state: m = magnification, hov/u/k = the pointer's fractional index and photo on this strand
+function laneSt(L){ var s=LST.get(L); if(!s){ s={m:0,hov:false,u:0,hit:0,k:null}; LST.set(L,s); } return s; }
+// the other forks a junction photo offered, besides the one the route took (shown as stubs)
+function stubsFor(q){
+  var L=LANES[q], nx=LANES[q+1], s=jointOf(L), taken=nx.path[nx.path.length-1], tset=setOf(taken);
+  if(!STUBC.has(L)){
+    var out=exitsFor(L,L.arr[s]).filter(function(c){ return c.key!==taken && !(tset&&sameSet(c.s,tset)); }).slice(0,3);
+    STUBC.set(L,out);
+  }
+  return STUBC.get(L);
+}
+// the strand under y: a hovered strand keeps the pointer across its grown photos; otherwise the nearest row,
+// within half the gap to its neighbour
+function strandAt(y){
+  var d=LANES.length-1, TOP=MRY.y, q, R, O, best=-1, bd=1e9, dy, gap;
+  if(!d||y<TOP+MAINROW) return null;
+  for(q=0;q<d;q++){
+    R=RS.get(LANES[q]); if(!R||R.a<0.5) continue;
+    var st=LST.get(LANES[q]);
+    if(st&&st.hov&&Math.abs(y-(TOP+R.c))<=hoverJH(R.jh)/2+3) return q;
+  }
+  for(q=0;q<d;q++){
+    R=RS.get(LANES[q]); if(!R||R.a<0.5) continue;
+    dy=Math.abs(y-(TOP+R.c));
+    if(dy<bd){ bd=dy; best=q; }
+  }
+  if(best<0) return null;
+  R=RS.get(LANES[best]); gap=30;
+  for(q=0;q<d;q++){ if(q===best) continue; O=RS.get(LANES[q]); if(!O||O.a<0.5) continue; gap=Math.min(gap,Math.abs(O.c-R.c)); }
+  return bd<=Math.max(6,gap/2)?best:null;
+}
+// one hit test for hover and click alike. The photo under the pointer is the one drawn nearest to it in the strand's
+// grown layout, which is centred on the resting index under the pointer, so hover, highlight and click agree.
+function hitAt(x,y){
+  var q=strandAt(y); if(q==null) return null;
+  var R=RS.get(LANES[q]); if(!R) return null;
+  var B=buildItems(q,R.jh); if(x<B.minX||x>GX1) return null;
+  var u=restIndex(placeItems(B,0,0).x,x), pl=placeItems(B,1,u), hit=-1, bd=1e9, i, dd;
+  for(i=0;i<B.list.length;i++){
+    if(pl.x[i]<B.minX-pl.w[i]/2||pl.x[i]>GX1+pl.w[i]/2) continue;
+    dd=Math.abs(pl.x[i]-x); if(dd<bd){ bd=dd; hit=i; }
+  }
+  if(hit<0) return null;
+  var it=B.list[hit];
+  return {q:q,L:LANES[q],u:u,hit:hit,k:it.k,i:LANES[q].arr[it.k]};
+}
+// the entry echo on a strand: the photo that strand was forked from, which is the junction on the strand below
+function entryAt(x,y){
+  var d=LANES.length-1, q;
+  for(q=1;q<d;q++){
+    var R=RS.get(LANES[q]); if(!R||R.a<0.5) continue;
+    var B=buildItems(q,R.jh); if(B.entry==null) continue;
+    var w=B.EH*P[B.entry].ar, cy=MRY.y+R.c;
+    if(Math.abs(x-B.XE)<=w/2+3&&Math.abs(y-cy)<=B.EH/2+3){
+      var k=LANES[q-1].pos[B.entry];
+      if(k>=0) return {q:q-1,k:k,i:B.entry};
+    }
+  }
+  return null;
+}
+function divAt(x,y){
+  if(y<MRY.y||y>MRY.y+MAINROW) return null;
+  var best=null, bd=6;
+  for(var j=0;j<DIVX.length;j++){ var dd=Math.abs(x-DIVX[j].x); if(dd<bd){ bd=dd; best=DIVX[j].mi; } }
+  return best;
+}
+function markerAt(x,y){
+  var best=null, bd=1e9;
+  for(var j=0;j<MKS.length;j++){ var m=MKS[j], dx=Math.abs(x-m.x), dy=Math.abs(y-m.y); if(dx<=7&&dy<=7&&dx+dy<bd){ bd=dx+dy; best=m; } }
+  return best;
+}
+function updateHover(){
+  if(!PTR||MQ.matches) return;
+  var x=PTR.x, y=PTR.y, sh=stubAt(x,y), mk=markerAt(x,y), dv=mk?null:divAt(x,y), mkk=mk?'m'+mk.k:null;
+  if(sh!==STUBHOV){ STUBHOV=sh; schedDraw(); }
+  if(dv!==DIVHOV){ DIVHOV=dv; schedDraw(); }
+  if(mkk!==MKHOV){ MKHOV=mkk; schedDraw(); }
+  if(dv!=null||mk){ if(ECHQ!==null){ ECHQ=null; schedDraw(); } clearHover(); mapEl.classList.add('hov'); return; }
+  // same priority as the click: an entry echo wins over a photo of the strand it overlaps
+  var en=entryAt(x,y), h=en?null:hitAt(x,y);
+  if(h){
+    LST.forEach(function(s2,L2){ if(L2!==h.L) s2.hov=false; });
+    var st=laneSt(h.L); st.hov=true; st.u=h.u; st.hit=h.hit; st.k=h.k;
+    if(!HOVER||HOVER.L!==h.L||HOVER.i!==h.i){ HOVER={L:h.L,i:h.i,src:'row'}; schedPanel(); }
+    ECHQ=null; mapEl.classList.add('hov');
+  } else {
+    // the entry echo is clickable: hover names its photo in the panel and highlights the echo itself
+    if(en){
+      LST.forEach(function(s2){ s2.hov=false; });
+      var EL=LANES[en.q];
+      if(!HOVER||HOVER.L!==EL||HOVER.i!==en.i){ HOVER={L:EL,i:en.i,src:'row'}; schedPanel(); }
+      if(ECHQ!==en.q+1){ ECHQ=en.q+1; schedDraw(); }
+      mapEl.classList.add('hov');
+    } else {
+      if(ECHQ!==null){ ECHQ=null; schedDraw(); }
+      clearHover();
+      mapEl.classList.toggle('hov',!!sh);
+    }
+  }
+}
+function bezPt(x1,y1,x2,y2,t){
+  var dy=(y2-y1)*0.5, a=1-t, c0=a*a*a, c1=3*a*a*t, c2=3*a*t*t, c3=t*t*t;
+  return {x:c0*x1+c1*x1+c2*x2+c3*x2, y:c0*y1+c1*(y1+dy)+c2*(y2-dy)+c3*y2};
+}
+function stubAt(x,y){
+  for(var j=0;j<STUBS.length;j++){ var b=STUBS[j]; if(x>=b.x1&&x<=b.x2&&y>=b.y1&&y<=b.y2) return b; }
+  return null;
+}
+function paintPhoto(ctx,pi,x,yc,w,h,shadow){
+  var p=P[pi];
+  if(h<DOTMIN){ ctx.fillStyle=MUTED; ctx.beginPath(); ctx.arc(x,yc,DOTPX/2,0,Math.PI*2); ctx.fill(); return; }
+  var X0=x-w/2, Y0=yc-h/2, big=h>=160, im=srcFor(p,big);
+  if(!ready(im)){
+    var alt=IMGS.get((big?'t':'d')+p.i);
+    if(ready(alt)) im=alt; else { ctx.fillStyle=PHBG; ctx.fillRect(X0,Y0,w,h); return; }
+  }
+  if(shadow){ ctx.shadowColor='rgba(50,35,20,0.3)'; ctx.shadowBlur=14; ctx.shadowOffsetY=6; }
+  ctx.drawImage(im,X0,Y0,w,h);
+  ctx.shadowColor='transparent'; ctx.shadowBlur=0; ctx.shadowOffsetY=0;
+}
+function drawPhoto(ctx,L,it,yc){ paintPhoto(ctx,L.arr[it.k],it.x,yc,it.w,it.h,false); }
+// the strand's name and count, sized by generation; the nearest two also name the lane it was forked from
+function laneLabel(ctx,L,yc,a,from,g){
+  var namePx=[14,13,12,11][Math.min(g,4)-1], cntPx=g<=2?10.5:10, two=from!=null&&g<=2;
+  ctx.save(); ctx.globalAlpha=a;
+  ctx.font=cntPx+'px '+MONO; var cnt=NF.format(L.setN), cw=ctx.measureText(cnt).width;
+  ctx.font=namePx+'px '+SERIF; var name=fit(ctx,L.title,GX0-RGT-cw-22), nw=ctx.measureText(name).width;
+  var base=two?yc-1:yc+namePx*0.36;
+  ctx.fillStyle=INK; ctx.fillText(name,RGT,base);
+  ctx.font=cntPx+'px '+MONO; ctx.fillStyle=MUTED; ctx.fillText(cnt,RGT+nw+8,base);
+  if(two){ ctx.font='italic 11px '+SERIF; ctx.fillStyle=MUTED; ctx.fillText(fit(ctx,'from '+from,GX0-RGT-16),RGT,yc+13); }
+  ctx.restore();
+}
+function drawDesk(){
+  if(MQ.matches){ drawStrip(); return; }
+  var cv=$('#cv'); if(!cv) return;
+  var dpr=window.devicePixelRatio||1, W=innerWidth, H=innerHeight-HEAD;
+  if(cv.width!==Math.round(W*dpr)||cv.height!==Math.round(H*dpr)){ cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr); }
+  var ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  var d=LANES.length-1, TOP=MRY.y, tipY=TOP+MAINROW/2, i;
+  STRANDS=[];
+  rowsNow().forEach(function(v){
+    var B=buildItems(v.q,v.R.jh), st=laneSt(v.L);
+    STRANDS.push({q:v.q,L:v.L,g:v.R.g,a:v.R.a,B:B,st:st,y:TOP+v.R.c,pl:placeItems(B,st.m,st.u)});
+  });
+  var byQ=new Map(); STRANDS.forEach(function(S){ byQ.set(S.q,S); });
+  // the visible strand directly above each strand (STRANDS runs top to bottom), or null for the tip
+  var upOf=new Map(); STRANDS.forEach(function(S,i){ upOf.set(S,i?STRANDS[i-1]:null); });
+  STUBS=[]; MKS=[];
+  // the hovered strand is drawn last, so its grown photos overlay their neighbours
+  var order=STRANDS.slice().sort(function(a,b){ return (a.st.hov?1:0)-(b.st.hov?1:0); });
+  order.forEach(function(S){
+    var B=S.B, pl=S.pl, al=S.a, up=upOf.get(S), lw=S.g<=1?1.5:(S.g===2?1.3:(S.g===3?1.1:1));
+    var x0=B.minX, xj=pl.jx;
+    ctx.save(); ctx.globalAlpha=al;
+    // the route: solid up to the junction it takes, then a faded hairline (the road not taken)
+    ctx.fillStyle=INK; ctx.fillRect(x0,S.y-lw/2,Math.max(0,xj-x0),lw);
+    ctx.fillStyle='rgba(36,33,29,0.2)'; ctx.fillRect(xj,S.y-0.5,Math.max(0,GX1-xj),1);
+    ctx.restore();
+    // step from the junction up to the entry echo of the strand above (or to the tip)
+    // the step runs to the nearest visible strand above. Folded lanes between them: the step is dashed and each
+    // folded lane gets one quiet marker on it, which returns to that lane at its fork photo like a junction does
+    var upQ=up?up.q:d, skip=upQ-S.q-1, ux=anchorX(upQ), uy=up?up.y+up.B.EH/2+4:tipY+3, y1=S.y-pl.jh/2-2;
+    // folded lanes: between visible strands they sit on the step; past the join the tip row is Everything, so the
+    // route goes straight up into it and the folds are a short tidy row beside that stub (no sweep across the map)
+    var pts=[];
+    if(!up&&skip>0){
+      curve(ctx,xj,y1,xj,tipY,0.9*al,true);
+      var dir=xj+18+10*(skip-1)+4<=GX1?1:-1;
+      for(var sk=1;sk<=skip;sk++) pts.push({x:xj+dir*(18+10*(sk-1)),y:(y1+tipY)/2});
+    } else {
+      curve(ctx,xj,y1,ux,uy,0.9*al,skip>0);
+      for(var sk=1;sk<=skip;sk++) pts.push(bezPt(xj,y1,ux,uy,sk/(skip+1)));
+    }
+    pts.forEach(function(pt,j){
+      var lk=S.q+j+1, Lk=LANES[lk], jp=jointOf(Lk);
+      MKS.push({x:pt.x,y:pt.y,k:lk,pos:jp,i:Lk.arr[jp],L:Lk});
+      ctx.save(); ctx.globalAlpha=0.9*al; ctx.fillStyle=WALL; ctx.strokeStyle=MUTED; ctx.lineWidth=1;
+      ctx.beginPath(); ctx.arc(pt.x,pt.y,2.6,0,Math.PI*2); ctx.fill(); ctx.stroke(); ctx.restore();
+    });
+    // entry: the photo this strand was forked from, drawn as a dashed echo
+    if(B.entry!=null){
+      var ew=B.EH*P[B.entry].ar;
+      ctx.save(); ctx.globalAlpha=al*0.85; paintPhoto(ctx,B.entry,B.XE,S.y,ew,B.EH,false); ctx.restore();
+      if(B.EH>=10){ ctx.save(); ctx.globalAlpha=al; ctx.strokeStyle=MUTED; ctx.lineWidth=1; ctx.setLineDash([2,2]); ctx.strokeRect(B.XE-ew/2-2.5,S.y-B.EH/2-2.5,ew+5,B.EH+5); ctx.restore(); }
+      // hovered echo: the photo comes up to full strength, with a solid frame and an underline as junction hover has
+      if(S.q===ECHL&&ECHM>0.01){
+        ctx.save(); ctx.globalAlpha=al*ECHM; ctx.fillStyle=WALL; ctx.fillRect(B.XE-ew/2-4,S.y-B.EH/2-4,ew+8,B.EH+8); ctx.restore();
+        ctx.save(); ctx.globalAlpha=al*ECHM; paintPhoto(ctx,B.entry,B.XE,S.y,ew,B.EH,true); ctx.restore();
+        ctx.save(); ctx.globalAlpha=al*ECHM; ctx.strokeStyle=INK; ctx.lineWidth=1; ctx.strokeRect(B.XE-ew/2-3,S.y-B.EH/2-3,ew+6,B.EH+6);
+        ctx.fillStyle=INK; ctx.fillRect(B.XE-ew/2,S.y+B.EH/2+5,ew,1.5); ctx.restore();
+      }
+    }
+    // items: the road past the junction fades; magnified dots show in full
+    var idx=[];
+    for(i=0;i<B.list.length;i++){
+      if(pl.x[i]<B.minX-pl.w[i]/2||pl.x[i]>GX1+pl.w[i]/2) continue;
+      idx.push(i);
+    }
+    idx.sort(function(p1,p2){ return (pl.h[p1]-pl.h[p2])||(p1-p2); });
+    idx.forEach(function(j){
+      var it=B.list[j], fa=it.side>0&&it.dist>1&&pl.h[j]<DOTMIN?Math.max(0.05,0.8*Math.exp(-(it.dist-1)/9)):1;
+      ctx.save(); ctx.globalAlpha=al*fa;
+      paintPhoto(ctx,it.p,pl.x[j],S.y,pl.w[j],pl.h[j],pl.h[j]>=40);
+      ctx.restore();
+    });
+    if(S.st.hov&&B.list.length){
+      var hi=Math.max(0,Math.min(B.list.length-1,S.st.hit));
+      ctx.save(); ctx.globalAlpha=al; ctx.fillStyle=INK; ctx.fillRect(pl.x[hi]-pl.w[hi]/2,S.y+Math.max(pl.h[hi],DOTPX)/2+4,Math.max(pl.w[hi],DOTPX),1.5); ctx.restore();
+    }
+    // the strand that feeds the tip: its junction is framed, so the way back to the tip is visible
+    if(S.q===d-1&&B.JH>=STUBMIN){
+      var jw=pl.w[B.ju];
+      ctx.save(); ctx.globalAlpha=al; ctx.strokeStyle=INK; ctx.lineWidth=1.5; ctx.strokeRect(pl.jx-jw/2-4,S.y-pl.jh/2-4,jw+8,pl.jh+8); ctx.restore();
+    }
+    // stubs: the other forks the junction photo offered (only where the junction is big enough to read)
+    if(B.JH>=STUBMIN){
+      var cs=stubsFor(S.q), jx=pl.jx, by=S.y+pl.jh/2+2, n=cs.length, sl=stubLen(B.JH);
+      cs.forEach(function(c,j){
+        var ex=jx+(j-(n-1)/2)*12, ey=by+sl;
+        ctx.save(); ctx.globalAlpha=al*0.8; ctx.strokeStyle=INK; ctx.lineWidth=1;
+        ctx.setLineDash(c.key.charAt(0)==='g'?[2,2]:[]);
+        ctx.beginPath(); ctx.moveTo(jx,by); ctx.lineTo(ex,ey); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle=INK; ctx.beginPath(); ctx.arc(ex,ey,2,0,Math.PI*2); ctx.fill();
+        ctx.restore();
+        if(al>0.5) STUBS.push({x1:ex-9,x2:ex+9,y1:ey-9,y2:ey+9,q:S.q,i:S.L.arr[S.B.s],key:c.key,c:c});
+      });
+    }
+  });
+  STRANDS.forEach(function(S){
+    var la=S.a*Math.min(1,Math.max(0,(S.B.JH-5)/6));
+    // past the join the tip already reads Everything, so the root strand carries no second copy of that name
+    if(la>0.02&&!(S.q===0&&headOf(curL()).past)) laneLabel(ctx,S.L,S.y,la,S.q>0?LANES[S.q-1].title:null,S.g);
+  });
+  // a hovered skipped-lane marker names its lane in the label style of the strands
+  var mm=MKHOV?MKS.filter(function(m){ return 'm'+m.k===MKHOV; })[0]:null;
+  if(mm){
+    ctx.save(); ctx.font='12px '+SERIF; var nmk=mm.L.title, nkw=ctx.measureText(nmk).width;
+    ctx.font='10.5px '+MONO; var ckw=ctx.measureText(NF.format(mm.L.setN)).width, lx3=mm.x+8, tw3=nkw+ckw+10;
+    if(lx3+tw3>GX1) lx3=mm.x-8-tw3;
+    ctx.fillStyle=WALL; ctx.fillRect(lx3-4,mm.y-9,tw3+8,18);
+    ctx.font='12px '+SERIF; ctx.fillStyle=INK; ctx.fillText(nmk,lx3,mm.y+4);
+    ctx.font='10.5px '+MONO; ctx.fillStyle=MUTED; ctx.fillText(NF.format(mm.L.setN),lx3+nkw+8,mm.y+4);
+    ctx.restore();
+  }
+  if(STUBHOV){
+    var c=STUBHOV.c, txt=c.label+'  '+countTxt(c);
+    ctx.save(); ctx.font='12px '+SERIF; var tw=ctx.measureText(txt).width+12;
+    var lx=STUBHOV.x2+6; if(lx+tw>GX1) lx=STUBHOV.x1-6-tw;
+    var ly=STUBHOV.y1-2;
+    ctx.fillStyle=WALL; ctx.fillRect(lx-4,ly-12,tw+8,18);
+    ctx.fillStyle=INK; ctx.fillText(txt,lx,ly+1);
+    ctx.restore();
+  }
+  // the tip: the current lane's entry tick, then its slim row
+  ctx.fillStyle=INK; ctx.fillRect(anchorX(d)-0.5,tipY-4,1,8);
+  drawMain(ctx);
+}
+function schedDraw(){ if(!DRAW) DRAW=requestAnimationFrame(function(){ DRAW=0; drawDesk(); }); }
+// one frame: map height, each row toward its target, hover magnification, then the map and the main lane
+function stepTween(now){
+  TW=0; var dt=Math.min(0.05,Math.max(0,(now-TLAST)/1000)); TLAST=now;
+  var k=1-Math.exp(-dt/0.12), moving=false, T=layoutTargets(), seen=new Set();
+  function ez(v,tg){ var e=tg-v; if(Math.abs(e)>0.05){ moving=true; return v+e*k; } return tg; }
+  MAPC=ez(MAPC,T.MAPH);
+  T.rows.forEach(function(t,L){
+    seen.add(L);
+    var R=RS.get(L);
+    if(!R){ R={c:t.c,jh:t.jh,g:t.g,a:0}; RS.set(L,R); }
+    if(R.a<0.02){ R.c=t.c; R.jh=t.jh; }
+    R.g=t.g; R.c=ez(R.c,t.c); R.jh=ez(R.jh,t.jh); R.a=ez(R.a,1);
+  });
+  RS.forEach(function(R,L){ if(!seen.has(L)){ R.a=ez(R.a,0); if(R.a<=0) RS.delete(L); } });
+  LST.forEach(function(st){
+    var a=(st.hov?1:0)-st.m; if(Math.abs(a)>0.004){ st.m+=a*k; moving=true; } else st.m=st.hov?1:0;
+  });
+  if(ECHQ!=null) ECHL=ECHQ;
+  var ea=(ECHQ!=null?1:0)-ECHM; if(Math.abs(ea)>0.004){ ECHM+=ea*k; moving=true; } else ECHM=ECHQ!=null?1:0;
+  applyMain();
+  if(PTR) updateHover();
+  drawDesk();
+  if(moving) TW=requestAnimationFrame(stepTween);
+}
+function clearHover(){
+  LST.forEach(function(st){ st.hov=false; });
+  if(HOVER&&HOVER.src==='row'){ HOVER=null; schedPanel(); }
+  if(mapEl) mapEl.classList.remove('hov');
+}
+function resetLanesState(){ LST=new Map(); STUBC=new Map(); STUBHOV=null; STUBS=[]; DIVX=[]; MKS=[]; DIVHOV=null; MKHOV=null; ECHQ=null; ECHL=null; ECHM=0; }
+// map open or closed (auto-hide) changed: the tween picks up the new targets
+function reflowMap(){ if(MQ.matches) return; kick(); }
+function afterStructure(){
+  if(MQ.matches){ renderPhone(true); commitHash(); return; }
+  resetLanesState();
+  mountMain(); setMainLane(curL(),mainGeom(MAPC));
+  prepMain(); centreMain(); updatePanel(); commitHash(); kick(); schedDraw();
+}
+function buildDesk(){
+  resetLanesState();
+  $('#lanes').innerHTML=''; MAIN_EL=null; MAIN_L=null;
+  snapRows();
+  mountMain(); setMainLane(curL(),mainGeom(MAPC)); applyMain();
+  prepMain(); centreMain(); updatePanel(); schedDraw(); updateHint();
+}
+
+/* ---------- candidates for the main row (forks along the main lane) ---------- */
+function prepMain(){
+  var L=curL(), keys=new Set(), cands=[];
+  L.arr.slice(0,L.setN).forEach(function(i){ keysOfPhoto(i).forEach(function(k){ keys.add(k); }); });
+  keys.forEach(function(key){
+    var c=candidate(L,key,rankOf(key)); if(!c) return;
+    var first=-1; c.s.arr.forEach(function(j){ var q=L.pos[j]; if(q>=0&&(first<0||q<first)) first=q; });
+    if(first<0) return;
+    c.first=first; cands.push(c);
+  });
+  MAIN_CANDS=mergeExits(cands).sort(function(a,b){ return b.total-a.total||a.first-b.first; }).slice(0,30);
+}
+
+/* ---------- structure: a fork pushes a lane, a return truncates; both are hash changes ---------- */
+function forkFrom(li,i,key){
+  var base=LANES[li];
+  if(!base||!key) return;
+  if(base.path.length>=MAXD) return;
+  if(i!=null&&base.pos[i]<0) return;
+  var L=makeLane(base.path.concat([key]),i,base.path.length?base.rootJ:null);
+  if(!validChild(base,L)) return;
+  LANES.length=li+1;
+  if(i!=null) base.focus=base.pos[i];
+  LANES.push(L); SEL=null; HOVER=null; MORE=false; FMORE=false;
+  afterStructure();
+}
+function returnTo(level,k,selI){
+  var L=LANES[level]; if(!L) return;
+  LANES.length=level+1;
+  L.focus=Math.max(0,Math.min(L.total-1,k));
+  SEL=selI!=null?{L:L,i:selI}:null; HOVER=null; MORE=false; FMORE=false;
+  afterStructure();
+}
+function buildHash(){
+  var parts=[];
+  for(var q=1;q<LANES.length;q++){
+    var L=LANES[q];
+    parts.push(encodeURIComponent(L.path[q-1])+'~'+(L.J!=null?P[L.J].id:''));
+  }
+  var cur=curL(), at=cur.total?'?at='+P[cur.arr[cur.focus]].id:'';
+  return '#/'+parts.join('/')+at;
+}
+function commitHash(){
+  var h=buildHash(); lastHash=h;
+  try{ history.pushState(null,'',h); }catch(e){ location.hash=h; }
+}
+function restore(){
+  var raw=location.hash.replace(/^#\/?/,''), q=raw.indexOf('?');
+  var path=q>=0?raw.slice(0,q):raw, sp=new URLSearchParams(q>=0?raw.slice(q+1):'');
+  var lanes=[makeLane([],null,null)];
+  path.split('/').forEach(function(part){
+    if(!part||lanes.length>MAXD) return;
+    var t=part.lastIndexOf('~'), kp=t>=0?part.slice(0,t):part, jp=t>=0?part.slice(t+1):'', key;
+    try{ key=decodeURIComponent(kp); }catch(e){ return; }
+    if(!setOf(key)) return;
+    var base=lanes[lanes.length-1];
+    if(base.path.indexOf(key)>=0) return;
+    var J=IDX.has(jp)?IDX.get(jp):null;
+    if(base.path.length&&(J==null||base.pos[J]<0)) J=base.arr[base.focus];
+    var L=makeLane(base.path.concat([key]),J,base.path.length?base.rootJ:null);
+    if(!validChild(base,L)) return;
+    if(J!=null) base.focus=base.pos[J];
+    lanes.push(L);
+  });
+  var last=lanes[lanes.length-1], at=sp.get('at');
+  if(at&&IDX.has(at)){ var ai=IDX.get(at); if(last.pos[ai]>=0) last.focus=last.pos[ai]; }
+  return lanes;
+}
+function route(){
+  if(location.hash===lastHash) return;
+  lastHash=location.hash;
+  LANES=restore(); SEL=null; HOVER=null; MORE=false; EMORE=false; PMORE=false; FMORE=false;
+  renderAll();
+}
+function renderAll(){ if(MQ.matches) renderPhone(true); else buildDesk(); }
+
+/* ---------- desk events ---------- */
+var lanesEl=$('#lanes'), panelEl=$('#panel'), mapEl=$('#maphit'), phoneEl=$('#phone'), pboxEl=$('#pbox');
+document.addEventListener('click',function(e){
+  var t=e.target;
+  if(!t.closest||MQ.matches) return;
+  if(t.closest('#lanes')){
+    var f=t.closest('[data-fork]');
+    if(f){ forkFrom(+f.dataset.li, f.dataset.i===''?null:+f.dataset.i, f.dataset.fork); return; }
+    var fig=t.closest('figure[data-k]');
+    if(!fig) return;
+    var L=curL(), k=+fig.dataset.k;
+    SEL={L:L,i:L.arr[k]}; moveFocus(L,k,true); updatePanel();
+    return;
+  }
+  if(t.closest('#panel')){
+    var pf=t.closest('[data-fork]');
+    if(pf){ forkFrom(+pf.dataset.li, +pf.dataset.i, pf.dataset.fork); return; }
+    if(t.closest('[data-more]')){ MORE=true; updatePanel(); }
+  }
+});
+// map: the strand under the pointer grows and drives the panel; a click returns to exactly that photo
+mapEl.addEventListener('pointerdown',function(e){
+  if(MQ.matches||e.button!==0) return;
+  var x=e.clientX, y=e.clientY-HEAD;
+  if(hitBranch(x,y)||stubAt(x,y)) return;
+  if(y>=MRY.y&&y<MRY.y+MAINROW&&x>=GX0-8&&x<=GX1+8){ DRAGGING=true; try{ mapEl.setPointerCapture(e.pointerId); }catch(err){} scrubTo(x); }
+});
+window.addEventListener('pointerup',function(){ DRAGGING=false; });
+mapEl.addEventListener('pointermove',function(e){
+  if(MQ.matches) return;
+  PTR={x:e.clientX,y:e.clientY-HEAD};
+  if(DRAGGING){ scrubTo(PTR.x); return; }
+  updateHover(); kick();
+});
+mapEl.addEventListener('pointerenter',function(e){
+  clearTimeout(closeT);
+  PTR={x:e.clientX,y:e.clientY-HEAD};
+  if(AUTOHIDE&&!MAPOPEN){ MAPOPEN=true; reflowMap(); }
+});
+$('#amap').addEventListener('click',function(){ setAuto(!AUTOHIDE); });
+mapEl.addEventListener('pointerleave',function(){
+  PTR=null;
+  if(AUTOHIDE&&MAPOPEN){ clearTimeout(closeT); closeT=setTimeout(function(){ MAPOPEN=false; reflowMap(); },280); }
+  clearHover(); STUBHOV=null; DIVHOV=null; MKHOV=null; ECHQ=null; schedDraw(); kick();
+});
+// a click lands on exactly the photo the hover showed: both come from hitAt() on the live geometry
+mapEl.addEventListener('click',function(e){
+  if(MQ.matches) return;
+  var t=e.target;
+  if(t.closest&&t.closest('[data-fnote]')){ FMORE=!FMORE; renderNote(); return; }
+  var f=t.closest&&t.closest('[data-fork]');
+  if(f){ forkFrom(+f.dataset.li, +f.dataset.i, f.dataset.fork); return; }
+  var x=e.clientX, y=e.clientY-HEAD;
+  var sh=stubAt(x,y);
+  if(sh){ forkFrom(sh.q, sh.i, sh.key); return; }
+  var mk=markerAt(x,y);
+  if(mk){ returnTo(mk.k,mk.pos,mk.i); return; }
+  var b=hitBranch(x,y);
+  if(b){ forkFrom(b.li,b.i,b.key); return; }
+  var en=entryAt(x,y);
+  if(en){ returnTo(en.q,en.k,en.i); return; }
+  var q=strandAt(y);
+  if(q==null) return;
+  if(x<GX0-4){ returnTo(q,LANES[q].focus,null); return; }
+  var h=hitAt(x,y);
+  if(h) returnTo(h.q,h.k,h.i);
+});
+function scrubTo(x){
+  var L=curL(); if(!L.total) return;
+  var fr=Math.max(0,Math.min(1,(x-GX0)/GW));
+  moveFocus(L,Math.round(fr*(L.total-1)),false);
+}
+lanesEl.addEventListener('mouseover',function(e){
+  var fig=e.target.closest?e.target.closest('figure[data-k]'):null;
+  if(!fig){ if(HOVER&&HOVER.src==='dom'){ HOVER=null; schedPanel(); } return; }
+  var L=curL(), i=L.arr[+fig.dataset.k];
+  if(HOVER&&HOVER.L===L&&HOVER.i===i) return;
+  HOVER={L:L,i:i,src:'dom'}; schedPanel();
+});
+lanesEl.addEventListener('mouseleave',function(){ if(HOVER&&HOVER.src==='dom'){ HOVER=null; schedPanel(); } });
+lanesEl.addEventListener('wheel',function(e){
+  var tr=e.target.closest?e.target.closest('.track'):null;
+  if(!tr||e.ctrlKey) return;
+  e.preventDefault();
+  tr.scrollLeft+=Math.abs(e.deltaY)>Math.abs(e.deltaX)?e.deltaY:e.deltaX;
+},{passive:false});
+document.addEventListener('keydown',function(e){
+  if(MQ.matches) return;
+  var L=curL();
+  if(e.key==='m'||e.key==='M'){ setAuto(!AUTOHIDE); return; }
+  if(e.key==='ArrowRight'){ e.preventDefault(); moveFocus(L,L.focus+1,true); }
+  else if(e.key==='ArrowLeft'){ e.preventDefault(); moveFocus(L,L.focus-1,true); }
+  else if(e.key==='ArrowDown'&&LANES.length>1){
+    e.preventDefault();
+    var par=LANES[LANES.length-2];
+    var jp=L.J!=null?L.J:L.rootJ;
+    var k=(jp!=null&&par.pos[jp]>=0)?par.pos[jp]:par.focus;
+    returnTo(LANES.length-2,k,null);
+  }
+});
+
+/* ---------- phone: vertical main lane; one fisheye strip of the nearest parent; a compact sheet ---------- */
+var PSTRIP=null;
+function renderPhone(toFocus){
+  var L=curL(), d=LANES.length-1, W=innerWidth-36, y=0;
+  L.py=new Float64Array(L.total); L.hk=new Float64Array(L.total);
+  for(var k=0;k<L.total;k++){
+    if(L.markAt.has(k)) y+=34;
+    var p=P[L.arr[k]], h=Math.round(W*p.h/p.w);
+    L.hk[k]=h; L.py[k]=y; y+=h+60;
+  }
+  $('#plead').innerHTML=d===0?leadHtml(true):phHead(L);
+  $('#pbox').innerHTML=''; L.phRend=0;
+  phRender(L,toFocus?L.focus+80:80);
+  L.pTop=$('#pbox').getBoundingClientRect().top+scrollY;
+  if(toFocus) window.scrollTo(0,d===0&&L.focus===0?0:L.pTop+L.py[L.focus]-innerHeight*0.38);
+  renderSheet();
+}
+function phRender(L,upto){
+  upto=Math.min(L.total,upto);
+  if(upto<=L.phRend) return;
+  var html='';
+  for(var k=L.phRend;k<upto;k++){
+    var mi=L.markAt.get(k);
+    if(mi!==undefined){ var m=L.marks[mi]; html+='<div class="pdv'+(m.join?' jo':'')+'"><span>'+esc(m.label)+'</span><i></i>'+(m.join?'':'<b>'+NF.format(m.n)+'</b>')+'</div>'; }
+    var p=P[L.arr[k]];
+    html+='<figure class="pv" data-k="'+k+'"><img src="'+esc(imgUrl(p))+'" width="'+p.w+'" height="'+p.h+'" alt="" loading="lazy" decoding="async" style="height:'+L.hk[k]+'px"><figcaption class="pc">'+esc(p.desc)+'</figcaption></figure>';
+  }
+  $('#pbox').insertAdjacentHTML('beforeend',html);
+  L.phRend=upto;
+}
+function phoneNearest(L){
+  var t=scrollY+innerHeight*0.38-L.pTop;
+  if(t<=0) return 0;
+  var lo=0, hi=L.total-1;
+  while(lo<hi){ var m=(lo+hi+1)>>1; if(L.py[m]<=t) lo=m; else hi=m-1; }
+  return lo;
+}
+// the phone title follows the focus: past the join it reads Everything, flowing on from the lane
+function phHead(L){
+  var H=headOf(L);
+  return '<div class="pttl"><h1>'+esc(H.title)+'</h1><div class="lm">'+NF.format(H.count)+' photographs · '+H.sub+'</div></div>';
+}
+function renderSheet(){
+  var L=curL(), d=LANES.length-1, i=L.arr[L.focus], p=P[i], ex=exitsFor(L,i), h='';
+  if(d>0) $('#plead').innerHTML=phHead(L);
+  h+='<div class="shead"><span>'+esc(posText(L,L.focus))+'</span><span>'+esc(dateLong(p.t))+'</span></div>';
+  if(p.desc&&/[\p{L}\p{N}]/u.test(p.desc)) h+='<p class="pdesc">'+esc(p.desc)+'</p>';
+  if(PMORE&&d>1){
+    h+='<div class="chips">';
+    for(var q=d-2;q>=0;q--) h+='<button class="chip" data-ret="'+q+'" data-k="'+LANES[q].focus+'">'+esc(shorten(LANES[q].title,26))+'<span>'+NF.format(LANES[q].setN)+'</span></button>';
+    h+='</div>';
+  }
+  if(!ex.length) h+='<p class="none">Nothing further to open from this photo.</p>';
+  else {
+    var shown=EMORE?ex:ex.slice(0,ELIM);
+    h+='<div class="chips">'+shown.map(function(c){
+      return '<button class="chip'+(c.key.charAt(0)==='g'?' geo':'')+'" data-fork="'+esc(c.key)+'" data-li="'+d+'" data-i="'+i+'" style="font-size:'+fitWord(c.label,300,15)+'px">'+esc(c.label)+'<span>'+NF.format(c.total)+'</span></button>';
+    }).join('')+(!EMORE&&ex.length>ELIM?'<button class="chip more" data-emore="1">+'+(ex.length-ELIM)+' more</button>':'')+'</div>';
+  }
+  $('#psheet').innerHTML=h;
+  renderStrip();
+  updateHint();
+}
+// the nearest parent as one fisheye strip (peak 56 at the joint, dots at the edges)
+function renderStrip(){
+  var s=$('#pstrip'), d=LANES.length-1, L=curL();
+  if(d<1){ s.innerHTML=''; PSTRIP=null; return; }
+  var par=LANES[d-1];
+  s.innerHTML='<div class="pslab"><span>Parent · tap to return</span><b>'+esc(shorten(par.title,26))+' · '+NF.format(par.setN)+'</b></div>'+
+    '<canvas class="pcv" id="pcv"></canvas>'+(d>1?'<button class="pmore" data-more="1">'+(d-1)+' earlier</button>':'');
+  PSTRIP={rs:{L:par,fx:jointOf(par),cx:0,peak:56,gx0:4,gx1:0,items:[],byK:new Map()},d:d-1,L:L};
+  drawStrip();
+}
+function drawStrip(){
+  if(!PSTRIP||!MQ.matches) return;
+  var cv=$('#pcv'); if(!cv) return;
+  var rs=PSTRIP.rs, par=rs.L, L=PSTRIP.L, W=cv.clientWidth||(innerWidth-36), H=cv.clientHeight||76, dpr=window.devicePixelRatio||1;
+  cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr);
+  var ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,W,H);
+  rs.cx=W/2; rs.gx1=W-4;
+  layoutRow(rs);
+  rs.items.forEach(function(it){ drawPhoto(ctx,par,it,H/2); });
+  var jp=L.J!=null?L.J:L.rootJ, jit=jp!=null?rs.byK.get(par.pos[jp]):null;
+  if(jit){ ctx.fillStyle=INK; ctx.fillRect(jit.x-0.5,H/2-jit.h/2-8,1,6); }
+}
+$('#pstrip').addEventListener('click',function(e){
+  var t=e.target;
+  if(t.closest&&t.closest('[data-more]')){ PMORE=!PMORE; renderSheet(); return; }
+  var cv=t.closest&&t.closest('#pcv');
+  if(cv&&PSTRIP){ var r=cv.getBoundingClientRect(), it=nearestItem(PSTRIP.rs,e.clientX-r.left); if(it) returnTo(PSTRIP.d,it.k,null); }
+});
+phoneEl.addEventListener('click',function(e){
+  var t=e.target;
+  if(!t.closest) return;
+  var pk=t.closest('[data-fork]');
+  if(pk){ forkFrom(+pk.dataset.li, pk.dataset.i===''?null:+pk.dataset.i, pk.dataset.fork); return; }
+  var rt=t.closest('[data-ret]');
+  if(rt){ returnTo(+rt.dataset.ret,+rt.dataset.k,null); return; }
+  if(t.closest('[data-emore]')){ EMORE=true; renderSheet(); return; }
+  var pf2=t.closest('figure[data-k]');
+  if(pf2){
+    var PL=curL(), pk2=+pf2.dataset.k;
+    PL.focus=pk2;
+    window.scrollTo({top:PL.pTop+PL.py[pk2]-innerHeight*0.38,behavior:'smooth'});
+    renderSheet(); schedHash();
+  }
+});
+var phRaf=0;
+window.addEventListener('scroll',function(){
+  if(!MQ.matches||phRaf) return;
+  phRaf=requestAnimationFrame(function(){
+    phRaf=0;
+    var L=curL(); if(!L.py||!L.total) return;
+    var k=phoneNearest(L);
+    if(k+40>L.phRend) phRender(L,k+120);
+    if(k!==L.focus){ L.focus=k; renderSheet(); schedHash(); }
+  });
+},{passive:true});
+var rz=0;
+window.addEventListener('resize',function(){ clearTimeout(rz); rz=setTimeout(function(){ setScale(); renderAll(); },150); });
+window.addEventListener('hashchange',route);
+window.addEventListener('popstate',route);
+LANES=restore();
+$('#amap').textContent='Thumbnails · '+(AUTOHIDE?'auto-hide':'shown');
+renderAll();
+
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,307 @@
+// Unit tests for site/route-hit.js: Route's single hit test over the map model (hover and click alike).
+// Run: node --test tests/test_route_hit.js
+
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { buildRouteData } from "../site/route-data.js";
+import { restoreLanes } from "../site/route-hash.js";
+import { mapModel } from "../site/route-geometry.js";
+import { hitTest, panelTarget, returnTarget, cursorFor, scrubAt } from "../site/route-hit.js";
+
+// n-th photo listed (1-based) is created 86400 s before the previous one.
+const at = (n) => 1765000000 - 86400 * (n - 1);
+
+function api(n, id, extra) {
+  return {
+    id,
+    url: `/images/${id}.jpg`,
+    thumb: `/thumbs/${id}.jpg`,
+    width: 1500,
+    height: 1000,
+    tags: [],
+    createdAt: at(n),
+    ...extra,
+  };
+}
+
+// Fixture F (spec Interfaces, Fixtures), newest first.
+const F = [
+  api(1, "p1", { tags: ["alps"], collectionId: "c1", latitude: 47.2692, longitude: 11.4041, description: "Hut at dawn #alps" }),
+  api(2, "p2", { tags: ["alps", "snow"], latitude: 47.27, longitude: 11.405 }),
+  api(3, "p3", { tags: ["snow"] }),
+  api(4, "p4", { tags: ["alps"], collectionId: "c1" }),
+  api(5, "p5", { tags: ["city"] }),
+  api(6, "p6", { tags: ["snow", "city"] }),
+];
+const CATALOG = { collections: [{ id: "c1", title: "alpine journal" }] };
+const D = buildRouteData(F, CATALOG);
+const idx = (id) => D.idx.get(id);
+
+const build = (hash, visible) => mapModel({ D, lanes: restoreLanes(D, hash), visible, open: true, vw: 1440, vh: 900 });
+const buildM2a = () => build("/r/t%3Aalps~p2/t%3Asnow~p2?at=p1", [0, 1]);
+const buildM2b = () => build("/r/t%3Aalps~p2/t%3Asnow~p2?at=p3", [0]);
+const buildM3 = () => build("/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6?at=p6", [0, 2]);
+
+// Exact key set; numbers within eps, everything else strictly.
+function hitIs(actual, expected, eps = 0.01) {
+  assert.ok(actual && typeof actual === "object", `expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+  assert.deepEqual(Object.keys(actual).sort(), Object.keys(expected).sort(), `keys of ${JSON.stringify(actual)}`);
+  for (const key of Object.keys(expected)) {
+    if (typeof expected[key] === "number") {
+      assert.equal(typeof actual[key], "number", `${key} in ${JSON.stringify(actual)}`);
+      assert.ok(Math.abs(actual[key] - expected[key]) <= eps, `${key}: expected ${expected[key]}, got ${actual[key]}`);
+    } else {
+      assert.equal(actual[key], expected[key], key);
+    }
+  }
+}
+
+test("1. a click on a strand photo returns to that photo, and hover describes it against its lane", () => {
+  const M = buildM2a();
+  const hit = hitTest(M, 883, 737);
+  hitIs(hit, { kind: "photo", strand: 1, lane: 1, k: 2, i: idx("p4") });
+  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 1, k: 2 });
+  assert.deepEqual(panelTarget(hit), { lane: 1, i: idx("p4") });
+  assert.equal(cursorFor(hit), "pointer");
+});
+
+test("2. a strand row hit needs the pointer near its row; the tip row is no strand", () => {
+  const M = buildM2a();
+  const hit = hitTest(M, 854, 737);
+  hitIs(hit, { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 1, k: 1 });
+  // 19 px from the Alps row and 19.5 px from the Everything row, beyond max(6, 30 / 2).
+  assert.equal(hitTest(M, 854, 756), null);
+  // Inside the tip row, no divider tick within 6 px.
+  assert.equal(hitTest(M, 854, 700), null);
+});
+
+test("3. the entry echo returns to the parent lane at the fork photo", () => {
+  const M = buildM2a();
+  const hit = hitTest(M, 496, 737);
+  hitIs(hit, { kind: "echo", strand: 1, lane: 0, k: 1, i: idx("p2") });
+  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 0, k: 1 });
+  assert.deepEqual(panelTarget(hit), { lane: 0, i: idx("p2") });
+  assert.equal(cursorFor(hit), "pointer");
+});
+
+test("4. a fold marker returns to and describes the photo where the next lane forked; the nearest marker wins", () => {
+  const M3 = buildM3();
+  const hit = hitTest(M3, 534, 766);
+  hitIs(hit, { kind: "marker", lane: 1, k: 0, i: idx("p2"), x: 533.5, y: 767 });
+  assert.deepEqual(panelTarget(hit), { lane: 1, i: idx("p2") });
+  assert.deepEqual(returnTarget(M3.lanes, hit), { lane: 1, k: 0 });
+  assert.equal(cursorFor(hit), "pointer");
+
+  const M2b = buildM2b();
+  const hit2 = hitTest(M2b, 515, 742);
+  assert.ok(hit2, "marker of the folded Alps lane");
+  assert.equal(hit2.kind, "marker");
+  assert.equal(hit2.lane, 1);
+  assert.equal(hit2.k, 0);
+  assert.equal(hit2.i, idx("p2"));
+
+  M3.markers.push({ x: 540, y: 767, lane: 2, k: 2, i: idx("p6") });
+  const a = hitTest(M3, 536, 767);
+  assert.ok(a, "two markers in range, 536");
+  assert.equal(a.kind, "marker");
+  assert.equal(a.lane, 1);
+  const b = hitTest(M3, 538, 767);
+  assert.ok(b, "two markers in range, 538");
+  assert.equal(b.kind, "marker");
+  assert.equal(b.lane, 2);
+});
+
+test("5. a divider tick hits nothing the panel or a return can use; a fold marker wins over it", () => {
+  const M = buildM2a();
+  const tick = hitTest(M, 378, 670);
+  hitIs(tick, { kind: "tick", mi: 1 });
+  assert.equal(panelTarget(tick), null);
+  assert.equal(returnTarget(M.lanes, tick), null);
+  assert.equal(cursorFor(tick), "default");
+
+  M.markers.push({ x: 376, y: 670, lane: 0, k: 1, i: idx("p2") });
+  hitIs(hitTest(M, 378, 670), { kind: "marker", lane: 0, k: 1, i: idx("p2"), x: 376, y: 670 });
+});
+
+test("6. an entry echo wins over a strand photo under it", () => {
+  const M = buildM2a();
+  M.strands[0].layout.XE = 883; // the Alps echo moved onto p4
+  hitIs(hitTest(M, 883, 737), { kind: "echo", strand: 1, lane: 0, k: 1, i: idx("p2") });
+});
+
+test("7. the strand's left gutter returns to its lane's focus; hover shows nothing; between gutter and items is empty", () => {
+  const M = buildM2a();
+  const hit = hitTest(M, 100, 737);
+  hitIs(hit, { kind: "gutter", lane: 1 });
+  assert.equal(panelTarget(hit), null);
+  assert.equal(cursorFor(hit), "default");
+  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 1, k: 0 });
+  // Between gx0 - 4 and minX (512.4), and past gx1.
+  assert.equal(hitTest(M, 300, 737), null);
+  assert.equal(hitTest(M, 1100, 737), null);
+});
+
+test("7b. a gutter click returns to the strand lane's own focus, not position 0", () => {
+  const M = buildM2a();
+  assert.deepEqual(M.lanes.map((l) => l.focus), [1, 0, 3]); // Everything is focused at 1, Alps at 0
+  const hit = hitTest(M, 100, 775);
+  hitIs(hit, { kind: "gutter", lane: 0 });
+  assert.equal(panelTarget(hit), null);
+  assert.equal(cursorFor(hit), "default");
+  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 0, k: 1 });
+});
+
+test("7c. the gutter ends 4 px left of gx0", () => {
+  const M = buildM2a();
+  hitIs(hitTest(M, 191, 737), { kind: "gutter", lane: 1 });
+  assert.equal(hitTest(M, 192, 737), null);
+});
+
+test("10. no hit (the common hover) gives no panel, no return and the default cursor", () => {
+  const M = buildM2a();
+  const hit = hitTest(M, 854, 756);
+  assert.equal(hit, null);
+  assert.equal(panelTarget(hit), null);
+  assert.equal(returnTarget(M.lanes, hit), null);
+  assert.equal(cursorFor(hit), "default");
+});
+
+test("11. a fold marker needs the pointer within 7 px in both directions", () => {
+  const M3 = buildM3(); // marker at (533.5, 767)
+  const isMarker = (x, y) => hitTest(M3, x, y)?.kind === "marker";
+  assert.ok(isMarker(540, 767), "6.5 px right");
+  assert.ok(isMarker(527, 767), "6.5 px left");
+  assert.ok(isMarker(534, 773), "6 px below");
+  assert.ok(isMarker(534, 761), "6 px above");
+  assert.ok(!isMarker(541, 767), "7.5 px right");
+  assert.ok(!isMarker(526, 767), "7.5 px left");
+  assert.ok(!isMarker(534, 774.5), "7.5 px below");
+  assert.ok(!isMarker(534, 759.5), "7.5 px above");
+  assert.ok(!isMarker(534, 790), "far below, same x");
+});
+
+test("12. a divider tick needs the pointer within 6 px; the nearest tick wins", () => {
+  const M = buildM2a(); // tick mi 1 at x 376
+  hitIs(hitTest(M, 381, 670), { kind: "tick", mi: 1 });
+  assert.equal(hitTest(M, 383, 670), null);
+  assert.equal(hitTest(M, 369, 670), null);
+  M.ticks.push({ mi: 9, x: 381, join: false, label: "x", n: 1, maxW: 10 });
+  hitIs(hitTest(M, 377, 670), { kind: "tick", mi: 1 });
+  hitIs(hitTest(M, 379, 670), { kind: "tick", mi: 9 });
+});
+
+test("13. an entry echo needs the pointer within its box plus 3 px", () => {
+  const M = buildM2a(); // echo at XE 496, strand y 737, EH 26 (half width 19.5 for a 3:2 photo)
+  const isEcho = (x, y) => hitTest(M, x, y)?.kind === "echo";
+  assert.ok(isEcho(474, 737), "22 px left");
+  assert.ok(isEcho(518, 737), "22 px right");
+  assert.ok(isEcho(496, 753), "16 px below");
+  assert.ok(isEcho(496, 721), "16 px above");
+  assert.equal(hitTest(M, 473, 737), null, "23 px left, left of the first photo");
+  assert.equal(hitTest(M, 496, 754), null, "17 px below, outside the strand row");
+  assert.ok(!isEcho(496, 719), "18 px above");
+});
+
+test("8. scrubAt maps the tip row to a position of the current lane", () => {
+  const M = buildM2a(); // current lane Snow, 6 positions, top 652, mainRow 56
+  assert.equal(scrubAt(M, 556, 680), 2);
+  assert.equal(scrubAt(M, 1103, 680), 5);
+  assert.equal(scrubAt(M, 188, 680), 0);
+  assert.equal(scrubAt(M, 1105, 680), null);
+  assert.equal(scrubAt(M, 556, 708), null);
+  assert.equal(scrubAt(M, 556, 651), null);
+});
+
+test("8b. scrubAt rounds to the nearest position and its left edge is gx0 - 8", () => {
+  const M = buildM2a(); // 6 positions, gx0 196, gw 900
+  assert.equal(scrubAt(M, 500, 680), 2, "1.69 rounds up");
+  assert.equal(scrubAt(M, 400, 680), 1, "1.13 rounds down");
+  assert.equal(scrubAt(M, 187, 680), null, "9 px left of gx0");
+  assert.equal(scrubAt(M, 188, 680), 0, "8 px left of gx0");
+});
+
+test("14. an entry echo whose photo is not in the parent lane is not hit", () => {
+  const M = buildM2a();
+  hitIs(hitTest(M, 496, 737), { kind: "echo", strand: 1, lane: 0, k: 1, i: idx("p2") });
+  const parent = M.lanes[0];
+  M.lanes[0] = { ...parent, arr: parent.arr.filter((i) => i !== idx("p2")) };
+  assert.equal(hitTest(M, 496, 737), null);
+});
+
+test("15. a model without strands has no strand row to hit", () => {
+  const M = build("/r/t%3Aalps~p2/t%3Asnow~p2?at=p1", []);
+  assert.equal(M.strands.length, 0);
+  assert.equal(hitTest(M, 500, M.top + M.sc.mainRow + 5), null);
+  assert.equal(hitTest(M, 100, M.top + M.sc.mainRow + 5), null);
+});
+
+test("16. the strand row reach shrinks to half the gap to the next strand (closed map, rows 12 px apart)", () => {
+  const M = mapModel({ D, lanes: restoreLanes(D, "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1"), visible: [0, 1], open: false, vw: 1440, vh: 900 });
+  assert.equal(M.strands.length, 2);
+  const [alps, all] = M.strands;
+  assert.ok(Math.abs(all.y - alps.y - 12) < 0.01, "rows 12 px apart");
+  assert.ok(alps.layout.items.length > 0 && all.layout.items.length > 0, "both rows have items");
+  const x = all.layout.items[0].x;
+  const hit = hitTest(M, x, all.y + 6);
+  assert.ok(hit && hit.kind === "photo" && hit.lane === 0, "6 px below the bottom row hits it");
+  assert.equal(hitTest(M, x, all.y + 7), null, "7 px below the bottom row is beyond the reach");
+  assert.equal(hitTest(M, x, all.y + 10), null, "10 px below would hit if the reach were the 15 px cap");
+});
+
+test("9. hover and click agree: every hit's panel photo is the photo its return lands on", () => {
+  const M = buildM3();
+  const lanes = M.lanes;
+  let markers = 0;
+  let echoes = 0;
+  let photos = 0;
+  let checked = 0;
+  for (let y = 663; y <= 816; y++) {
+    for (let x = 0; x <= 1440; x++) {
+      const hit = hitTest(M, x, y);
+      if (!hit) continue;
+      if (hit.kind === "marker") markers++;
+      else if (hit.kind === "echo") echoes++;
+      else if (hit.kind === "photo") photos++;
+      const p = panelTarget(hit);
+      if (!p) continue;
+      const r = returnTarget(lanes, hit);
+      assert.ok(r, `return target at (${x}, ${y}) for ${hit.kind}`);
+      assert.equal(r.lane, p.lane, `lane at (${x}, ${y})`);
+      assert.equal(lanes[r.lane].arr[r.k], p.i, `photo at (${x}, ${y})`);
+      checked++;
+    }
+  }
+  assert.ok(markers > 0, "a marker hit occurs");
+  assert.ok(echoes > 0, "an echo hit occurs");
+  assert.ok(photos > 0, "a photo hit occurs");
+  assert.ok(checked > 0, "panel targets were compared");
+});
+
+// Fixture F with the fork photo p2 (the Alps strand's entry echo) given its own size.
+function buildEntryAr(width, height) {
+  const data = buildRouteData(F.map((p) => (p.id === "p2" ? { ...p, width, height } : p)), CATALOG);
+  const hash = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1";
+  return mapModel({ D: data, lanes: restoreLanes(data, hash), visible: [0, 1], open: true, vw: 1440, vh: 900 });
+}
+
+test("17. an entry echo's hit box is as wide as its own photo: narrow for a portrait, wide for a panorama", () => {
+  // echo at XE 496, strand y 737, EH 26: a 2:3 photo is 17.33 wide (hit half width 11.67), a 3:1 photo 78 wide (42)
+  const portrait = buildEntryAr(1000, 1500);
+  assert.equal(portrait.strands[0].layout.XE, 496);
+  const isEcho = (M, x) => hitTest(M, x, 737)?.kind === "echo";
+  assert.ok(isEcho(portrait, 496 + 11), "portrait: 11 px right is inside");
+  assert.ok(isEcho(portrait, 496 - 11), "portrait: 11 px left is inside");
+  assert.ok(!isEcho(portrait, 496 + 13), "portrait: 13 px right is outside (a 3:2 box would reach 22.5)");
+  assert.ok(!isEcho(portrait, 496 - 13), "portrait: 13 px left is outside");
+  assert.ok(!isEcho(portrait, 496 + 20), "portrait: 20 px right is outside");
+
+  const pano = buildEntryAr(3000, 1000);
+  assert.ok(isEcho(pano, 496 + 41), "panorama: 41 px right is inside (a 3:2 box stops at 22.5)");
+  assert.ok(isEcho(pano, 496 - 41), "panorama: 41 px left is inside");
+  assert.ok(isEcho(pano, 496 + 30), "panorama: 30 px right is inside");
+  assert.ok(!isEcho(pano, 496 + 43), "panorama: 43 px right is outside");
+  assert.ok(!isEcho(pano, 496 - 43), "panorama: 43 px left is outside");
+  hitIs(hitTest(pano, 496 + 41, 737), { kind: "echo", strand: 1, lane: 0, k: 1, i: pano.lanes[0].arr[1] });
+});

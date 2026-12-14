@@ -71,6 +71,7 @@ test("R1: index.html uses plain <body>, Home nav label, loading state, and omits
   assert.equal(html.includes('id="spatial-viewport"'), false);
   assert.equal(html.includes('id="spatial-hud"'), false);
   assert.match(html, /<a href="#\/" data-route="\/">Home<\/a>/);
+  assert.ok(html.includes('<a href="#/" data-route="/">Home</a>\n      <a href="#/stream" data-route="/stream">Stream</a>'));
   assert.ok(html.includes('<section class="loading"><p>Loading photos…</p></section>'));
   assert.ok(html.includes('<a href="/admin/">Admin Portal</a>'));
   assert.ok(html.includes('id="menu-admin-link"'));
@@ -83,6 +84,7 @@ test("R11: spatialHome flag defaults to false and app.js gates #/spatial behind 
   assert.ok(appJs.includes('hash === "/spatial" && Flags.isEnabled("spatialHome")'));
   assert.ok(appJs.includes("return renderSpatial();"));
   assert.ok(appJs.includes("return renderHome();"));
+  assert.ok(appJs.includes('if (hash === "/stream") return renderHome("/stream");'));
 });
 
 // ---------------------------------------------------------------------------

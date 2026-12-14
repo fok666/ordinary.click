@@ -1040,7 +1040,7 @@ test("Visitor Read-only: dragDropUpload flag is gone and the flag set is exactly
     assert.equal(Flags.isEnabled("dragDropUpload"), false);
     assert.deepEqual(Object.keys(Flags.getDefinitions()).sort(), [
       "blurredLightbox", "contextHelp", "customLayouts", "customThemes", "favorites", "instantSearch",
-      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "spatialHome", "tagCloud",
+      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "routeHome", "spatialHome", "tagCloud",
     ]);
     assert.equal(Flags.isEnabled("spatialHome"), false);
   } finally {
