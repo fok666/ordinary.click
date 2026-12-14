@@ -48,3 +48,6 @@ assets
 .cachebro
 plan.md
 TODO.md
+
+# Local dev server data (archive zips, index JSON)
+.dev-data/

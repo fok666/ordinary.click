@@ -11,6 +11,7 @@ echo "=== 1. API Handler Tests (lambda/api) ==="
 python3 tests/test_api_handler.py
 python3 tests/test_api_admin.py
 python3 tests/test_ig_archive.py
+python3 tests/test_api_ig_routes.py
 
 echo ""
 echo "=== 2. Processor Lambda Tests (lambda/processor) ==="

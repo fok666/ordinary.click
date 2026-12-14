@@ -6,8 +6,10 @@ everything else are never read. See docs/specs/admin-ig-import.md.
 
 Store port: head(key) -> int | None, read(key, start, length) -> bytes,
 put(key, data, content_type), exists(key), delete_many(keys), list_keys(prefix).
-Catalog port (used here): get_archive(id), save_archive(item), list_zips(id).
-save_archive updates only the attributes in item (besides id), conditional on the archive
+Catalog port (used here): get_archive(id), save_archive(item), list_archives(),
+create_archive(item), delete_archive_items(id), put_zip(archiveId, zipItem) -> bool
+(conditional on the zip being new), list_zips(id). Archive items carry "id"; zip items
+carry "zipId", "name", "size", "createdAt". save_archive updates only the attributes in item (besides id), conditional on the archive
 still existing (UpdateItem with attribute_exists(sk)), and returns False if it is gone.
 """
 
@@ -18,6 +20,7 @@ import json
 import logging
 import math
 import re
+import secrets
 import struct
 import time
 import unicodedata
@@ -30,6 +33,10 @@ MAX_HTML_BYTES = 20 * 1024 * 1024  # 20 MiB decompressed
 MAX_MEDIA_BYTES = 25 * 1024 * 1024  # same as handler.MAX_UPLOAD_BYTES
 INDEX_DEADLINE_SECONDS = 20
 MAX_CAPTION = 2000
+MAX_ZIP_BYTES = 5368709120  # 5 GiB
+MAX_ZIPS = 50
+MAX_ARCHIVE_NAME = 120
+ZIP_PRESIGN_SECONDS = 604800  # 7 days, the SigV4 maximum (spec D2)
 
 _HTML_RE = re.compile(r"^(?:[^/]+/)?your_instagram_activity/media/(posts_(\d{1,2})|archived_posts|posts)\.html$")
 POSTS_ALL = "posts.html"  # 2026-07 export: read last, fills gaps only (spec, posts.html)
@@ -37,6 +44,8 @@ _MEDIA_RE = re.compile(r"(?:^|/)(media/(?:posts|archived_posts)/[A-Za-z0-9_./-]+
 _MEDIA_ID_RE = re.compile(r"(?:^|_)(\d{6,25})\.(?:webp|jpe?g|png)$", re.IGNORECASE)
 _COORD_RE = re.compile(r"^-?\d{1,3}(?:\.\d+)?$")
 _DATE_RE = re.compile(r"^([A-Za-z]{3})[A-Za-z]* (\d{1,2}), (\d{4}) (\d{1,2}):(\d{2}) ?([AaPp][Mm])$")
+_ID_RE = re.compile(r"[0-9a-f]{32}")  # archiveId and zipId, used with fullmatch
+_ZIP_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,120}\.zip")
 _MONTHS = {m: i for i, m in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
 
@@ -474,3 +483,128 @@ def run_index(store, catalog, archive_id, clock=time.monotonic, now=time.time):
              archive_id, len(zips), doc["postCount"], doc["unresolved"])
     return 200, {"written": True, "postCount": doc["postCount"], "unresolved": doc["unresolved"],
                  "indexedAt": indexed_at, "zips": results, "warnings": doc["warnings"]}
+
+
+# ---------------------------------------------------------------------------
+# Archive routes (/api/admin/archives/...), shared by the Lambda and the dev server.
+# Each returns (status, body). Logs carry ids and counts only (D14).
+# ---------------------------------------------------------------------------
+
+def _err(status, message):
+    return status, {"error": message}
+
+
+def route(store, catalog, method, rest, body, presign, now=time.time):
+    """Dispatch an archive route. rest: path parts after "archives" (already unquoted).
+
+    presign(key, size) -> {"url", "fields"} makes the upload target for one zip.
+    """
+    if not isinstance(body, dict):
+        return _err(400, "invalid body")
+    if not rest:
+        if method == "GET":
+            return list_archives(catalog)
+        if method == "POST":
+            return create_archive(catalog, body, now)
+        return _err(404, "not found")
+    archive_id, tail = rest[0], rest[1:]
+    if not _ID_RE.fullmatch(archive_id):
+        return _err(400, "invalid archive id")
+    if method == "DELETE" and not tail:
+        return delete_archive(store, catalog, archive_id, body)
+    if method == "POST" and tail == ["zips"]:
+        return request_zip(catalog, archive_id, body, presign)
+    if method == "POST" and len(tail) == 3 and tail[0] == "zips" and tail[2] == "complete":
+        return complete_zip(store, catalog, archive_id, tail[1], body, now)
+    if method == "POST" and tail == ["index"]:
+        return run_index(store, catalog, archive_id)
+    return _err(404, "not found")
+
+
+def _zip_fields(body):
+    """(name, size) from a zip request body, or None. Booleans and floats are not sizes."""
+    name, size = body.get("name"), body.get("size")
+    if not isinstance(name, str) or not _ZIP_NAME_RE.fullmatch(name):
+        return None
+    if type(size) is not int or not 1 <= size <= MAX_ZIP_BYTES:
+        return None
+    return name, size
+
+
+def create_archive(catalog, body, now):
+    name = body.get("name")
+    name = name.strip() if isinstance(name, str) else ""
+    if not 1 <= len(name) <= MAX_ARCHIVE_NAME:
+        return _err(400, "name must be 1 to 120 characters")
+    archive_id = secrets.token_hex(16)
+    catalog.create_archive({"id": archive_id, "name": name, "createdAt": int(now())})
+    LOG.info("ig archive %s created", archive_id)
+    return 201, {"id": archive_id, "name": name}
+
+
+def list_archives(catalog):
+    items = sorted(catalog.list_archives(), key=lambda a: (-int(a.get("createdAt") or 0), a["id"]))
+    return 200, {"archives": [{"id": a["id"], "name": a["name"], "zipCount": len(catalog.list_zips(a["id"])),
+                               "postCount": a.get("postCount"), "indexedAt": a.get("indexedAt")}
+                              for a in items]}
+
+
+def request_zip(catalog, archive_id, body, presign):
+    fields = _zip_fields(body)
+    if not fields:
+        return _err(400, "invalid zip name or size")
+    if not catalog.get_archive(archive_id):
+        return _err(404, "archive not found")
+    # A count, not a lock: two parallel presigns can pass at 49 (accepted, spec D7).
+    if len(catalog.list_zips(archive_id)) >= MAX_ZIPS:
+        return _err(409, "zip limit reached")
+    zip_id = secrets.token_hex(16)
+    key = zip_key(archive_id, zip_id)
+    post = presign(key, fields[1])
+    return 200, {"zipId": zip_id, "key": key, "url": post["url"], "fields": post["fields"]}
+
+
+def complete_zip(store, catalog, archive_id, zip_id, body, now):
+    """Record an uploaded zip once (R2, D13). The same file added twice is a duplicate."""
+    if not _ID_RE.fullmatch(zip_id):
+        return _err(400, "invalid zip id")
+    fields = _zip_fields(body)
+    if not fields:
+        return _err(400, "invalid zip name or size")
+    if not catalog.get_archive(archive_id):
+        return _err(404, "archive not found")
+    name, size = fields
+    key = zip_key(archive_id, zip_id)
+    actual = store.head(key)
+    if actual is None:
+        return _err(404, "zip not uploaded")
+    if actual != size:
+        return _err(400, "zip size mismatch")
+    result = {"zipId": zip_id, "name": name, "size": size, "duplicate": False}
+    recorded = catalog.list_zips(archive_id)
+    if any(z["zipId"] == zip_id for z in recorded):
+        return 200, result  # retried complete
+    if any(z["name"] == name and int(z["size"]) == size for z in recorded):
+        store.delete_many([key])  # same file added again: keep the first copy only
+        LOG.info("ig archive %s: zip %s is a duplicate, deleted", archive_id, zip_id)
+        return 200, dict(result, duplicate=True)
+    # False means a parallel complete of this same zip recorded it first: same outcome.
+    catalog.put_zip(archive_id, {"zipId": zip_id, "name": name, "size": size, "createdAt": int(now())})
+    LOG.info("ig archive %s: zip %s recorded", archive_id, zip_id)
+    return 200, result
+
+
+def delete_archive(store, catalog, archive_id, body):
+    """Delete the archive's objects, then its items. PHOTO, IGMEDIA and originals/ stay (R1)."""
+    archive = catalog.get_archive(archive_id)
+    if not archive:
+        return _err(404, "archive not found")
+    confirm = body.get("confirm")
+    if not isinstance(confirm, str) or confirm != archive["name"]:
+        return _err(400, "confirm must equal the archive name")
+    # Objects first: if this fails, the archive is still listed and the delete can be retried.
+    keys = store.list_keys(f"archives/{archive_id}/")
+    store.delete_many(keys)
+    catalog.delete_archive_items(archive_id)
+    LOG.info("ig archive %s deleted, %d objects", archive_id, len(keys))
+    return 200, {"deleted": archive_id}

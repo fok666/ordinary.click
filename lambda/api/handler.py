@@ -33,6 +33,9 @@ re-checked here, see `_jwt_claims`):
     POST   /api/admin/collections             -> create a collection
     PUT    /api/admin/collections/<id>        -> update a collection
     DELETE /api/admin/collections/<id>        -> delete a collection (unlinks photos)
+
+Instagram archive routes (/api/admin/archives/...) live in ig_archive.route; this
+module supplies the S3 store and DynamoDB catalog ports and the zip presign.
     PUT    /api/admin/tags/<name>             -> rename a stored tag across all photos
     DELETE /api/admin/tags/<name>             -> remove a stored tag from all photos
 
@@ -40,6 +43,8 @@ DynamoDB layout (single table):
 
     Photo      pk="PHOTO"        sk=<id>            (id = sha256 hex of the bytes)
     Collection pk="COLLECTION"   sk=<collectionId>
+    IG archive pk="IGARCHIVE"    sk=<archiveId>
+    IG zip     pk="IGZIP"        sk=<archiveId>#<zipId>
 
 S3 layout:
 
@@ -69,6 +74,8 @@ import boto3
 from boto3.dynamodb.conditions import Key
 from botocore.config import Config
 
+import ig_archive
+
 LOG = logging.getLogger()
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
@@ -87,6 +94,8 @@ THUMBS_PREFIX = "thumbs/"
 
 PHOTO_PK = "PHOTO"
 COLLECTION_PK = "COLLECTION"
+IGARCHIVE_PK = "IGARCHIVE"
+IGZIP_PK = "IGZIP"
 
 # content-type -> canonical file extension used for the stored object.
 CONTENT_TYPE_EXT = {
@@ -217,11 +226,14 @@ def _clean_description(raw: Any) -> str | None:
 # DynamoDB reads
 # ---------------------------------------------------------------------------
 
-def _query_all(pk: str) -> list[dict]:
+def _query_all(pk: str, sk_prefix: str | None = None) -> list[dict]:
     if not _ddb:
         return []
     items: list[dict] = []
-    kwargs: dict[str, Any] = {"KeyConditionExpression": Key("pk").eq(pk)}
+    cond = Key("pk").eq(pk)
+    if sk_prefix:
+        cond = cond & Key("sk").begins_with(sk_prefix)
+    kwargs: dict[str, Any] = {"KeyConditionExpression": cond}
     while True:
         resp = _ddb.query(**kwargs)
         items.extend(resp.get("Items", []))
@@ -828,6 +840,131 @@ def _delete_tag(name: str) -> dict:
     return _response(200, {"removed": count, "category": old})
 
 
+# --- Instagram archives: ports for ig_archive -------------------------------
+
+def _conditional_failed(exc: Exception) -> bool:
+    return (getattr(exc, "response", None) or {}).get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+
+
+def _plain(item: dict) -> dict:
+    return {k: int(v) if isinstance(v, Decimal) else v for k, v in item.items()}
+
+
+def _archive_out(item: dict) -> dict:
+    out = _plain({k: v for k, v in item.items() if k not in ("pk", "sk")})
+    out["id"] = item["sk"]
+    return out
+
+
+class _S3Store:
+    """Store port over the images bucket (archives/ keys only)."""
+
+    def head(self, key: str) -> int | None:
+        # Listing, not HeadObject: no error branch for a missing key (ListImages grant).
+        resp = _s3.list_objects_v2(Bucket=BUCKET, Prefix=key, MaxKeys=1)
+        for obj in resp.get("Contents") or []:
+            if obj["Key"] == key:
+                return int(obj["Size"])
+        return None
+
+    def read(self, key: str, start: int, length: int) -> bytes:
+        if length <= 0:
+            return b""
+        resp = _s3.get_object(Bucket=BUCKET, Key=key, Range=f"bytes={start}-{start + length - 1}")
+        return resp["Body"].read()
+
+    def put(self, key: str, data: bytes, content_type: str) -> None:
+        _s3.put_object(Bucket=BUCKET, Key=key, Body=data, ContentType=content_type)
+
+    def exists(self, key: str) -> bool:
+        return self.head(key) is not None
+
+    def delete_many(self, keys) -> None:
+        keys = list(keys)
+        for i in range(0, len(keys), 1000):
+            resp = _s3.delete_objects(Bucket=BUCKET, Delete={
+                "Objects": [{"Key": k} for k in keys[i:i + 1000]], "Quiet": True})
+            if resp.get("Errors"):
+                raise RuntimeError(f"{len(resp['Errors'])} objects not deleted")
+
+    def list_keys(self, prefix: str) -> list[str]:
+        keys: list[str] = []
+        kwargs: dict[str, Any] = {"Bucket": BUCKET, "Prefix": prefix}
+        while True:
+            resp = _s3.list_objects_v2(**kwargs)
+            keys += [o["Key"] for o in resp.get("Contents") or []]
+            if not resp.get("IsTruncated"):
+                return keys
+            kwargs["ContinuationToken"] = resp["NextContinuationToken"]
+
+
+class _DdbCatalog:
+    """Catalog port over the single table (IGARCHIVE and IGZIP items)."""
+
+    def get_archive(self, archive_id: str) -> dict | None:
+        item = _ddb.get_item(Key={"pk": IGARCHIVE_PK, "sk": archive_id}).get("Item")
+        return _archive_out(item) if item else None
+
+    def save_archive(self, item: dict) -> bool:
+        fields = [(k, v) for k, v in item.items() if k != "id"]
+        try:
+            _ddb.update_item(
+                Key={"pk": IGARCHIVE_PK, "sk": item["id"]},
+                UpdateExpression="SET " + ", ".join(f"#f{i} = :v{i}" for i in range(len(fields))),
+                ConditionExpression="attribute_exists(sk)",
+                ExpressionAttributeNames={f"#f{i}": k for i, (k, _) in enumerate(fields)},
+                ExpressionAttributeValues={f":v{i}": v for i, (_, v) in enumerate(fields)},
+            )
+        except Exception as exc:
+            if _conditional_failed(exc):
+                return False
+            raise
+        return True
+
+    def list_archives(self) -> list[dict]:
+        return [_archive_out(i) for i in _query_all(IGARCHIVE_PK)]
+
+    def create_archive(self, item: dict) -> None:
+        _ddb.put_item(Item={"pk": IGARCHIVE_PK, "sk": item["id"], "name": item["name"],
+                            "createdAt": item["createdAt"]},
+                      ConditionExpression="attribute_not_exists(sk)")
+
+    def delete_archive_items(self, archive_id: str) -> None:
+        for z in _query_all(IGZIP_PK, f"{archive_id}#"):
+            _ddb.delete_item(Key={"pk": IGZIP_PK, "sk": z["sk"]})
+        _ddb.delete_item(Key={"pk": IGARCHIVE_PK, "sk": archive_id})
+
+    def put_zip(self, archive_id: str, item: dict) -> bool:
+        try:
+            _ddb.put_item(Item={"pk": IGZIP_PK, "sk": f"{archive_id}#{item['zipId']}", "name": item["name"],
+                                "size": item["size"], "createdAt": item["createdAt"]},
+                          ConditionExpression="attribute_not_exists(sk)")
+        except Exception as exc:
+            if _conditional_failed(exc):
+                return False
+            raise
+        return True
+
+    def list_zips(self, archive_id: str) -> list[dict]:
+        return [{"zipId": z["sk"].split("#", 1)[1], "name": z["name"], "size": int(z["size"]),
+                 "createdAt": int(z["createdAt"])} for z in _query_all(IGZIP_PK, f"{archive_id}#")]
+
+
+_ig_store = _S3Store()
+_ig_catalog = _DdbCatalog()
+
+
+def _presign_zip(key: str, size: int) -> dict:
+    """One presigned POST per zip: exact size, 7-day expiry (spec D2)."""
+    post = _s3.generate_presigned_post(
+        Bucket=BUCKET,
+        Key=key,
+        Conditions=[["content-length-range", size, size]],
+        ExpiresIn=ig_archive.ZIP_PRESIGN_SECONDS,
+    )
+    return {"url": post["url"], "fields": post["fields"]}
+
+
 # ---------------------------------------------------------------------------
 # Routing
 # ---------------------------------------------------------------------------
@@ -860,6 +997,11 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
     # Admin routes — must carry authorizer claims, whatever method matched.
     if parts[0] == "admin" and not claims:
         return _response(401, {"error": "unauthorized"})
+
+    if parts[:2] == ["admin", "archives"]:
+        status, out = ig_archive.route(_ig_store, _ig_catalog, method, [unquote(p) for p in parts[2:]],
+                                       body, _presign_zip)
+        return _response(status, out)
 
     if method in ("GET", "HEAD"):
         if parts == ["admin", "photos"]:
@@ -936,18 +1078,27 @@ def _parse_body(event: dict) -> dict | None:
 
 
 def handler(event: dict, _context) -> dict:
-    LOG.debug("event: %s", json.dumps(event)[:1000])
-
     http = event.get("requestContext", {}).get("http", {})
     method = http.get("method", event.get("httpMethod", "GET"))
     path = event.get("rawPath") or http.get("path") or event.get("path") or "/"
+    # Archive routes carry captions, names and coordinates: no event dump, no
+    # traceback text, only the request id and the status (spec D14).
+    archive = "archives" in path.split("/")
+    if not archive:
+        LOG.debug("event: %s", json.dumps(event)[:1000])
 
     body = _parse_body(event)
     if body is None:
-        return _response(400, {"error": "invalid json body"})
-
-    try:
-        return _route(method, path, body, _jwt_claims(event))
-    except Exception:
-        LOG.exception("unhandled error for %s %s", method, path)
-        return _response(500, {"error": "internal error"})
+        resp = _response(400, {"error": "invalid json body"})
+    else:
+        try:
+            resp = _route(method, path, body, _jwt_claims(event))
+        except Exception as exc:
+            if archive:
+                LOG.error("unhandled %s on archive route", type(exc).__name__)
+            else:
+                LOG.exception("unhandled error for %s %s", method, path)
+            resp = _response(500, {"error": "internal error"})
+    if archive:
+        LOG.info("archive route %s: %s", event.get("requestContext", {}).get("requestId"), resp["statusCode"])
+    return resp

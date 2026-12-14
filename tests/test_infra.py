@@ -343,5 +343,48 @@ class ApiGatewayAdminRouteTest(unittest.TestCase):
         self.assertEqual(attr(route, "authorizer_id"), "aws_apigatewayv2_authorizer.cognito.id")
 
 
+class ArchiveImportInfraTest(unittest.TestCase):
+    """Instagram archive import: IAM grant, timeout, and what must not change."""
+
+    def setUp(self):
+        self.text = read_tf("lambda.tf")
+
+    def _api_statements(self):
+        docs = find_blocks(self.text, r'data\s+"aws_iam_policy_document"\s+"api_inline"')
+        self.assertEqual(len(docs), 1)
+        return find_blocks(docs[0], r"statement")
+
+    def test_api_timeout_is_30(self):
+        fns = find_blocks(self.text, r'resource\s+"aws_lambda_function"\s+"api"')
+        self.assertEqual(len(fns), 1)
+        self.assertEqual(attr(fns[0], "timeout"), "30")
+
+    def test_api_can_put_and_delete_archive_objects(self):
+        grants = [(parse_list(attr(s, "actions")), parse_list(attr(s, "resources")))
+                  for s in self._api_statements()]
+        archive = [(a, r) for a, r in grants if r and any(x.endswith("/archives/*") for x in r)]
+        self.assertEqual(len(archive), 1, "one api_inline statement on archives/*")
+        actions, resources = archive[0]
+        self.assertEqual(sorted(actions), ["s3:DeleteObject", "s3:PutObject"])
+        self.assertEqual(resources, ["${aws_s3_bucket.images.arn}/archives/*"])
+
+    def test_processor_notification_still_originals_only(self):
+        notes = find_blocks(self.text, r'resource\s+"aws_s3_bucket_notification"\s+"images"')
+        self.assertEqual(len(notes), 1)
+        prefixes = [literal(attr(b, "filter_prefix")) for b in find_blocks(notes[0], r"lambda_function")]
+        self.assertEqual(prefixes, ["originals/"])
+
+    def test_no_cloudfront_behavior_for_archives(self):
+        text = read_tf("cloudfront.tf")
+        patterns = [literal(attr(b, "path_pattern")) or attr(b, "path_pattern")
+                    for b in find_blocks(text, r"ordered_cache_behavior")]
+        self.assertTrue(patterns)
+        self.assertFalse([p for p in patterns if "archives" in p])
+
+    def test_dev_data_is_gitignored(self):
+        with open(os.path.join(REPO_ROOT, ".gitignore"), encoding="utf-8") as fh:
+            self.assertIn(".dev-data/", fh.read().split())
+
+
 if __name__ == "__main__":
     unittest.main()
