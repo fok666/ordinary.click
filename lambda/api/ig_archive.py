@@ -798,7 +798,8 @@ def set_state(store, catalog, archive_id, body, now):
 # --- Import (R6, D8, D9, D11) ----------------------------------------------
 
 def _finite(value, bound):
-    return type(value) in (int, float) and math.isfinite(value) and -bound <= value <= bound
+    # The range check alone rejects NaN and inf, and a huge int compares without overflow.
+    return type(value) in (int, float) and -bound <= value <= bound
 
 
 def _import_request(catalog, body):
@@ -865,7 +866,7 @@ def _import_one(store, catalog, archive_id, mid, post, req, now):
     try:
         # Scalars are if_not_exists and tags are ADDed (D9): an existing photo keeps its values.
         photo = catalog.upsert_photo(photo_id, fields, req["tags"])
-        key = f"originals/{photo_id}.{photo.get('ext') or ext}"
+        key = f"originals/{photo_id}.{photo['ext']}"
         # Not ready (orphan or failed processing) or no original: put it; the processor runs on it.
         if not photo.get("ready") or not store.exists(key):
             store.put(key, data, ctype)

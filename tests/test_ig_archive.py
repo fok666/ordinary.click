@@ -970,7 +970,8 @@ class ImportTest(unittest.TestCase):
         self.catalog.photos[pid].update(curated, ready=True)
         del self.catalog.photos[pid]["ready"]  # pretend processing still pending
         self.catalog.media.pop(ID1)  # e.g. a ledger row lost: the post looks new again
-        status, body = self.imp([ID1], tags=["sky"], latitude=10, longitude=20, collectionId="c0ffee00")
+        self.catalog.collections.add("abcdef12")
+        status, body = self.imp([ID1], tags=["sky"], latitude=10, longitude=20, collectionId="abcdef12")
         self.assertEqual(self.statuses((status, body)), [(ID1, "imported", None)])
         photo = self.catalog.photos[pid]
         for k, v in curated.items():
@@ -1097,6 +1098,7 @@ class ImportTest(unittest.TestCase):
                {"mediaIds": [ID1], "latitude": "1", "longitude": "1"},
                {"mediaIds": [ID1], "latitude": float("nan"), "longitude": 1},
                {"mediaIds": [ID1], "latitude": 1, "longitude": float("inf")},
+               {"mediaIds": [ID1], "latitude": 10**400, "longitude": 1},
                {"mediaIds": [ID1], "force": "true"}, {"mediaIds": [ID1], "force": 1},
                {"mediaIds": [ID1], "collectionId": "deadbeef"}, {"mediaIds": [ID1], "collectionId": 5}]
         for b in bad:
