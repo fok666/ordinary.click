@@ -809,6 +809,343 @@ class PostsHtmlIndexTest(unittest.TestCase):
         self.assertEqual({p["sourceHtml"] for p in index_doc(store)["posts"]}, {"posts.html"})
 
 
+# --- Import (slice 5) -------------------------------------------------------
+
+WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"w" * 64
+JPEG_A = b"\xff\xd8\xff\xe0" + b"a" * 64
+JPEG_B = b"\xff\xd8\xff\xe0" + b"b" * 64
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"m" * 64
+ARCHIVE_B = "b" * 32
+ID1 = "17900000000000001"  # SNIPPET: "Dawn #mist", 46.5197 / 7.9597, 2025-05-25T03:17
+
+
+def sha(data):
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def import_block(mid, caption, path, date="Jan 9, 2025 1:00 pm"):
+    return (f'<div class="pam _3-95 _a6-g"><h2 class="_a6-h">{caption}</h2>'
+            f'<img src="{path}" class="_a6_o"/><div class="_3-94 _a6-o">{date}</div></div>')
+
+
+class ImportCatalog(FakeCatalog):
+    """Fake catalog with the ledger, PHOTO upsert (if_not_exists + ADD) and collections."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.media, self.photos, self.collections = {}, {}, {"c0ffee00"}
+        self.upserts = []
+
+    def get_media_state(self, mid):
+        item = self.media.get(mid)
+        return dict(item) if item else None
+
+    def media_states(self):
+        return {k: dict(v) for k, v in self.media.items()}
+
+    def put_media_state(self, mid, item):
+        self.media[mid] = dict(item)
+
+    def delete_media_state(self, mid):
+        self.media.pop(mid, None)
+
+    def photo_status(self, ids):
+        return {i: {k: v for k, v in self.photos[i].items() if k in ("ready", "processingError")}
+                for i in ids if i in self.photos}
+
+    def collection_exists(self, cid):
+        return cid in self.collections
+
+    def upsert_photo(self, pid, fields, categories):
+        self.upserts.append(pid)
+        item = self.photos.setdefault(pid, {})
+        for k, v in fields.items():
+            item.setdefault(k, v)
+        if categories:
+            item.setdefault("categories", set()).update(categories)
+        return {"ready": bool(item.get("ready")), "ext": item.get("ext")}
+
+
+class FailingPutStore(FakeStore):
+    """put raises for originals/ keys while fail_puts is set (orphan PHOTO scenario)."""
+
+    fail_puts = False
+
+    def put(self, key, data, content_type):
+        if self.fail_puts and key.startswith("originals/"):
+            raise OSError("put failed")
+        super().put(key, data, content_type)
+        self.types = getattr(self, "types", {})
+        self.types[key] = content_type
+
+
+class ImportTest(unittest.TestCase):
+    def setUp(self):
+        html = page(SNIPPET,
+                    import_block("17900000000000020", "Lake #blue", "media/posts/202501/17900000000000020.jpg"),
+                    import_block("17900000000000021", "Clip", "media/posts/202501/17900000000000021.jpg"),
+                    import_block("17900000000000022", "Missing", "media/posts/202501/17900000000000022.jpg"),
+                    import_block("17900000000000023", "Twin", "media/posts/202501/17900000000000023.jpg"))
+        z = make_zip([(HTML, html), ("media/posts/202505/a_b_c_n_17900000000000001.webp", WEBP),
+                      ("media/posts/202501/17900000000000020.jpg", JPEG_A),
+                      ("media/posts/202501/17900000000000021.jpg", MP4),
+                      ("media/posts/202501/17900000000000023.jpg", JPEG_A)])
+        self.store = FailingPutStore({ig_archive.zip_key(ARCHIVE, ZIP1): z})
+        self.catalog = ImportCatalog({ARCHIVE: {"id": ARCHIVE, "name": "Mine", "createdAt": 1}},
+                                     {ARCHIVE: [{"zipId": ZIP1, "name": "z.zip", "size": len(z), "createdAt": 1}]})
+        self.assertEqual(ig_archive.run_index(self.store, self.catalog, ARCHIVE)[0], 200)
+        self.store.puts.clear()
+
+    def imp(self, ids, archive=ARCHIVE, clock=None, **extra):
+        body = dict({"mediaIds": ids}, **extra)
+        kw = {"clock": clock} if clock else {}
+        return ig_archive.import_posts(self.store, self.catalog, archive, body, lambda: 1000, **kw)
+
+    def statuses(self, out):
+        return [(r["mediaId"], r["status"], r.get("reason")) for r in out[1]["results"]]
+
+    def originals(self):
+        return sorted(k for k in self.store.objects if k.startswith("originals/"))
+
+    def test_new_post_creates_photo_original_and_ledger(self):
+        status, body = self.imp([ID1], tags=["sea", "Sky"])
+        self.assertEqual(status, 200, body)
+        pid = sha(WEBP)
+        self.assertEqual(body, {"results": [{"mediaId": ID1, "status": "imported", "photoId": pid}]})
+        self.assertEqual(self.catalog.photos[pid], {
+            "createdAt": 1000, "filename": f"ig-{ID1}.webp", "ext": "webp", "contentType": "image/webp",
+            "ready": False, "description": "Dawn #mist", "latitude": 46.5197, "longitude": 7.9597,
+            "takenAt": "2025-05-25T03:17", "igMediaId": ID1, "source": "instagram", "categories": {"sea", "Sky"}})
+        self.assertEqual(self.store.objects[f"originals/{pid}.webp"], WEBP)
+        self.assertEqual(self.store.types[f"originals/{pid}.webp"], "image/webp")
+        self.assertEqual(self.catalog.media[ID1], {"state": "imported", "photoId": pid, "archiveId": ARCHIVE,
+                                                   "updatedAt": 1000})
+        # Only the photo original is written: no archive object changes.
+        self.assertEqual(self.store.puts, [f"originals/{pid}.webp"])
+
+    def test_request_coordinates_and_collection_win_empty_caption_not_written(self):
+        self.catalog.collections.add("abcdef12")
+        mid = "17900000000000020"
+        status, body = self.imp([mid], latitude=-33.5, longitude=151, collectionId="abcdef12")
+        self.assertEqual(self.statuses((status, body)), [(mid, "imported", None)])
+        photo = self.catalog.photos[sha(JPEG_A)]
+        self.assertEqual((photo["latitude"], photo["longitude"], photo["collectionId"]), (-33.5, 151, "abcdef12"))
+        self.assertEqual((photo["ext"], photo["contentType"], photo["filename"]), ("jpg", "image/jpeg", f"ig-{mid}.jpg"))
+        self.assertNotIn("categories", photo)
+        # A post with an empty caption and no date/coordinates writes no such fields.
+        doc = index_doc(self.store)
+        for p in doc["posts"]:
+            if p["mediaId"] == "17900000000000023":
+                p.update(caption="", takenAt=None, latitude=None, longitude=None)
+        self.store.objects[ig_archive.index_key(ARCHIVE)] = ig_archive.dump_index(doc)
+        self.catalog.photos.clear()
+        self.imp(["17900000000000023"])
+        self.assertFalse({"description", "takenAt", "latitude", "longitude", "collectionId"}
+                         & set(self.catalog.photos[sha(JPEG_A)]))
+
+    def test_skipped_already_and_removed(self):
+        pid = sha(WEBP)
+        self.catalog.media[ID1] = {"state": "skipped"}
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "skipped", None)])
+        self.catalog.media[ID1] = {"state": "imported", "photoId": pid}
+        self.catalog.photos[pid] = {"ready": True}
+        self.assertEqual(self.imp([ID1])[1], {"results": [{"mediaId": ID1, "status": "already", "photoId": pid}]})
+        self.assertEqual((self.catalog.upserts, self.originals()), ([], []))
+        del self.catalog.photos[pid]  # deleted in the gallery
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "removed", None)])
+        self.assertEqual((self.catalog.upserts, self.originals()), ([], []))
+        self.assertEqual(self.statuses(self.imp([ID1], force=True)), [(ID1, "imported", None)])
+        self.assertEqual(self.originals(), [f"originals/{pid}.webp"])
+        self.assertEqual(self.catalog.media[ID1]["state"], "imported")
+        # force does not override a skip.
+        self.catalog.media[ID1] = {"state": "skipped"}
+        self.assertEqual(self.statuses(self.imp([ID1], force=True)), [(ID1, "skipped", None)])
+
+    def test_reimport_keeps_curated_scalars_and_merges_tags(self):
+        pid = sha(WEBP)
+        self.imp([ID1], tags=["sea"])
+        curated = {"description": "My own words", "collectionId": "c0ffee00", "latitude": 1.5, "longitude": 2.5,
+                   "takenAt": "2001-01-01T00:00", "filename": "mine.webp"}
+        self.catalog.photos[pid].update(curated, ready=True)
+        del self.catalog.photos[pid]["ready"]  # pretend processing still pending
+        self.catalog.media.pop(ID1)  # e.g. a ledger row lost: the post looks new again
+        status, body = self.imp([ID1], tags=["sky"], latitude=10, longitude=20, collectionId="c0ffee00")
+        self.assertEqual(self.statuses((status, body)), [(ID1, "imported", None)])
+        photo = self.catalog.photos[pid]
+        for k, v in curated.items():
+            self.assertEqual(photo[k], v, k)
+        self.assertEqual(photo["categories"], {"sea", "sky"})
+
+    def test_existing_photo_with_description_keeps_it_while_tags_merge(self):
+        pid = sha(WEBP)
+        self.catalog.photos[pid] = {"description": "Gallery text", "categories": {"old"}, "ready": True,
+                                    "ext": "webp"}
+        self.store.objects[f"originals/{pid}.webp"] = WEBP
+        self.assertEqual(self.statuses(self.imp([ID1], tags=["new"])), [(ID1, "imported", None)])
+        self.assertEqual(self.catalog.photos[pid]["description"], "Gallery text")
+        self.assertEqual(self.catalog.photos[pid]["categories"], {"old", "new"})
+        self.assertEqual(self.store.puts, [], "ready photo with its original is not re-put")
+        self.assertEqual(self.catalog.media[ID1]["photoId"], pid)
+
+    def test_non_image_unavailable_and_unknown_are_errors(self):
+        out = self.imp(["17900000000000021", "17900000000000022", "17999999999999999"])
+        self.assertEqual(self.statuses(out), [("17900000000000021", "error", "not a supported image"),
+                                              ("17900000000000022", "error", "not in uploaded zips"),
+                                              ("17999999999999999", "error", "not in uploaded zips")])
+        self.assertEqual((self.catalog.photos, self.catalog.media, self.originals()), ({}, {}, []))
+
+    def test_entry_over_the_media_limit_is_rejected_before_reading(self):
+        old = ig_archive.MAX_MEDIA_BYTES
+        ig_archive.MAX_MEDIA_BYTES = 10
+        try:
+            self.store.reads.clear()
+            out = self.imp([ID1])
+        finally:
+            ig_archive.MAX_MEDIA_BYTES = old
+        self.assertEqual(self.statuses(out), [(ID1, "error", "too large")])
+        self.assertEqual([r for r in self.store.reads if r[0].endswith(".zip")], [])
+        self.assertEqual(self.catalog.photos, {})
+
+    def test_processor_failed_photo_is_reput_then_already(self):
+        pid = sha(WEBP)
+        self.imp([ID1])
+        self.catalog.photos[pid].update(ready=False, processingError="cannot identify image")
+        self.store.puts.clear()
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "imported", None)])
+        self.assertEqual(self.store.puts, [f"originals/{pid}.webp"])
+        self.catalog.photos[pid]["ready"] = True
+        self.store.puts.clear()
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "already", None)])
+        self.assertEqual(self.store.puts, [])
+
+    def test_orphan_photo_is_repaired_on_next_import(self):
+        pid = sha(WEBP)
+        self.store.fail_puts = True
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "error", "write failed")])
+        self.assertIn(pid, self.catalog.photos)  # upsert ran, the original did not land
+        self.assertNotIn(ID1, self.catalog.media)  # ledger is written last
+        self.store.fail_puts = False
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "imported", None)])
+        self.assertEqual(self.originals(), [f"originals/{pid}.webp"])
+        self.assertEqual(self.catalog.media[ID1]["photoId"], pid)
+
+    def test_ready_photo_without_original_is_reput(self):
+        pid = sha(WEBP)
+        self.catalog.photos[pid] = {"ready": True, "ext": "webp"}
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "imported", None)])
+        self.assertEqual(self.originals(), [f"originals/{pid}.webp"])
+
+    def test_dedup_across_archives_and_exports(self):
+        # Archive A is the 2025 export (a_b_c_n_<id>.webp); archive B the 2026 one (<id>.jpg, other bytes).
+        self.imp([ID1])
+        pid = sha(WEBP)
+        self.catalog.photos[pid]["ready"] = True
+        zb = make_zip([(HTML, page(import_block(ID1, "Dawn again", f"media/posts/202604/{ID1}.jpg"))),
+                       (f"media/posts/202604/{ID1}.jpg", JPEG_B)])
+        self.store.objects[ig_archive.zip_key(ARCHIVE_B, ZIP2)] = zb
+        self.catalog.archives[ARCHIVE_B] = {"id": ARCHIVE_B, "name": "B", "createdAt": 2}
+        self.catalog.zips[ARCHIVE_B] = [{"zipId": ZIP2, "name": "b.zip", "size": len(zb), "createdAt": 2}]
+        self.assertEqual(ig_archive.run_index(self.store, self.catalog, ARCHIVE_B)[0], 200)
+        listed = ig_archive.list_posts(self.store, self.catalog, ARCHIVE_B, {})[1]["posts"]
+        self.assertEqual([(p["mediaId"], p["state"], p.get("photoId")) for p in listed], [(ID1, "imported", pid)])
+        self.assertEqual(self.imp([ID1], archive=ARCHIVE_B)[1],
+                         {"results": [{"mediaId": ID1, "status": "already", "photoId": pid}]})
+        self.assertEqual(list(self.catalog.photos), [pid], "one PHOTO")
+
+    def test_hack_created_photo_gets_a_second_photo(self):
+        hack_id = sha(b"hack bytes")
+        hack = {"filename": "IMG_1.jpg", "description": "Old hack", "ready": True, "ext": "jpg"}
+        self.catalog.photos[hack_id] = dict(hack)
+        self.assertEqual(self.statuses(self.imp([ID1])), [(ID1, "imported", None)])
+        self.assertEqual(self.catalog.photos[hack_id], hack)
+        self.assertEqual(self.catalog.photos[sha(WEBP)]["igMediaId"], ID1)
+        self.assertEqual(len(self.catalog.photos), 2)
+
+    def test_identical_bytes_two_media_ids_one_photo(self):
+        pid = sha(JPEG_A)
+        self.imp(["17900000000000020"], tags=["first"])
+        self.imp(["17900000000000023"], tags=["second"])
+        self.assertEqual(list(self.catalog.photos), [pid])
+        photo = self.catalog.photos[pid]
+        self.assertEqual((photo["description"], photo["igMediaId"]), ("Lake #blue", "17900000000000020"))
+        self.assertEqual(photo["categories"], {"first", "second"})
+        self.assertEqual(self.catalog.media["17900000000000023"]["photoId"], pid)
+
+    def test_deadline_returns_remaining_ids_as_errors(self):
+        clock = Clock()
+        orig = self.store.read
+
+        def slow_read(key, start, length):
+            clock.t += 15
+            return orig(key, start, length)
+        self.store.read = slow_read
+        out = self.imp([ID1, "17900000000000020", "17900000000000023"], clock=clock)
+        self.assertEqual(self.statuses(out), [(ID1, "imported", None),
+                                              ("17900000000000020", "error", "deadline"),
+                                              ("17900000000000023", "error", "deadline")])
+        self.assertEqual(list(self.catalog.media), [ID1])
+        self.assertEqual(len(self.catalog.photos), 1)
+
+    def test_validation(self):
+        bad = [{"mediaIds": []}, {"mediaIds": [ID1] * 2}, {"mediaIds": [f"1790000000000{i:04d}" for i in range(11)]},
+               {"mediaIds": [ID1], "tags": "sea"}, {"mediaIds": [ID1], "tags": ["a"] * 26},
+               {"mediaIds": [ID1], "tags": [5]}, {"mediaIds": [ID1], "latitude": 1},
+               {"mediaIds": [ID1], "longitude": 1}, {"mediaIds": [ID1], "latitude": 91, "longitude": 1},
+               {"mediaIds": [ID1], "latitude": 1, "longitude": 181},
+               {"mediaIds": [ID1], "latitude": True, "longitude": 1},
+               {"mediaIds": [ID1], "latitude": "1", "longitude": "1"},
+               {"mediaIds": [ID1], "latitude": float("nan"), "longitude": 1},
+               {"mediaIds": [ID1], "latitude": 1, "longitude": float("inf")},
+               {"mediaIds": [ID1], "force": "true"}, {"mediaIds": [ID1], "force": 1},
+               {"mediaIds": [ID1], "collectionId": "deadbeef"}, {"mediaIds": [ID1], "collectionId": 5}]
+        for b in bad:
+            with self.subTest(body=b):
+                status, out = ig_archive.import_posts(self.store, self.catalog, ARCHIVE, b, lambda: 1)
+                self.assertEqual(status, 400, out)
+                self.assertIn("error", out)
+        self.assertEqual((self.catalog.photos, self.catalog.media, self.originals()), ({}, {}, []))
+        ok = {"mediaIds": [ID1], "latitude": 0, "longitude": 0, "force": False, "collectionId": None, "tags": []}
+        self.assertEqual(ig_archive.import_posts(self.store, self.catalog, ARCHIVE, ok, lambda: 1)[0], 200)
+        self.assertEqual((self.catalog.photos[sha(WEBP)]["latitude"], self.catalog.photos[sha(WEBP)]["longitude"]),
+                         (0, 0))
+
+    def test_not_indexed_and_unknown_archive(self):
+        self.catalog.archives["c" * 32] = {"id": "c" * 32, "name": "Fresh", "createdAt": 3}
+        self.assertEqual(self.imp([ID1], archive="c" * 32), (409, {"error": "archive not indexed"}))
+        self.assertEqual(self.imp([ID1], archive="d" * 32)[0], 404)
+
+    def test_route_dispatches_import(self):
+        status, body = ig_archive.route(self.store, self.catalog, "POST", [ARCHIVE, "import"],
+                                        {"mediaIds": [ID1]}, None)
+        self.assertEqual((status, body["results"][0]["status"]), (200, "imported"))
+
+    def test_writes_only_originals_and_logs_no_private_text(self):
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+        root = logging.getLogger()
+        grab, old = Grab(level=logging.DEBUG), root.level
+        root.addHandler(grab)
+        root.setLevel(logging.DEBUG)
+        try:
+            self.imp([ID1, "17900000000000021", "17900000000000022"], tags=["secrettag"])
+            self.store.fail_puts = True
+            self.imp(["17900000000000020"], tags=["secrettag"])
+        finally:
+            root.removeHandler(grab)
+            root.setLevel(old)
+        self.assertTrue(records)
+        text = "\n".join(records)
+        for secret in ("Dawn", "mist", "Lake", "secrettag", "media/", "46.5197", "7.9597", ".webp", ".jpg",
+                       "originals/"):
+            self.assertNotIn(secret, text)
+        # Import never writes under archives/: the processor (originals/ prefix) sees every photo write.
+        self.assertFalse([k for k in self.store.puts if not k.startswith("originals/")])
+
+
 class SniffTest(unittest.TestCase):
     def test_supported_and_rejected_types(self):
         for data, ctype in [(b"\xff\xd8\xff\xe0rest", "image/jpeg"), (b"\x89PNG\r\n\x1a\nrest", "image/png"),

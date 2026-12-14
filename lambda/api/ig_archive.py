@@ -10,13 +10,16 @@ Catalog port (used here): get_archive(id), save_archive(item), list_archives(),
 create_archive(item), delete_archive_items(id), put_zip(archiveId, zipItem) -> bool
 (conditional on the zip being new), list_zips(id), media_states() -> {mediaId: item},
 get_media_state(mediaId), put_media_state(mediaId, item), delete_media_state(mediaId),
-photo_status(photoIds) -> {photoId: {ready, processingError?}} (missing photos absent). Archive items carry "id"; zip items
+photo_status(photoIds) -> {photoId: {ready, processingError?}} (missing photos absent),
+collection_exists(cid) -> bool (the port validates the id), upsert_photo(photoId, fields, tags) -> {ready, ext}
+(every field if_not_exists, tags cleaned and ADDed, spec D9). Archive items carry "id"; zip items
 carry "zipId", "name", "size", "createdAt". save_archive updates only the attributes in item (besides id), conditional on the archive
 still existing (UpdateItem with attribute_exists(sk)), and returns False if it is gone.
 """
 
 import base64
 import datetime
+import hashlib
 import html.parser
 import io
 import json
@@ -42,6 +45,10 @@ MAX_ARCHIVE_NAME = 120
 ZIP_PRESIGN_SECONDS = 604800  # 7 days, the SigV4 maximum (spec D2)
 PREVIEW_MAX_BYTES = 4 * 1024 * 1024  # raw; base64 adds a third, under the 6 MB Lambda payload cap
 MAX_BATCH = 10
+IMPORT_DEADLINE_SECONDS = 20
+MAX_TAGS = 25
+# Sniffed type -> extension; the same values as handler.CONTENT_TYPE_EXT (checked by a route test).
+IMAGE_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
 STATUSES = ("all", "new", "imported", "skipped", "removed", "unavailable")
 PUBLIC_POST_FIELDS = ("mediaId", "caption", "takenAt", "latitude", "longitude", "available")
 
@@ -534,6 +541,8 @@ def route(store, catalog, method, rest, body, presign, now=time.time, query=None
         return preview(store, catalog, archive_id, tail[1])
     if method == "POST" and tail == ["state"]:
         return set_state(store, catalog, archive_id, body, now)
+    if method == "POST" and tail == ["import"]:
+        return import_posts(store, catalog, archive_id, body, now)
     return _err(404, "not found")
 
 
@@ -784,3 +793,109 @@ def set_state(store, catalog, archive_id, body, now):
         updated.append(mid)
     LOG.info("ig state: archive %s, %d %s, %d refused", archive_id, len(updated), target, len(refused))
     return 200, {"updated": updated, "refused": refused}
+
+
+# --- Import (R6, D8, D9, D11) ----------------------------------------------
+
+def _finite(value, bound):
+    return type(value) in (int, float) and math.isfinite(value) and -bound <= value <= bound
+
+
+def _import_request(catalog, body):
+    """Validated {ids, tags, coords, collectionId, force}, or an error message (400)."""
+    ids = media_ids_from(body)
+    if ids is None:
+        return "mediaIds must be 1 to 10 unique ids"
+    tags = body.get("tags", [])
+    if not isinstance(tags, list) or len(tags) > MAX_TAGS or not all(isinstance(t, str) for t in tags):
+        return "tags must be a list of at most 25 strings"
+    lat, lng = body.get("latitude"), body.get("longitude")
+    coords = None
+    if lat is not None or lng is not None:
+        if not (_finite(lat, 90) and _finite(lng, 180)):
+            return "latitude and longitude must both be given and in range"
+        coords = (lat, lng)
+    force = body.get("force", False)
+    if type(force) is not bool:
+        return "force must be true or false"
+    cid = body.get("collectionId")
+    if cid in (None, ""):
+        cid = None
+    elif not isinstance(cid, str) or not catalog.collection_exists(cid):
+        return "unknown collection"
+    return {"ids": ids, "tags": tags, "coords": coords, "collectionId": cid, "force": force}
+
+
+def _import_one(store, catalog, archive_id, mid, post, req, now):
+    """One post through the import rules (spec, Import and state rules). Returns its result."""
+    def error(reason):
+        return {"mediaId": mid, "status": "error", "reason": reason}
+
+    ledger = catalog.get_media_state(mid)
+    if ledger and ledger.get("state") == "skipped":
+        return {"mediaId": mid, "status": "skipped"}
+    if ledger and ledger.get("state") == "imported":
+        old = ledger.get("photoId")
+        photo = catalog.photo_status([old]).get(old) if old else None
+        if photo and photo.get("ready"):
+            return {"mediaId": mid, "status": "already", "photoId": old}
+        if not photo and not req["force"]:
+            return {"mediaId": mid, "status": "removed"}
+    if not post or not post["available"]:
+        return error("not in uploaded zips")
+    try:
+        data = read_entry(store, zip_key(archive_id, post["zipId"]), post, MAX_MEDIA_BYTES, post["src"])
+    except EntryError as exc:
+        return error(str(exc))
+    except Exception as exc:  # noqa: BLE001 - store error: ids and type only in the log
+        LOG.warning("ig import: archive %s media %s read failed (%s)", archive_id, mid, type(exc).__name__)
+        return error("read failed")
+    ctype = sniff(data)
+    if not ctype:
+        return error("not a supported image")
+    photo_id, ext = hashlib.sha256(data).hexdigest(), IMAGE_EXT[ctype]
+    coords = req["coords"] or (post["latitude"], post["longitude"])
+    if None in coords:  # the index pairs them; never write one alone
+        coords = (None, None)
+    fields = {"createdAt": int(now()), "filename": f"ig-{mid}.{ext}", "ext": ext, "contentType": ctype,
+              "ready": False, "description": post["caption"] or None, "collectionId": req["collectionId"],
+              "latitude": coords[0], "longitude": coords[1], "takenAt": post["takenAt"],
+              "igMediaId": mid, "source": "instagram"}
+    fields = {k: v for k, v in fields.items() if v is not None}
+    try:
+        # Scalars are if_not_exists and tags are ADDed (D9): an existing photo keeps its values.
+        photo = catalog.upsert_photo(photo_id, fields, req["tags"])
+        key = f"originals/{photo_id}.{photo.get('ext') or ext}"
+        # Not ready (orphan or failed processing) or no original: put it; the processor runs on it.
+        if not photo.get("ready") or not store.exists(key):
+            store.put(key, data, ctype)
+        catalog.put_media_state(mid, {"state": "imported", "photoId": photo_id, "archiveId": archive_id,
+                                      "updatedAt": int(now())})  # last, so a crash before it retries safely
+    except Exception as exc:  # noqa: BLE001 - catalog or store error: ids and type only in the log
+        LOG.warning("ig import: archive %s media %s write failed (%s)", archive_id, mid, type(exc).__name__)
+        return error("write failed")
+    return {"mediaId": mid, "status": "imported", "photoId": photo_id}
+
+
+def import_posts(store, catalog, archive_id, body, now, clock=time.monotonic):
+    """POST /archives/<id>/import: 1 to 10 posts into the gallery (R6). 20 s budget per request."""
+    deadline = clock() + IMPORT_DEADLINE_SECONDS
+    req = _import_request(catalog, body)
+    if isinstance(req, str):
+        return _err(400, req)
+    archive, doc = _load_index(store, catalog, archive_id)
+    if not archive:
+        return doc
+    posts = {p["mediaId"]: p for p in doc["posts"]}
+    results = []
+    for mid in req["ids"]:
+        if clock() >= deadline:
+            results.append({"mediaId": mid, "status": "error", "reason": "deadline"})
+            continue
+        results.append(_import_one(store, catalog, archive_id, mid, posts.get(mid), req, now))
+    counts = {}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    LOG.info("ig import: archive %s, %d posts, %s", archive_id, len(results),
+             ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+    return 200, {"results": results}

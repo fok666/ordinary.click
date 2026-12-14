@@ -45,6 +45,7 @@ DynamoDB layout (single table):
     Collection pk="COLLECTION"   sk=<collectionId>
     IG archive pk="IGARCHIVE"    sk=<archiveId>
     IG zip     pk="IGZIP"        sk=<archiveId>#<zipId>
+    IG media   pk="IGMEDIA"      sk=<mediaId>       (curation ledger: skipped or imported)
 
 S3 layout:
 
@@ -859,7 +860,7 @@ def _archive_out(item: dict) -> dict:
 
 
 class _S3Store:
-    """Store port over the images bucket (archives/ keys only)."""
+    """Store port over the images bucket (archives/ keys; import also writes originals/)."""
 
     def head(self, key: str) -> int | None:
         # Listing, not HeadObject: no error branch for a missing key (ListImages grant).
@@ -901,7 +902,7 @@ class _S3Store:
 
 
 class _DdbCatalog:
-    """Catalog port over the single table (IGARCHIVE and IGZIP items)."""
+    """Catalog port over the single table (IGARCHIVE, IGZIP, IGMEDIA items; PHOTO import upserts)."""
 
     def get_archive(self, archive_id: str) -> dict | None:
         item = _ddb.get_item(Key={"pk": IGARCHIVE_PK, "sk": archive_id}).get("Item")
@@ -984,6 +985,30 @@ class _DdbCatalog:
             else:
                 raise RuntimeError("photo status keys left unprocessed")
         return out
+
+
+    def collection_exists(self, cid: str) -> bool:
+        if _safe_collection_id(cid) != cid:
+            return False
+        return bool(_ddb.get_item(Key={"pk": COLLECTION_PK, "sk": cid}).get("Item"))
+
+    def upsert_photo(self, photo_id: str, fields: dict, categories: list) -> dict:
+        """Import write (spec D9): every scalar is if_not_exists, tags are ADDed. Returns {ready, ext}."""
+        items = sorted(fields.items())
+        sets = [f"#f{i} = if_not_exists(#f{i}, :v{i})" for i in range(len(items))]
+        names = {f"#f{i}": k for i, (k, _) in enumerate(items)}
+        vals: dict[str, Any] = {f":v{i}": Decimal(str(v)) if isinstance(v, float) else v
+                                for i, (_, v) in enumerate(items)}
+        expr = "SET " + ", ".join(sets)
+        cats = _clean_tags(categories)
+        if cats:
+            expr += " ADD categories :cats"
+            vals[":cats"] = set(cats)
+        resp = _ddb.update_item(Key={"pk": PHOTO_PK, "sk": photo_id}, UpdateExpression=expr,
+                                ExpressionAttributeNames=names, ExpressionAttributeValues=vals,
+                                ReturnValues="ALL_NEW")
+        attrs = resp.get("Attributes") or {}
+        return {"ready": bool(attrs.get("ready")), "ext": attrs.get("ext")}
 
 
 _ig_store = _S3Store()

@@ -91,7 +91,19 @@ class FakeCatalog:
 
     def photo_status(self, ids):
         self.calls.append(("photo_status", sorted(ids)))
-        return {i: dict(self.photos[i]) for i in ids if i in self.photos}
+        return {i: {k: v for k, v in self.photos[i].items() if k in ("ready", "processingError")}
+                for i in ids if i in self.photos}
+
+    def collection_exists(self, cid):
+        return cid == "abcdef12"
+
+    def upsert_photo(self, pid, fields, categories):
+        item = self.photos.setdefault(pid, {})
+        for k, v in fields.items():
+            item.setdefault(k, v)
+        if categories:
+            item.setdefault("categories", set()).update(categories)
+        return {"ready": bool(item.get("ready")), "ext": item.get("ext")}
 
 
 def call(method, path, body=None, claims=CLAIMS, query=None):
@@ -139,6 +151,7 @@ class AuthTest(Base):
             ("GET", f"/api/admin/archives/{aid}"),
             ("GET", f"/api/admin/archives/{aid}/media/17900000000000001"),
             ("POST", f"/api/admin/archives/{aid}/state"),
+            ("POST", f"/api/admin/archives/{aid}/import"),
             ("POST", f"/admin/archives/{aid}/index"),
         ]:
             with self.subTest(method=method, path=path):
@@ -834,6 +847,122 @@ class LedgerAdapterTest(unittest.TestCase):
         self.assertEqual(len(calls[2].kwargs["RequestItems"][handler_table]["Keys"]), 50)
         self.assertEqual(self.cat.photo_status([]), {})
         self.assertEqual(len(calls), 3)
+
+
+class ImportRouteTest(IndexedBase):
+    def imp(self, body, aid=None):
+        return call("POST", f"/api/admin/archives/{aid or self.aid}/import", body)
+
+    def test_imports_and_reports_per_post(self):
+        status, body, resp = self.imp({"mediaIds": [M["new"], M["skipped"], M["imported"], M["removed"],
+                                                     M["unavail"], M["mp4"]], "tags": ["Alps"],
+                                       "collectionId": "abcdef12"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        import hashlib
+        pid = hashlib.sha256(JPEG).hexdigest()
+        self.assertEqual(body["results"], [
+            {"mediaId": M["new"], "status": "imported", "photoId": pid},
+            {"mediaId": M["skipped"], "status": "skipped"},
+            {"mediaId": M["imported"], "status": "already", "photoId": PHOTO_OK},
+            {"mediaId": M["removed"], "status": "removed"},
+            {"mediaId": M["unavail"], "status": "error", "reason": "not in uploaded zips"},
+            {"mediaId": M["mp4"], "status": "error", "reason": "not a supported image"}])
+        photo = self.catalog.photos[pid]
+        self.assertEqual((photo["igMediaId"], photo["source"], photo["collectionId"], photo["categories"],
+                          photo["description"], photo["filename"]),
+                         (M["new"], "instagram", "abcdef12", {"Alps"}, "Mountain #Alps & lakes", f"ig-{M['new']}.jpg"))
+        self.assertEqual(self.store.objects[f"originals/{pid}.jpg"], JPEG)
+        self.assertEqual(self.catalog.media[M["new"]]["photoId"], pid)
+        listed = {p["mediaId"]: p["state"] for p in self.get()[1]["posts"]}
+        self.assertEqual(listed[M["new"]], "imported")
+
+    def test_validation_is_400_and_writes_nothing(self):
+        ids11 = [f"1790000000000{i:04d}" for i in range(11)]
+        new = [M["new"]]
+        bad = [{}, {"mediaIds": []}, {"mediaIds": ids11}, {"mediaIds": new * 2}, {"mediaIds": ["12345"]},
+               {"mediaIds": new, "latitude": 1}, {"mediaIds": new, "longitude": 1},
+               {"mediaIds": new, "latitude": 91, "longitude": 1}, {"mediaIds": new, "latitude": 1, "longitude": 181},
+               {"mediaIds": new, "force": "true"}, {"mediaIds": new, "tags": "a,b"},
+               {"mediaIds": new, "tags": ["x"] * 26}, {"mediaIds": new, "collectionId": "deadbeef"}]
+        for b in bad:
+            with self.subTest(body=b):
+                status, out, _ = self.imp(b)
+                self.assertEqual(status, 400, out)
+        self.assertFalse([k for k in self.store.objects if k.startswith("originals/")])
+        self.assertNotIn(M["new"], self.catalog.media)
+
+    def test_force_reimports_removed(self):
+        status, body, _ = self.imp({"mediaIds": [M["removed"]], "force": True})
+        self.assertEqual(body["results"][0]["status"], "imported", body)
+
+    def test_not_indexed_and_unknown_archive(self):
+        fresh = self.create("Fresh")
+        self.assertEqual(self.imp({"mediaIds": [M["new"]]}, fresh)[:2], (409, {"error": "archive not indexed"}))
+        self.assertEqual(self.imp({"mediaIds": [M["new"]]}, "c" * 32)[0], 404)
+
+    def test_sniffed_extensions_match_upload_extensions(self):
+        for ctype, ext in ig_archive.IMAGE_EXT.items():
+            self.assertEqual(handler.CONTENT_TYPE_EXT[ctype], ext)
+        self.assertEqual(ig_archive.MAX_MEDIA_BYTES, handler.MAX_UPLOAD_BYTES)
+
+
+class PhotoAdapterTest(unittest.TestCase):
+    """PHOTO upsert and collection lookup ports over MagicMock DynamoDB."""
+
+    def setUp(self):
+        self.ddb, self.s3 = MagicMock(), MagicMock()
+        self._orig = handler._ddb, handler._s3
+        handler._ddb, handler._s3 = self.ddb, self.s3
+        self.cat = handler._DdbCatalog()
+
+    def tearDown(self):
+        handler._ddb, handler._s3 = self._orig
+
+    def test_upsert_photo_is_if_not_exists_with_tags_added(self):
+        from decimal import Decimal
+        self.ddb.update_item.return_value = {"Attributes": {"ready": True, "ext": "jpg", "latitude": Decimal("1.5")}}
+        fields = {"createdAt": 5, "filename": "ig-17900000000000001.jpg", "ext": "jpg", "contentType": "image/jpeg",
+                  "ready": False, "description": "Dawn", "latitude": 46.5197, "longitude": 7, "igMediaId": "1"}
+        out = self.cat.upsert_photo("f" * 64, fields, ["sea", "bad/tag", "SEA", "Sky"])
+        self.assertEqual(out, {"ready": True, "ext": "jpg"})
+        kw = self.ddb.update_item.call_args.kwargs
+        self.assertEqual(kw["Key"], {"pk": "PHOTO", "sk": "f" * 64})
+        self.assertEqual(kw["ReturnValues"], "ALL_NEW")
+        expr, names, vals = kw["UpdateExpression"], kw["ExpressionAttributeNames"], kw["ExpressionAttributeValues"]
+        sets, _, add = expr.partition(" ADD ")
+        self.assertTrue(sets.startswith("SET "))
+        import re
+        clause = r"(#f\d+) = if_not_exists\(\1, (:v\d+)\)"
+        self.assertEqual(set(re.sub(clause, "", sets[4:]).split(", ")), {""}, "only if_not_exists clauses")
+        written = {names[n]: vals[v] for n, v in re.findall(clause, sets)}
+        self.assertEqual(len(written), len(fields))
+        self.assertEqual(written["latitude"], Decimal("46.5197"))
+        self.assertEqual(written["longitude"], 7)
+        self.assertEqual({k: v for k, v in written.items() if k not in ("latitude",)},
+                         {k: v for k, v in fields.items() if k != "latitude"})
+        self.assertEqual(add, "categories :cats")
+        self.assertEqual(vals[":cats"], {"sea", "Sky"})
+        self.cat.upsert_photo("f" * 64, {"ready": False}, ["bad/tag"])
+        self.assertNotIn("ADD", self.ddb.update_item.call_args.kwargs["UpdateExpression"])
+
+    def test_collection_exists(self):
+        self.ddb.get_item.return_value = {"Item": {"pk": "COLLECTION", "sk": "abcdef12"}}
+        self.assertTrue(self.cat.collection_exists("abcdef12"))
+        self.assertEqual(self.ddb.get_item.call_args.kwargs["Key"], {"pk": "COLLECTION", "sk": "abcdef12"})
+        self.ddb.get_item.return_value = {}
+        self.assertFalse(self.cat.collection_exists("abcdef12"))
+        self.ddb.get_item.reset_mock()
+        for bad in ("ABCDEF12", " abcdef12", "abc", "../x", "g" * 8):
+            self.assertFalse(self.cat.collection_exists(bad))
+        self.ddb.get_item.assert_not_called()
+
+    def test_original_put_and_exists_use_the_images_bucket(self):
+        store = handler._S3Store()
+        store.put("originals/" + "f" * 64 + ".jpg", b"x", "image/jpeg")
+        kw = self.s3.put_object.call_args.kwargs
+        self.assertEqual((kw["Bucket"], kw["Key"], kw["ContentType"]),
+                         (handler.BUCKET, "originals/" + "f" * 64 + ".jpg", "image/jpeg"))
 
 
 if __name__ == "__main__":
