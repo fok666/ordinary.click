@@ -10,6 +10,7 @@ export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-eu-west-1}"
 echo "=== 1. API Handler Tests (lambda/api) ==="
 python3 tests/test_api_handler.py
 python3 tests/test_api_admin.py
+python3 tests/test_ig_archive.py
 
 echo ""
 echo "=== 2. Processor Lambda Tests (lambda/processor) ==="
