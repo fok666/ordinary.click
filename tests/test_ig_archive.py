@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import os
+import struct
 import sys
 import unittest
 import zipfile
@@ -112,10 +113,15 @@ class FakeCatalog:
         self.zips = dict(zips or {})
 
     def get_archive(self, archive_id):
-        return self.archives.get(archive_id)
+        item = self.archives.get(archive_id)
+        return dict(item) if item else None
 
     def save_archive(self, item):
-        self.archives[item["id"]] = dict(item)
+        """Conditional partial update, like the DynamoDB UpdateItem the handler uses."""
+        if item["id"] not in self.archives:
+            return False
+        self.archives[item["id"]].update(item)
+        return True
 
     def list_zips(self, archive_id):
         return list(self.zips.get(archive_id, []))
@@ -185,7 +191,8 @@ class EntryReadTest(unittest.TestCase):
         for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             data = make_zip([("x", "pad"), ("media/posts/1234567.jpg", b"\xff\xd8\xff" + b"j" * 500)], method)
             store = FakeStore({"k": data})
-            out = ig_archive.read_entry(store, "k", self._loc(data, "media/posts/1234567.jpg"), 1000)
+            out = ig_archive.read_entry(store, "k", self._loc(data, "media/posts/1234567.jpg"), 1000,
+                                        "media/posts/1234567.jpg")
             self.assertEqual(out, b"\xff\xd8\xff" + b"j" * 500)
 
     def test_deflate_bomb_is_an_error_not_a_crash(self):
@@ -197,19 +204,32 @@ class EntryReadTest(unittest.TestCase):
         self.assertLess(loc["csize"], 10000)
         loc["usize"] = 100
         with self.assertRaises(ig_archive.EntryError):
-            ig_archive.read_entry(store, "k", loc, 10000)
+            ig_archive.read_entry(store, "k", loc, 10000, "bomb.jpg")
         loc["usize"] = len(raw)
         with self.assertRaises(ig_archive.EntryError):
-            ig_archive.read_entry(store, "k", loc, 1024)
+            ig_archive.read_entry(store, "k", loc, 1024, "bomb.jpg")
 
     def test_bad_signature_and_method(self):
         data = make_zip([("a.jpg", "abc")])
         store = FakeStore({"k": data})
         loc = self._loc(data, "a.jpg")
         with self.assertRaises(ig_archive.EntryError):
-            ig_archive.read_entry(store, "k", dict(loc, off=loc["off"] + 1), 1000)
+            ig_archive.read_entry(store, "k", dict(loc, off=loc["off"] + 1), 1000, "a.jpg")
         with self.assertRaises(ig_archive.EntryError):
-            ig_archive.read_entry(store, "k", dict(loc, method=12), 1000)
+            ig_archive.read_entry(store, "k", dict(loc, method=12), 1000, "a.jpg")
+
+    def test_local_name_must_match_the_allowlisted_name(self):
+        # A crafted central directory can point an allowlisted name at a DM's local header.
+        dm, post = "messages/inbox/x/photos/x_1234567.jpg", "media/posts/x_1234567.jpg"
+        data = make_zip([(dm, b"\xff\xd8\xffDM"), ("export/" + post, b"\xff\xd8\xffOK")])
+        store = FakeStore({"k": data})
+        self.assertEqual(ig_archive.read_entry(store, "k", self._loc(data, "export/" + post), 1000, post),
+                         b"\xff\xd8\xffOK")
+        dm_loc = self._loc(data, dm)
+        with self.assertRaises(ig_archive.EntryError):
+            ig_archive.read_entry(store, "k", dm_loc, 1000, post)
+        with self.assertRaises(ig_archive.EntryError):
+            ig_archive.read_entry(store, "k", dm_loc, 1000, "media/posts/" + dm)
 
 
 class RulesTest(unittest.TestCase):
@@ -281,6 +301,12 @@ class BlockParserTest(unittest.TestCase):
         self.assertIsNone(posts[0]["latitude"])
         self.assertEqual(warnings, 1)
 
+    def test_block_unclosed_at_eof_is_kept(self):
+        truncated = page(SNIPPET, CAROUSEL).rsplit("</div>", 1)[0].replace("</body></html>", "")
+        posts, _ = ig_archive.parse_posts_html(truncated)
+        self.assertEqual(sorted(p["mediaId"] for p in posts),
+                         ["17900000000000001", "17900000000000002", "17900000000000003"])
+
     def test_video_and_srt_not_indexed(self):
         posts, _ = ig_archive.parse_posts_html(page(VIDEO))
         self.assertEqual(posts, [])
@@ -292,7 +318,7 @@ class BlockParserTest(unittest.TestCase):
         self.assertIsNone(ig_archive.parse_date("25 May 2025"))
 
 
-ALLOWED_EXTRAS = [
+FORBIDDEN_ENTRIES = [
     ("messages/inbox/x/photos/a.jpg", b"\xff\xd8\xffDM"),
     ("your_instagram_activity/likes/liked_posts.html", page(SNIPPET.replace("17900000000000001", "17900000000000091"))),
     ("your_instagram_activity/media/stories.html", page(SNIPPET.replace("17900000000000001", "17900000000000092"))),
@@ -309,7 +335,7 @@ class IndexTest(unittest.TestCase):
     def test_privacy_by_read_log(self):
         for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             with self.subTest(method=method):
-                data = make_zip(ALLOWED_EXTRAS, method)
+                data = make_zip(FORBIDDEN_ENTRIES, method)
                 store, catalog = setup([(ZIP1, data)])
                 status, body = run(store, catalog)
                 self.assertEqual(status, 200, body)
@@ -318,7 +344,7 @@ class IndexTest(unittest.TestCase):
                 self._assert_reads_only_allowlisted(store, data)
 
     def test_reads_touch_only_allowlisted_entries_with_posts(self):
-        data = make_zip(ALLOWED_EXTRAS + [(HTML, page(SNIPPET)),
+        data = make_zip(FORBIDDEN_ENTRIES + [(HTML, page(SNIPPET)),
                                           ("media/posts/202505/a_b_c_n_17900000000000001.webp", b"RIFF0000WEBP")])
         store, catalog = setup([(ZIP1, data)])
         status, body = run(store, catalog)
@@ -331,7 +357,8 @@ class IndexTest(unittest.TestCase):
             spans = {}
             for i in zf.infolist():
                 start = i.header_offset
-                spans[i.filename] = (start, start + 30 + len(i.filename.encode()) + len(i.extra) + i.compress_size)
+                n, m = struct.unpack("<HH", data[start + 26:start + 30])  # local header lengths
+                spans[i.filename] = (start, start + 30 + n + m + i.compress_size)
         key = ig_archive.zip_key(ARCHIVE, ZIP1)
         touched = set()
         for k, start, length in store.reads:
@@ -359,7 +386,7 @@ class IndexTest(unittest.TestCase):
         self.assertTrue(post["available"])
         self.assertEqual(post["zipId"], ZIP1)
         loc = {k: post[k] for k in ("off", "csize", "usize", "method")}
-        self.assertEqual(ig_archive.read_entry(store, ig_archive.zip_key(ARCHIVE, ZIP1), loc, 1000), b"RIFF0000WEBPxx")
+        self.assertEqual(ig_archive.read_entry(store, ig_archive.zip_key(ARCHIVE, ZIP1), loc, 1000, post["src"]), b"RIFF0000WEBPxx")
         archive = catalog.archives[ARCHIVE]
         self.assertEqual((archive["indexedAt"], archive["postCount"], archive["unresolved"]), (1234, 1, 0))
 
@@ -497,6 +524,31 @@ class IndexTest(unittest.TestCase):
             ig_archive.MAX_HTML_BYTES = old
         self.assertEqual(status, 503)
         self.assertEqual(body["zips"][0]["error"], "html too large")
+
+    def test_archive_update_is_partial_and_keeps_concurrent_changes(self):
+        store, catalog = setup([(ZIP1, make_zip([(HTML, page(SNIPPET))]))])
+        real_put = store.put
+
+        def put(key, data, content_type):
+            catalog.archives[ARCHIVE]["name"] = "Renamed meanwhile"
+            real_put(key, data, content_type)
+        store.put = put
+        self.assertEqual(run(store, catalog, now=lambda: 7)[0], 200)
+        self.assertEqual(catalog.archives[ARCHIVE]["name"], "Renamed meanwhile")
+        self.assertEqual(catalog.archives[ARCHIVE]["indexedAt"], 7)
+
+    def test_archive_deleted_during_index_is_not_resurrected(self):
+        store, catalog = setup([(ZIP1, make_zip([(HTML, page(SNIPPET))]))])
+        real_put = store.put
+
+        def put(key, data, content_type):
+            del catalog.archives[ARCHIVE]  # DELETE archive lands between get_archive and the update
+            real_put(key, data, content_type)
+        store.put = put
+        status, body = run(store, catalog)
+        self.assertEqual((status, body), (404, {"error": "archive not found"}))
+        self.assertNotIn(ARCHIVE, catalog.archives)
+        self.assertNotIn(ig_archive.index_key(ARCHIVE), store.objects)
 
     def test_unknown_archive_and_no_zips(self):
         store, catalog = setup([])

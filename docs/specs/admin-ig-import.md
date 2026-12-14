@@ -173,7 +173,7 @@ Rules:
 - HTML entries read: name matches `^(?:[^/]+/)?your_instagram_activity/media/(posts_\d{1,2}|posts|archived_posts)\.html$`. Read order: `posts_N` by N ascending, then `archived_posts`, then `posts`. Any other entry is not opened.
 - Media candidates: name matches `(?:^|/)(media/(?:posts|archived_posts)/[A-Za-z0-9_./-]+\.(?:webp|jpe?g|png))$` and contains no `..` and no `messages/` segment. The resolution key is the captured `media/...` part.
 - Decompressed HTML is capped at 20 MiB (check `usize` before reading).
-- Entry bytes: read 30 bytes at `off` and check the signature `PK\x03\x04`. Let `n` and `m` be the local name and extra lengths. Data starts at `off + 30 + n + m`. Read `csize` bytes there.
+- Entry bytes: read 30 bytes at `off` and check the signature `PK\x03\x04`. Let `n` and `m` be the local name and extra lengths. Data starts at `off + 30 + n + m`. Read `csize` bytes there. The local name must equal the allowlisted HTML name, or have the post's `src` as its media key; otherwise `bad entry header` (a crafted central directory cannot redirect an allowlisted name to another entry).
 - Method 0: bytes as-is. Method 8: `zlib.decompressobj(-15).decompress(data, MAX + 1)`, failing if the output exceeds the limit. Any other method is an error.
 - Limit for media: `csize` and output both at most `MAX_UPLOAD_BYTES` (25 MiB). Preview and import reject larger entries before reading.
 
@@ -239,7 +239,7 @@ Expected results on the snippet: one post, `mediaId "17900000000000001"`, `capti
 - Ports (duck-typed, implemented by `handler.py` with boto3 and DynamoDB, and by `scripts/dev-server.py` with a directory and dicts):
   - store: `head(key) -> int | None`, `read(key, start, length) -> bytes`, `put(key, data, content_type)`, `exists(key) -> bool`, `delete_many(keys)`, `list_keys(prefix) -> list[str]`.
   - catalog:
-    - `get_archive(id)`, `save_archive(item)`, `list_archives()`, `create_archive(item)`, `delete_archive_items(id)`.
+    - `get_archive(id)`, `save_archive(item)` (updates only the given attributes, conditional on `attribute_exists(sk)`, returns `False` if the archive is gone; index then deletes its `index.json` and returns 404), `list_archives()`, `create_archive(item)`, `delete_archive_items(id)`.
     - `put_zip(archiveId, zipItem) -> bool` (conditional `attribute_not_exists`), `list_zips(archiveId) -> list`.
     - `get_media_state(mediaId)`, `put_media_state(mediaId, item)`, `delete_media_state(mediaId)`.
     - `media_states() -> dict`: Query on `pk=IGMEDIA`, paginated. Cost is proportional to the owner's curated decisions (skips and imports), not to archive size. Called once per request that needs counts or derived state.

@@ -7,6 +7,8 @@ everything else are never read. See docs/specs/admin-ig-import.md.
 Store port: head(key) -> int | None, read(key, start, length) -> bytes,
 put(key, data, content_type), exists(key), delete_many(keys), list_keys(prefix).
 Catalog port (used here): get_archive(id), save_archive(item), list_zips(id).
+save_archive updates only the attributes in item (besides id), conditional on the archive
+still existing (UpdateItem with attribute_exists(sk)), and returns False if it is gone.
 """
 
 import datetime
@@ -88,8 +90,13 @@ class RangeReader(io.RawIOBase):
         return data
 
 
-def read_entry(store, key, loc, limit):
-    """Bytes of one zip entry at loc {off, csize, usize, method}, at most limit bytes out."""
+def read_entry(store, key, loc, limit, name):
+    """Bytes of one zip entry at loc {off, csize, usize, method}, at most limit bytes out.
+
+    name is the allowlisted entry name (HTML) or media key the locator came from. The local
+    header's name must match it, so a crafted central directory cannot redirect an
+    allowlisted name to another entry's bytes.
+    """
     csize, usize, method = loc["csize"], loc["usize"], loc["method"]
     if method not in (0, 8):
         raise EntryError("unsupported method")
@@ -99,9 +106,13 @@ def read_entry(store, key, loc, limit):
     if len(head) != 30 or head[:4] != b"PK\x03\x04":
         raise EntryError("bad entry header")
     n, m = struct.unpack("<HH", head[26:30])
-    data = store.read(key, loc["off"] + 30 + n + m, csize)
-    if len(data) != csize:
+    rest = store.read(key, loc["off"] + 30, n + m + csize)
+    if len(rest) != n + m + csize:
         raise EntryError("truncated entry")
+    local = rest[:n].decode("utf-8", "replace")
+    if local != name and media_key(local) != name:
+        raise EntryError("bad entry header")
+    data = rest[n + m:]
     if method == 8:
         try:
             data = zlib.decompressobj(-15).decompress(data, limit + 1)
@@ -245,6 +256,8 @@ def parse_posts_html(text):
     p = _BlockParser()
     p.feed(text)
     p.close()
+    if p.block is not None:  # truncated or unbalanced document: keep the last block
+        p._close()
     return p.posts, p.dropped
 
 
@@ -266,7 +279,7 @@ def build_index(store, archive_id, zips, deadline, clock):
     Returns (doc, zip_results, reason): doc is None when reason is set
     ("zip read failed" or "deadline"). Never writes.
     """
-    html_entries = []  # (rank, zip_order, zipId, key, loc, name)
+    html_entries = []  # (rank, zip_order, zipId, key, text, basename)
     resolve = {}  # media key -> locator; first zip wins
     results = []
     try:
@@ -278,7 +291,7 @@ def build_index(store, archive_id, zips, deadline, clock):
             try:
                 if store.head(key) != int(z["size"]):
                     raise EntryError("missing or size mismatch")
-                found_html, found_media = [], {}
+                found_html, found_media = [], {}  # found_html: (rank, order, zipId, key, loc, basename, name)
                 with zipfile.ZipFile(RangeReader(store, key, int(z["size"]))) as zf:
                     for info in zf.infolist():
                         rank = html_rank(info.filename)
@@ -292,14 +305,15 @@ def build_index(store, archive_id, zips, deadline, clock):
                         if rank:
                             if info.file_size > MAX_HTML_BYTES:
                                 raise EntryError("html too large")
-                            found_html.append((rank, order, zid, key, loc, info.filename.rsplit("/", 1)[-1]))
+                            found_html.append((rank, order, zid, key, loc, info.filename.rsplit("/", 1)[-1],
+                                               info.filename))
                         else:
                             found_media.setdefault(mkey, dict(loc, zipId=zid))
                 # Read this zip's HTML now, so a read error is charged to this zip.
                 for entry in found_html:
                     if clock() > deadline:
                         raise _Deadline()
-                    raw = read_entry(store, key, entry[4], MAX_HTML_BYTES)
+                    raw = read_entry(store, key, entry[4], MAX_HTML_BYTES, entry[6])
                     html_entries.append(entry[:4] + (raw.decode("utf-8", "replace"), entry[5]))
                 for mkey, loc in found_media.items():
                     resolve.setdefault(mkey, loc)
@@ -359,8 +373,10 @@ def run_index(store, catalog, archive_id, clock=time.monotonic, now=time.time):
         return 503, {"written": False, "reason": reason, "zips": results}
     store.put(index_key(archive_id), dump_index(doc), "application/json")
     indexed_at = int(now())
-    catalog.save_archive(dict(archive, id=archive_id, indexedAt=indexed_at,
-                              postCount=doc["postCount"], unresolved=doc["unresolved"]))
+    if not catalog.save_archive({"id": archive_id, "indexedAt": indexed_at,
+                                 "postCount": doc["postCount"], "unresolved": doc["unresolved"]}):
+        store.delete_many([index_key(archive_id)])  # archive deleted meanwhile: leave nothing behind
+        return 404, {"error": "archive not found"}
     LOG.info("ig index: archive %s written, %d zips, %d posts, %d unresolved",
              archive_id, len(zips), doc["postCount"], doc["unresolved"])
     return 200, {"written": True, "postCount": doc["postCount"], "unresolved": doc["unresolved"],
