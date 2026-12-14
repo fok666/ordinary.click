@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
-import { mapModel } from "../site/route-geometry.js";
+import { mapModel, hoverModel } from "../site/route-geometry.js";
 import { mapCandidates } from "../site/route-forks.js";
 import { MONO, alpha, themeColors, fitText, tickLabel, drawMap, drawStrip } from "../site/route-draw.js";
 
@@ -417,10 +417,13 @@ test("11. hovering a photo, an echo or a marker highlights it; ticks and gutters
   const none = draw(M2a, { img: imgLoaded() }).rec;
   assert.ok(none.length > 0, "the map draws without a hover");
 
-  const photo = draw(M2a, { hover: { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") }, img: imgLoaded() }).rec;
-  const underline = must(photo, "fillRect", [834.5, 754.02, 39.06, 1.5], "photo underline");
+  const Mg = hoverModel(M2a, { q: 1, x: 854.03 });
+  const photo = draw(Mg, { hover: { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") }, img: imgLoaded() }).rec;
+  const underline = must(photo, "fillRect", [845.38, 763.4, 67.2, 1.5], "grown photo underline");
   assert.equal(underline.state.fillStyle, INK);
-  assert.equal(findAll(none, "fillRect", [834.5, 754.02, 39.06, 1.5]).length, 0, "no underline without a hover");
+  assert.ok(indexOf(photo, "fillRect", [845.38, 763.4, 67.2, 1.5]) > indexOf(photo, "drawImage", [845.38, 714.6, 67.2, 44.8]), "the underline follows the grown photo");
+  assert.equal(findAll(photo, "fillRect", [834.5, 754.02, 39.06, 1.5]).length, 0, "the rest underline is not drawn");
+  assert.equal(findAll(none, "fillRect", [845.38, 763.4, 67.2, 1.5]).length, 0, "no underline without a hover");
 
   const echo = draw(M2a, { hover: { kind: "echo", strand: 1, lane: 0, k: 1, i: idx("p2") }, img: imgLoaded() }).rec;
   const knock = must(echo, "fillRect", [472.5, 720, 47, 34], "echo knock-out");
@@ -470,15 +473,15 @@ test("12. a long lane name in the tip row is fitted and its count follows", () =
 
 const lastIndex = (rec, pred) => rec.reduce((n, r, i) => (pred(r) ? i : n), -1);
 
-test("13. hover highlights and fold markers are painted over the strands, and drawMap leaves the context as it found it", () => {
+test("13. hover highlights are painted over the strands, fold markers after their strand's step, and drawMap leaves the context as it found it", () => {
   const M3 = buildM3();
   const echoHover = { kind: "echo", strand: 2, lane: 1, k: 0, i: idx("p2") };
   const { rec, ctx } = draw(M3, { hover: echoHover, img: imgLoaded() });
 
-  const lastStrand = lastIndex(rec, (r) => r.op === "fillText" && r.args[0] === "6" && r.args[1] === 124);
-  assert.ok(lastStrand >= 0, "the last strand label is drawn");
   const iMarker = indexOf(rec, "arc", [533.5, 767, 2.6]);
-  assert.ok(iMarker > lastStrand, "fold markers are painted after every strand");
+  const iEverything = indexOf(rec, "drawImage", [403.75, 771, 34.5, 23]);
+  assert.ok(iEverything >= 0, "the Everything junction is drawn");
+  assert.ok(iMarker > iEverything, "a fold marker is painted after its strand's step and photos");
 
   const iEchoPaint = indexOf(rec, "drawImage", [626.5, 735, 39, 26]);
   assert.ok(iEchoPaint >= 0 && rec[iEchoPaint].state.globalAlpha === 0.85, "the strand's own echo is painted at 0.85");
@@ -496,9 +499,9 @@ test("13. hover highlights and fold markers are painted over the strands, and dr
   assert.equal(ctx.shadowBlur, 0, "shadowBlur is restored");
 
   const M2a = buildM2a();
-  const photo = draw(M2a, { hover: { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") }, img: imgLoaded() }).rec;
-  const iImage = indexOf(photo, "drawImage", [834.5, 723.98, 39.06, 26.04]);
-  const iUnder = indexOf(photo, "fillRect", [834.5, 754.02, 39.06, 1.5]);
+  const photo = draw(hoverModel(M2a, { q: 1, x: 854.03 }), { hover: { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") }, img: imgLoaded() }).rec;
+  const iImage = indexOf(photo, "drawImage", [845.38, 714.6, 67.2, 44.8]);
+  const iUnder = indexOf(photo, "fillRect", [845.38, 763.4, 67.2, 1.5]);
   assert.ok(iImage >= 0 && iUnder > iImage, "the photo underline is painted after the photo");
   assert.ok(iUnder > lastIndex(photo, (r) => r.op === "fillText"), "the photo underline is painted after the strand labels");
 });
@@ -922,4 +925,91 @@ test("35. a hovered marker names its lane from the data, not from the step key",
   assert.ok(name, "the lane name is drawn beside the marker");
   assert.equal(name.args[0], "Alpine journal of the long winter");
   assert.equal(name.state.font, SERIF_12);
+});
+
+// Magnification (spec Interfaces, Magnification): drawMap draws a hoverModel result.
+const mHover = (M, q, x) => hoverModel(M, { q, x });
+
+test("36. a magnified strand draws its grown photos and the junction frame at the grown size", () => {
+  const M = mHover(buildM1(), 0, 646);
+  const { rec } = draw(M, { img: imgLoaded() });
+  const p2 = must(rec, "drawImage", [598, 738, 96, 64], "grown p2");
+  assert.equal(p2.state.shadowBlur, 14);
+  must(rec, "drawImage", [533.39, 750.8, 57.61, 38.41], "grown p1");
+  must(rec, "drawImage", [701, 750.8, 57.61, 38.41], "grown p3");
+  const frame = must(rec, "strokeRect", [594, 734, 104, 72], "grown junction frame");
+  assert.equal(frame.state.strokeStyle, INK);
+  assert.equal(frame.state.lineWidth, 1.5);
+  assert.equal(findAll(rec, "drawImage", [614.5, 749, 63, 42]).length, 0, "the rest junction is not drawn");
+});
+
+test("37. the hovered strand is painted after every other strand", () => {
+  const Mr = buildM2a();
+  const plain = draw(Mr, { img: imgLoaded() }).rec;
+  const iAlpsPlain = indexOf(plain, "drawImage", [764.5, 716, 63, 42]);
+  const iEveryPlain = indexOf(plain, "drawImage", [472.75, 760, 46.5, 31]);
+  assert.ok(iAlpsPlain >= 0 && iEveryPlain >= 0, "both junctions are drawn on the plain model");
+  assert.ok(iAlpsPlain < iEveryPlain, "plain: the Alps junction comes before the Everything junction");
+
+  const { rec } = draw(mHover(Mr, 1, 796), { img: imgLoaded() });
+  const iAlps = indexOf(rec, "drawImage", [748, 705, 96, 64]);
+  const iEvery = indexOf(rec, "drawImage", [472.75, 760, 46.5, 31]);
+  assert.ok(iAlps >= 0, "the grown Alps junction is drawn");
+  assert.ok(iEvery >= 0, "the Everything junction is drawn");
+  assert.ok(iAlps > iEvery, "hovered: the Alps junction comes after the Everything junction");
+});
+
+test("38. a fold marker is painted with its strand, before the hovered strand's grown junction", () => {
+  const { rec } = draw(mHover(buildM3(), 2, 871), { img: imgLoaded() });
+  const iEvery = indexOf(rec, "drawImage", [403.75, 771, 34.5, 23]);
+  const iMarker = indexOf(rec, "arc", [533.5, 767, 2.6]);
+  const iGrown = indexOf(rec, "drawImage", [823, 716, 96, 64]);
+  assert.ok(iEvery >= 0, "the Everything junction is drawn");
+  assert.ok(iMarker >= 0, "the fold marker is drawn");
+  assert.ok(iGrown >= 0, "the hovered strand's grown junction is drawn");
+  assert.ok(iEvery < iMarker, "the marker follows the Everything junction");
+  assert.ok(iMarker < iGrown, "the marker precedes the hovered strand's grown junction");
+});
+
+test("39. stubs and a hovered stub's label follow the grown junction", () => {
+  const M = mHover(buildM2a(), 0, 496);
+  const { rec } = draw(M, { img: imgLoaded() });
+  mustPath(rec, [[496, 802.3], [496, 813.3]], "grown Snow stub");
+  assert.ok(find(rec, "arc", [496, 813.3, 2]), "the stub dot sits at the grown end");
+  assert.equal(rec.filter((r, n) => r.op === "moveTo" && argsMatch(r, [496, 793], 0.01) && rec[n + 1] && argsMatch(rec[n + 1], [496, 804], 0.01)).length, 0, "no rest stub is drawn");
+
+  const hover = { kind: "stub", strand: 0, lane: 0, j: 0, i: idx("p2"), key: "t:snow" };
+  const { rec: hovered } = draw(M, { hover, img: imgLoaded() });
+  const knock = must(hovered, "fillRect", [507, 790.3, 120.8, 18], "grown stub label knock-out");
+  assert.equal(knock.state.fillStyle, WALL);
+  const text = must(hovered, "fillText", ["Snow  3 in all", 511, 803.3], "grown stub label");
+  assert.equal(text.state.font, SERIF_12);
+  assert.equal(text.state.fillStyle, INK);
+});
+
+test("40. grown neighbours are drawn by the grown height: image, shadow and fade, dots when small", () => {
+  const { rec } = draw(mHover(buildM2a(), 1, 854.03), { img: imgLoaded() });
+  const p4 = must(rec, "drawImage", [919.58, 727.88, 27.36, 18.24], "grown p4");
+  assert.equal(p4.state.shadowBlur, 0);
+  const p1 = must(rec, "drawImage", [845.38, 714.6, 67.2, 44.8], "grown p1");
+  assert.equal(p1.state.shadowBlur, 14);
+  const p3 = must(rec, "arc", [955.94, 737, 2], "grown p3 dot");
+  assert.ok(near(p3.state.globalAlpha, 0.6406, 0.0001), `p3 dot alpha ${p3.state.globalAlpha}`);
+  assert.equal(p3.state.fillStyle, MUTED);
+  const p5 = must(rec, "arc", [962.94, 737, 2], "grown p5 dot");
+  assert.ok(near(p5.state.globalAlpha, 0.5732, 0.0001), `p5 dot alpha ${p5.state.globalAlpha}`);
+});
+
+test("41. a fold marker is drawn once, with its own strand only: not again for the strands below it, and not when no step owns its lane", () => {
+  const M = buildM3();
+  const once = (model, what) => assert.equal(findAll(draw(model, { img: imgLoaded() }).rec, "arc", [533.5, 767, 2.6]).length, 1, what);
+  once(M, "plain: the lane 1 marker is drawn once");
+  once(mHover(M, 2, 871), "hovered: the lane 1 marker is drawn once");
+  once(mHover(M, 0, 496), "hovering the lower strand: the lane 1 marker is drawn once");
+  // A marker on lane 2 lies above the lower strand's step (its upper bound is the strand on lane 2)
+  // and at or above the top strand, so no strand's step owns it.
+  const stray = { x: 900.5, y: 701, lane: 2, k: 0, i: idx("p2") };
+  const { rec } = draw({ ...M, markers: [...M.markers, stray] }, { img: imgLoaded() });
+  assert.equal(findAll(rec, "arc", [900.5, 701, 2.6]).length, 0, "a marker outside every strand's step is not drawn");
+  assert.equal(findAll(rec, "arc", [533.5, 767, 2.6]).length, 1, "the owned marker is still drawn once");
 });

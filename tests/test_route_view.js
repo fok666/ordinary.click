@@ -1209,3 +1209,24 @@ test("31. the desk shell's #route-maphit holds the empty #route-fnote-box as its
     t.app.innerHTML,
   );
 });
+
+test("32. magnifying a hovered strand changes neither the main lane, #route-track nor #route-maphit's box", async () => {
+  // GIVEN fixture F on the Snow lane in auto-hide with the map open by pointerenter
+  const t = setup({ hash: SNOW, auto: true, trackW: 1096 });
+  await t.ready();
+  const maphit = t.el("route-maphit");
+  maphit.dispatch("pointerenter", {});
+  const strip = () => figHeights(t.el("route-strip").innerHTML);
+  t.paint();
+  assert.equal(strip()[0], 622);
+  assert.equal(t.el("route-track").style.height, "644px");
+  const box = [maphit.style.top, maphit.style.height];
+  // WHEN the pointer moves on #route-maphit to p1 and a frame is painted
+  maphit.dispatch("pointermove", at64(854.03, 737));
+  const rec = t.paint();
+  // THEN the grown underline is painted and nothing else moved
+  assert.ok(rec.some((r) => r.op === "fillRect" && [845.38, 763.4, 67.2, 1.5].every((v, n) => Math.abs(r.args[n] - v) <= 0.01)), "grown underline");
+  assert.equal(strip()[0], 622);
+  assert.equal(t.el("route-track").style.height, "644px");
+  assert.deepEqual([maphit.style.top, maphit.style.height], box);
+});

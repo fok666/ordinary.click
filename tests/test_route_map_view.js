@@ -16,7 +16,7 @@ import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
 import { laneName } from "../site/route-lanes.js";
 import { createRouteState } from "../site/route-state.js";
-import { mapModel } from "../site/route-geometry.js";
+import { mapModel, hoverModel } from "../site/route-geometry.js";
 import { themeColors } from "../site/route-draw.js";
 import { createMapView } from "../site/route-map-view.js";
 
@@ -389,6 +389,15 @@ const texts = (rec) => rec.filter((r) => r.op === "fillText").map((r) => r.args[
 const gutterLabels = (rec) => rec.filter((r) => r.op === "fillText" && r.args[1] === 44).map((r) => r.args[0]);
 // Hover underline of a photo item (spec Hover): ink bar 1.5 px high under the photo.
 const photoBar = (S, it) => [it.x - it.w / 2, S.y + Math.max(it.h, 4) / 2 + 4, Math.max(it.w, 4), 1.5];
+// The grown underline of p1 while the pointer rests at (854.03, 737): the bar in hoverModel(M, {q 1, x 854.03}).
+const growBar = (M, x = 854.03) => {
+  const G = hoverModel(M, { q: 1, x });
+  const S = strandOf(G, 1);
+  const it = S.grown.items.find((n) => n.i === idx("p1"));
+  assert.ok(it, "grown p1");
+  return photoBar(S, it);
+};
+const near = (a, b, eps = 0.01) => a.length === b.length && a.every((v, n) => Math.abs(v - b[n]) <= eps);
 
 // ---------- tests ----------
 
@@ -517,12 +526,14 @@ test("hover on a strand photo reports it once, shows the pointer cursor and unde
   const afterFirst = t.paint();
   t.maphit.dispatch("pointermove", at64(p1.x, S.y));
   const rec = t.paint();
+  const bar = growBar(M, p1.x);
+  assert.ok(near(bar, [845.38, 763.4, 67.2, 1.5]), "the grown bar of p1: " + bar);
   // THEN onHover named p1 once and the cursor is pointer
   assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }]);
   assert.equal(t.maphit.style.cursor, "pointer");
   // and the frame underlines the photo with an ink bar 1.5 px high
-  assert.ok(has(afterFirst, "fillRect", photoBar(S, p1), { fillStyle: INK }), "bar after the first move");
-  assert.ok(has(rec, "fillRect", photoBar(S, p1), { fillStyle: INK }), "bar after the second move");
+  assert.ok(has(afterFirst, "fillRect", bar, { fillStyle: INK }), "bar after the first move");
+  assert.ok(has(rec, "fillRect", bar, { fillStyle: INK }), "bar after the second move");
   // WHEN the pointer moves into the empty area beside the map
   t.maphit.dispatch("pointermove", at64(M.sc.gx1 + 40, M.top + M.maph - 1));
   const after = t.paint();
@@ -530,6 +541,7 @@ test("hover on a strand photo reports it once, shows the pointer cursor and unde
   assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }, null]);
   assert.equal(t.maphit.style.cursor, "default");
   assert.ok(!has(after, "fillRect", photoBar(S, p1)), "no bar after leaving the photo");
+  assert.ok(!has(after, "fillRect", bar), "no grown bar after leaving the photo");
 });
 
 test("hover and click on a fold marker agree: the panel names the folded lane's photo and the click returns to it", () => {
@@ -570,7 +582,7 @@ test("a click returns to the photo, the hovered photo or the lane's last focus",
   // GIVEN the Snow lane map view WHEN maphit receives a click on p4's point
   const a = mount(SNOW);
   a.paint();
-  a.maphit.dispatch("click", at64(p4.x, S.y));
+  a.maphit.dispatch("click", at64(890, S.y));
   // THEN lanes are Everything -> Alps focused on p4
   assert.deepEqual(names(a), ["Everything", "Alps"]);
   assert.equal(a.state.focusId(), "p4");
@@ -602,7 +614,7 @@ test("a click returns to the photo, the hovered photo or the lane's last focus",
   const pushesBefore = d.history.pushes.length;
   assert.notEqual(d.state.focusId(), "p4", "the structure change moved the focus off p4");
   // WHEN maphit receives a click on p4's point of the painted map
-  d.maphit.dispatch("click", at64(p4.x, S.y));
+  d.maphit.dispatch("click", at64(890, S.y));
   // THEN the click lands where the painted map shows p4: Alps focused on p4
   assert.equal(d.state.focusId(), "p4");
   assert.deepEqual(names(d), ["Everything", "Alps"]);
@@ -775,7 +787,8 @@ test("pointerleave clears the hover: null reported, default cursor, no underline
   t.maphit.dispatch("pointermove", at64(p1.x, S.y));
   const hot = t.paint();
   assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }]);
-  assert.ok(has(hot, "fillRect", photoBar(S, p1), { fillStyle: INK }), "p1 is underlined while hovered");
+  const bar = growBar(M, p1.x);
+  assert.ok(has(hot, "fillRect", bar, { fillStyle: INK }), "p1 is underlined (grown) while hovered");
   // WHEN the pointer leaves the map and a frame is painted
   t.maphit.dispatch("pointerleave", at64(p1.x, S.y));
   const rec = t.paint();
@@ -783,6 +796,7 @@ test("pointerleave clears the hover: null reported, default cursor, no underline
   assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }, null]);
   assert.equal(t.maphit.style.cursor, "default");
   assert.ok(!has(rec, "fillRect", photoBar(S, p1)), "no bar after the pointer left");
+  assert.ok(!has(rec, "fillRect", bar), "no grown bar after the pointer left");
 });
 
 test("only a primary press inside the tip row starts a scrub", () => {
@@ -1207,4 +1221,261 @@ test("integration: the lane's fork candidates are computed once per structure ch
   const forked = perPaint();
   const after = perPaint();
   assert.ok(forked > after, `forked paint ${forked} builds, next paint ${after} reuses`);
+});
+
+// ---------- magnification wiring (spec Magnification, Click reuse) ----------
+
+const rectsOf = (rec) => rec.filter((r) => r.op === "fillRect").map((r) => r.args);
+const hasNear = (rec, args) => rectsOf(rec).some((a) => near(a, args));
+const bar1 = [845.38, 763.4, 67.2, 1.5];
+
+test("integration: a hovered strand grows under the pointer, keeps the hover within its reach and rests again after pointerleave", () => {
+  // GIVEN fixture F's Snow lane map view at p1 (Alps strand at y 737)
+  const t = mount(SNOW_P1);
+  t.paint();
+  // WHEN the pointer moves onto p1 and a frame is painted
+  t.maphit.dispatch("pointermove", at64(854.03, 737));
+  const first = t.paint();
+  // THEN p1 is reported and drawn grown with its underline
+  assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }]);
+  assert.ok(hasNear(first, [845.38, 714.6, 67.2, 44.8]), "grown p1 placeholder");
+  assert.ok(hasNear(first, bar1), "grown underline");
+  // WHEN the pointer drops to y 760 and a frame is painted
+  t.maphit.dispatch("pointermove", at64(854.03, 760));
+  const second = t.paint();
+  // THEN the hover is kept: nothing new reported, pointer cursor, same underline
+  assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }]);
+  assert.equal(t.maphit.style.cursor, "pointer");
+  assert.ok(hasNear(second, bar1), "underline kept");
+  // WHEN the pointer leaves
+  t.maphit.dispatch("pointerleave", at64(854.03, 760));
+  const left = t.paint();
+  // THEN null is reported and the strand is drawn at rest
+  assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }, null]);
+  assert.ok(!hasNear(left, [845.38, 714.6, 67.2, 44.8]), "no grown placeholder");
+  assert.ok(!hasNear(left, bar1), "no underline");
+  assert.ok(has(left, "fillRect", [764.5, 716, 63, 42]), "rest junction placeholder");
+});
+
+test("integration: a click reuses the hit of the last move within 1 px and tests afresh otherwise", () => {
+  const names = (t) => t.state.lanes.map((L) => laneName(D, L));
+  // GIVEN a pointer move to (838.5, 737) and a frame
+  const a = mount(SNOW_P1);
+  a.paint();
+  a.maphit.dispatch("pointermove", at64(838.5, 737));
+  a.paint();
+  // WHEN the click lands at (838, 737) THEN it returns to the hovered p1
+  a.maphit.dispatch("click", at64(838, 737));
+  assert.deepEqual(names(a), ["Everything", "Alps"]);
+  assert.equal(a.state.focusId(), "p1");
+  assert.deepEqual(a.history.pushes, ["#/r/t%3Aalps~p2?at=p1"]);
+  // in contrast a fresh view's click at (838, 737) lands on p2
+  const b = mount(SNOW_P1);
+  b.paint();
+  b.maphit.dispatch("click", at64(838, 737));
+  assert.deepEqual(b.history.pushes, ["#/r/t%3Aalps~p2?at=p2"]);
+  // a click 2 px away from the move tests afresh
+  const c = mount(SNOW_P1);
+  c.paint();
+  c.maphit.dispatch("pointermove", at64(838.5, 737));
+  c.paint();
+  c.maphit.dispatch("click", at64(836, 737));
+  assert.deepEqual(c.history.pushes, ["#/r/t%3Aalps~p2?at=p2"]);
+  // a structure change clears the stored hit
+  const d = mount(SNOW_P1);
+  d.paint();
+  d.maphit.dispatch("pointermove", at64(838.5, 737));
+  d.paint();
+  d.view.draw("structure");
+  d.paint();
+  d.maphit.dispatch("click", at64(838, 737));
+  assert.deepEqual(d.history.pushes, ["#/r/t%3Aalps~p2?at=p2"]);
+  // fresh views at the rest x of p1 and a point right of the grown junction
+  const e = mount(SNOW_P1);
+  e.paint();
+  e.maphit.dispatch("click", at64(883, 737));
+  assert.deepEqual(e.history.pushes, ["#/r/t%3Aalps~p2?at=p1"]);
+  const f = mount(SNOW_P1);
+  f.paint();
+  f.maphit.dispatch("click", at64(890, 737));
+  assert.deepEqual(f.history.pushes, ["#/r/t%3Aalps~p2?at=p4"]);
+});
+
+test("integration: a stub click after a move forks, and only the moved view's hit is reused", () => {
+  // GIVEN the Snow lane view, no strand hovered
+  const t = mount(SNOW_P1);
+  t.paint();
+  // WHEN the pointer moves onto the Everything stub's box edge and a click follows 1 px away
+  t.maphit.dispatch("pointermove", at64(505, 804));
+  t.maphit.dispatch("click", at64(506, 804));
+  // THEN the Everything lane forks at p2 with Snow
+  assert.deepEqual(laneNames(t), ["Everything", "Snow"]);
+  assert.equal(t.state.focusId(), "p2");
+  assert.deepEqual(t.history.pushes, ["#/r/t%3Asnow~p2?at=p2"]);
+  // a fresh view's click at (506, 804) pushes nothing
+  const u = mount(SNOW_P1);
+  u.paint();
+  u.maphit.dispatch("click", at64(506, 804));
+  assert.deepEqual(u.history.pushes, []);
+});
+
+test("integration: the stub under a grown junction stays under the pointer and a click on it forks", () => {
+  // GIVEN the Snow lane view
+  const t = mount(SNOW_P1);
+  t.paint();
+  // WHEN the pointer hovers the Everything strand at (496, 775.5)
+  t.maphit.dispatch("pointermove", at64(496, 775.5));
+  const first = t.paint();
+  assert.deepEqual(t.hovers, [{ lane: 0, i: idx("p2") }]);
+  assert.ok(hasNear(first, [458.8, 750.7, 74.4, 49.6]), "grown Everything junction");
+  // WHEN the pointer moves onto the stub below it
+  t.maphit.dispatch("pointermove", at64(496, 813));
+  const rec = t.paint();
+  // THEN the hover is cleared, the cursor stays a pointer and the stub hangs under the grown junction
+  assert.deepEqual(t.hovers, [{ lane: 0, i: idx("p2") }, null]);
+  assert.equal(t.maphit.style.cursor, "pointer");
+  assert.ok(hasNear(rec, [458.8, 750.7, 74.4, 49.6]), "junction still grown");
+  const m = rec.findIndex((r) => r.op === "moveTo" && near(r.args, [496, 802.3]));
+  assert.ok(m >= 0, "stub starts under the grown junction");
+  assert.ok(near(rec[m + 1].args, [496, 813.3]) && rec[m + 1].op === "lineTo", "stub path");
+  // AND the click forks Everything with Snow
+  t.maphit.dispatch("click", at64(496, 813));
+  assert.deepEqual(t.history.pushes, ["#/r/t%3Asnow~p2?at=p2"]);
+});
+
+test("integration: a lane change leaves no hovered strand behind", () => {
+  // GIVEN the Everything strand hovered and drawn grown
+  const t = mount(SNOW_P1);
+  t.paint();
+  t.maphit.dispatch("pointermove", at64(496, 775.5));
+  const grown = t.paint();
+  assert.ok(hasNear(grown, [458.8, 750.7, 74.4, 49.6]), "grown Everything junction");
+  // WHEN the route returns to the Everything lane and a frame is painted
+  t.state.returnTo(1, 1);
+  const rec = t.paint();
+  // THEN the lanes are Everything -> Alps and the Everything strand is at rest
+  assert.deepEqual(laneNames(t), ["Everything", "Alps"]);
+  assert.ok(has(rec, "fillRect", [614.5, 749, 63, 42]), "rest junction placeholder at y 770");
+  assert.ok(!hasNear(rec, [458.8, 750.7, 74.4, 49.6]), "no grown junction");
+  // the only 1.5 px bar is the Everything strand's own solid line (x 196), never a photo underline
+  assert.ok(!rectsOf(rec).some((a) => a[3] === 1.5 && a[0] !== 196), "no 1.5 px underline");
+});
+
+// ---------- click reuse and hover ownership: boundaries and branches (spec R31, Magnification) ----------
+
+test("integration: the click reuse tolerance is 1 px on each axis, so a click 1.5 px away tests afresh", () => {
+  // the Snow stub of the Everything strand hits x 487 to 505 and y up to 813; just outside it hits nothing
+  const forked = (t) => t.history.pushes.length === 1 && t.history.pushes[0] === "#/r/t%3Asnow~p2?at=p2";
+  const clickAfterMove = (move, click) => {
+    const t = mount(SNOW_P1);
+    t.paint();
+    t.maphit.dispatch("pointermove", at64(...move));
+    t.paint();
+    t.maphit.dispatch("click", at64(...click));
+    return t;
+  };
+  // GIVEN a move onto the stub's bottom edge (496, 813)
+  // WHEN the click lands exactly 1 px below (496, 814), outside the stub, THEN the stored stub hit is reused
+  assert.ok(forked(clickAfterMove([496, 813], [496, 814])), "1 px below reuses");
+  // WHEN the click lands 1.5 px below THEN it tests afresh, finds nothing and forks nothing
+  assert.deepEqual(clickAfterMove([496, 813], [496, 814.5]).history.pushes, [], "1.5 px below tests afresh");
+  // WHEN the click lands far below with the same x THEN it tests afresh too
+  assert.deepEqual(clickAfterMove([496, 813], [496, 830]).history.pushes, [], "far below tests afresh");
+  // GIVEN a move onto the stub's right edge (505, 804)
+  // WHEN the click lands 1.5 px to the right (506.5, 804) THEN it tests afresh and forks nothing
+  assert.deepEqual(clickAfterMove([505, 804], [506.5, 804]).history.pushes, [], "1.5 px right tests afresh");
+  // WHEN it lands exactly 1 px to the right THEN the stored stub hit is reused
+  assert.ok(forked(clickAfterMove([505, 804], [506, 804])), "1 px right reuses");
+});
+
+test("integration: a click reuses a null hit of the last move instead of testing afresh", () => {
+  // GIVEN a move to (506, 804), just right of the Snow stub's box, which hits nothing
+  const t = mount(SNOW_P1);
+  t.paint();
+  t.maphit.dispatch("pointermove", at64(506, 804));
+  t.paint();
+  assert.deepEqual(t.hovers, [], "nothing hovered");
+  // WHEN a click follows at (505, 804), where a fresh test would hit the stub
+  t.maphit.dispatch("click", at64(505, 804));
+  // THEN the stored null is reused: nothing forks
+  assert.deepEqual(laneNames(t), ["Everything", "Alps", "Snow"]);
+  assert.deepEqual(t.history.pushes, []);
+  // in contrast a fresh view's click at (505, 804) forks the stub
+  const u = mount(SNOW_P1);
+  u.paint();
+  u.maphit.dispatch("click", at64(505, 804));
+  assert.deepEqual(u.history.pushes, ["#/r/t%3Asnow~p2?at=p2"]);
+});
+
+test("integration: a paint re-hit that finds a new strand grows it, and the click reuses that refreshed hit", () => {
+  // GIVEN p1 of the Alps strand hovered at (854.03, 737) and drawn grown
+  const t = mount(SNOW_P1);
+  t.paint();
+  t.maphit.dispatch("pointermove", at64(854.03, 737));
+  const first = t.paint();
+  assert.ok(hasNear(first, bar1), "Alps grown");
+  // WHEN the pointer moves to (462.5, 761), where the grown Alps model hits nothing but the rest model hits Everything
+  t.maphit.dispatch("pointermove", at64(462.5, 761));
+  assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }, null], "the move itself hit nothing");
+  const rec = t.paint();
+  // THEN the paint re-hit hovers the Everything photo, and the frame is drawn with that strand grown
+  assert.equal(t.hovers.length, 3);
+  assert.equal(t.hovers[2].lane, 0);
+  assert.ok(hasNear(rec, [461.71, 752.64, 68.57, 45.71]), "grown Everything junction in the same frame");
+  assert.ok(hasNear(rec, [461.71, 802.36, 68.57, 1.5]), "Everything underline in the same frame");
+  assert.ok(!hasNear(rec, bar1), "Alps strand back at rest");
+  // AND a click at the same point lands on that photo rather than on the stale null
+  t.maphit.dispatch("click", at64(462.5, 761));
+  assert.equal(t.history.pushes.length, 1, "the click returned to the re-hit photo");
+  assert.deepEqual(laneNames(t), ["Everything"]);
+});
+
+test("integration: a hit that is not a photo or the hovered strand's stub ends the hover", () => {
+  const grownAlps = [845.38, 714.6, 67.2, 44.8];
+  const hoverAlps = () => {
+    const t = mount(SNOW_P1);
+    t.paint();
+    t.maphit.dispatch("pointermove", at64(854.03, 737));
+    assert.ok(hasNear(t.paint(), grownAlps), "Alps grown first");
+    return t;
+  };
+  // WHEN the pointer moves from the hovered Alps photo onto another strand's stub
+  const a = hoverAlps();
+  a.maphit.dispatch("pointermove", at64(496, 804));
+  const rec = a.paint();
+  // THEN the Alps strand is drawn at rest and the stub is hovered
+  assert.ok(!hasNear(rec, grownAlps), "no grown Alps photo");
+  assert.ok(!hasNear(rec, bar1), "no Alps underline");
+  assert.ok(has(rec, "fillRect", [764.5, 716, 63, 42]), "rest Alps junction");
+  assert.equal(a.maphit.style.cursor, "pointer");
+  // WHEN the pointer moves from the hovered Alps photo onto a tick of the main lane
+  const b = hoverAlps();
+  const M = modelOf(SNOW_P1, [0, 1]);
+  const tick = M.ticks[0];
+  b.maphit.dispatch("pointermove", at64(tick.x, M.top + 2));
+  const rec2 = b.paint();
+  // THEN the Alps strand is drawn at rest too
+  assert.ok(!hasNear(rec2, grownAlps), "no grown Alps photo after a tick");
+  assert.ok(!hasNear(rec2, bar1), "no Alps underline after a tick");
+  assert.ok(has(rec2, "fillRect", [764.5, 716, 63, 42]), "rest Alps junction after a tick");
+});
+
+test("integration: a scrub drag forgets the stored move hit, so the click that ends it tests afresh", () => {
+  // GIVEN a move onto p1 at (838.5, 737) and a frame
+  const t = mount(SNOW_P1);
+  const M = modelOf(SNOW_P1, [0, 1]);
+  t.paint();
+  t.maphit.dispatch("pointermove", at64(838.5, 737));
+  t.paint();
+  // WHEN a scrub starts in the tip row, drags along it and ends, and a frame is painted
+  t.maphit.dispatch("pointerdown", at64(M.sc.gx0 + 0.5 * M.sc.gw, M.tipY));
+  t.maphit.dispatch("pointermove", at64(M.sc.gx0 + 0.55 * M.sc.gw, M.tipY));
+  t.win.dispatch("pointerup", at64(M.sc.gx0 + 0.55 * M.sc.gw, M.tipY));
+  t.paint();
+  const before = t.history.pushes.length;
+  // AND a click lands within 1 px of the old move point
+  t.maphit.dispatch("click", at64(838, 737));
+  // THEN it tests afresh on the painted map (p2 of the Alps strand), not the stale p1
+  assert.equal(t.history.pushes.length, before + 1);
+  assert.match(t.history.pushes[before], /at=p2$/);
 });

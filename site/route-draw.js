@@ -5,7 +5,7 @@
 
 import { fmtNum } from "./route-data.js";
 import { laneName } from "./route-lanes.js";
-import { stubEnds } from "./route-geometry.js";
+import { stubEnds, junctionH } from "./route-geometry.js";
 import { tickLayout, placeBranches } from "./route-tiprow.js";
 
 export const MONO = 'ui-monospace, "SF Mono", Menlo, monospace';
@@ -65,6 +65,9 @@ const circle = (ctx, x, y, r) => {
 
 // The photo record for a photo index: the model's data when it carries any.
 const photoOf = (M, i) => (M.D ? M.D.P[i] : { i });
+
+// The items a strand draws: its grown ones while hovered, else its rest layout's.
+const shownItems = (S) => (S.grown ? S.grown.items : S.layout.items);
 
 // A photo of height h centred at (x, y): a dot under 10 px, else its image or a placeholder.
 function paintPhoto(ctx, C, img, photo, x, y, w, h, a, shadow) {
@@ -191,7 +194,7 @@ function drawTipRow(ctx, M, C, hover) {
 
 // Short lines under a strand's junction, each ending in a dot.
 function drawStubs(ctx, C, S) {
-  for (const e of stubEnds(S, S.jh)) {
+  for (const e of stubEnds(S, junctionH(S))) {
     ctx.save();
     ctx.globalAlpha = 0.8;
     ctx.strokeStyle = C.ink;
@@ -218,7 +221,7 @@ function markerLaneName(M, L) {
 // Floating label of a hovered stub: fork label and count on a knock-out.
 function drawStubLabel(ctx, M, C, hover) {
   const S = M.strands.find((s) => s.q === hover.strand);
-  const e = S && stubEnds(S, S.jh)[hover.j];
+  const e = S && stubEnds(S, junctionH(S))[hover.j];
   if (!e) return;
   ctx.font = fontOf(C, "serif");
   const text = e.label + "  " + e.count;
@@ -302,30 +305,37 @@ function drawStrandLabel(ctx, S, C, gx0) {
 function drawStrand(ctx, M, C, img, S) {
   const { gx0, gx1 } = M.sc;
   const L = S.layout;
+  const shown = shownItems(S);
   ctx.fillStyle = C.ink;
   ctx.fillRect(L.minX, S.y - S.lineW / 2, L.XJ - L.minX, S.lineW);
   ctx.fillStyle = C.cont;
   ctx.fillRect(L.XJ, S.y - 0.5, gx1 - L.XJ, 1);
   drawStep(ctx, C, M.steps.find((st) => st.from === S.q));
   if (L.entry != null) drawEcho(ctx, M, C, img, S);
-  const items = L.items.map((it, n) => [it, n]).sort((a, b) => a[0].h - b[0].h || a[1] - b[1]);
+  const items = shown.map((it, n) => [it, n]).sort((a, b) => a[0].h - b[0].h || a[1] - b[1]);
   for (const [it] of items) {
     paintPhoto(ctx, C, img, photoOf(M, it.i), it.x, S.y, it.w, it.h, it.alpha, it.h >= 40);
   }
-  const junction = L.items.find((it) => it.k === L.s);
+  const junction = shown.find((it) => it.k === L.s);
   if (S.frame && junction) {
+    const jh = junctionH(S);
+    const jw = S.grown ? S.grown.jw : junction.w;
     ctx.save();
     ctx.strokeStyle = C.ink;
     ctx.lineWidth = 1.5;
     ctx.setLineDash([]);
-    ctx.strokeRect(L.XJ - junction.w / 2 - 4, S.y - S.jh / 2 - 4, junction.w + 8, S.jh + 8);
+    ctx.strokeRect(L.XJ - jw / 2 - 4, S.y - jh / 2 - 4, jw + 8, jh + 8);
     ctx.restore();
   }
   if (S.label) drawStrandLabel(ctx, S, C, gx0);
 }
 
-function drawMarkers(ctx, M, C, hover) {
+// The markers on strand n's step: lanes between it and the strand above (or the top lane).
+function drawMarkers(ctx, M, C, hover, n) {
+  const upQ = n ? M.strands[n - 1].q : M.lanes.length - 1;
+  const q = M.strands[n].q;
   for (const m of M.markers) {
+    if (m.lane <= q || m.lane >= upQ) continue;
     const hot = hover && hover.kind === "marker" && hover.lane === m.lane && hover.k === m.k;
     ctx.save();
     ctx.globalAlpha = 0.9;
@@ -345,7 +355,7 @@ function drawHover(ctx, M, C, img, hover) {
   const S = M.strands.find((s) => s.q === hover.strand);
   if (!S) return;
   if (hover.kind === "photo") {
-    const it = S.layout.items.find((x) => x.k === hover.k && x.i === hover.i);
+    const it = shownItems(S).find((x) => x.k === hover.k && x.i === hover.i);
     if (!it) return;
     ctx.fillStyle = C.ink;
     ctx.fillRect(it.x - it.w / 2, S.y + Math.max(it.h, 4) / 2 + 4, Math.max(it.w, 4), 1.5);
@@ -368,11 +378,15 @@ function drawHover(ctx, M, C, img, hover) {
 export function drawMap(ctx, M, C, { hover, img } = {}) {
   ctx.save();
   const frame = drawTipRow(ctx, M, C, hover);
-  for (const S of M.strands) {
+  // Strands in model order, the hovered one last so its grown photos overlay the others.
+  const order = M.strands.map((S, n) => n);
+  if (M.hov) order.sort((a, b) => (M.strands[a].q === M.hov.q) - (M.strands[b].q === M.hov.q));
+  for (const n of order) {
+    const S = M.strands[n];
     drawStrand(ctx, M, C, img, S);
     drawStubs(ctx, C, S);
+    drawMarkers(ctx, M, C, hover, n);
   }
-  drawMarkers(ctx, M, C, hover);
   drawHover(ctx, M, C, img, hover);
   drawHoverLabels(ctx, M, C, hover);
   ctx.restore();

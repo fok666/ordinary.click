@@ -1,5 +1,5 @@
 // Route map view: paints the route map on the desk canvas and forwards pointer events.
-import { mapModel } from "./route-geometry.js";
+import { mapModel, hoverModel } from "./route-geometry.js";
 import { hitTest, panelTarget, returnTarget, forkTarget, cursorFor, scrubAt } from "./route-hit.js";
 import { drawMap } from "./route-draw.js";
 import { mapCandidates } from "./route-forks.js";
@@ -8,6 +8,7 @@ import { noteHtml } from "./route-tiprow.js";
 const HEAD = 64;
 const CLOSE_MS = 280;
 
+const sameHov = (a, b) => a === b || (a && b && a.q === b.q && a.x === b.x);
 const sameTarget = (a, b) => (a && b ? a.lane === b.lane && a.i === b.i : a === b);
 
 export function createMapView({ doc, win, D, state, env, colors, onHover, onOpenChange = () => {} } = {}) {
@@ -26,6 +27,8 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
   let closeTimer = null;
   let pointer = null;
   let hover = null; // the hit under the pointer
+  let hov = null; // the hovered strand {q, x}: grown while a strand photo is under the pointer
+  let moveHit = null; // {x, y, hit}: the hit the last pointermove applied, reused by a click on the same point
   let target = null; // the panel target reported for it
   let dragging = false;
   let dead = false;
@@ -87,9 +90,18 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
     maphit.style.cursor = cursorFor(hit);
   }
 
+  // Applies a hit: sets the hover and keeps or moves the hovered strand (a stub on it keeps it).
+  function applyHit(hit) {
+    setHover(hit);
+    if (hit && hit.kind === "photo") hov = { q: hit.strand, x: pointer[0] };
+    else if (!(hit && hit.kind === "stub" && hov && hov.q === hit.strand)) hov = null;
+  }
+
   function clearHover() {
     pointer = null;
     hover = null;
+    hov = null;
+    moveHit = null;
     maphit.style.cursor = "default";
     if (target) {
       target = null;
@@ -109,14 +121,21 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
     const vw = win.innerWidth;
     const vh = win.innerHeight;
     const dpr = win.devicePixelRatio || 1;
-    M = model();
+    const base = model();
+    M = hoverModel(base, hov);
     const w = Math.round(vw * dpr);
     const h = Math.round((vh - HEAD) * dpr);
     if (canvas.width !== w) canvas.width = w;
     if (canvas.height !== h) canvas.height = h;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, vw, vh - HEAD);
-    if (pointer) setHover(hitAt(M, pointer[0], pointer[1]));
+    if (pointer) {
+      const was = hov;
+      const hit = hitAt(M, pointer[0], pointer[1]);
+      applyHit(hit);
+      if (moveHit && moveHit.x === pointer[0] && moveHit.y === pointer[1]) moveHit.hit = hit;
+      if (!sameHov(hov, was)) M = hoverModel(base, hov);
+    }
     const f = drawMap(ctx, M, C, { hover, img });
     pf = { branches: (f && f.branches) || [], dropped: (f && f.dropped) || [] };
     writeNote();
@@ -144,10 +163,13 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
     pointer = [x, y];
     const m = painted();
     if (dragging) {
+      moveHit = null;
       state.setFocus(scrubAt(m, x, m.top + 1));
       return;
     }
-    setHover(hitAt(m, x, y));
+    const hit = hitAt(m, x, y);
+    applyHit(hit);
+    moveHit = { x, y, hit };
     draw();
   };
   const onDown = (ev) => {
@@ -196,7 +218,8 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
       return;
     }
     const [x, y] = xy(ev);
-    const hit = hitAt(painted(), x, y);
+    const reuse = moveHit && Math.abs(x - moveHit.x) <= 1 && Math.abs(y - moveHit.y) <= 1;
+    const hit = reuse ? moveHit.hit : hitAt(painted(), x, y);
     const f = forkTarget(hit);
     if (f) {
       state.fork(f.lane, f.i, f.key);

@@ -3,7 +3,7 @@
 // Pure, DOM-free hit test over the map model from route-geometry. One typed
 // target serves hover and click alike, so the panel and the return agree.
 
-import { stubEnds } from "./route-geometry.js";
+import { growH, junctionH, magnify, restIndex, stubEnds } from "./route-geometry.js";
 
 function markerHit(M, x, y) {
   let best = null;
@@ -18,14 +18,29 @@ function markerHit(M, x, y) {
   return best;
 }
 
+// The hovered strand's drawn grown photo under (x, y), when it is not strand S.
+function grownPhotoHit(M, S, x, y) {
+  const H = M.hov && M.strands.find((T) => T.q === M.hov.q);
+  if (!H || H === S || !H.grown) return null;
+  for (const it of H.grown.items) {
+    if (Math.abs(x - it.x) <= it.w / 2 && Math.abs(y - H.y) <= it.h / 2) {
+      return { kind: "photo", strand: H.q, lane: H.q, k: it.k, i: it.i };
+    }
+  }
+  return null;
+}
+
 function stubHit(M, x, y) {
   for (let n = 0; n < M.strands.length; n++) {
     const S = M.strands[n];
     if (!S.stubs.length) continue;
     const next = M.strands[n + 1];
-    for (const e of stubEnds(S, S.jh)) {
+    for (const e of stubEnds(S, junctionH(S))) {
       const bottom = next && e.ey < next.y ? Math.min(e.ey + 9, (e.ey + next.y) / 2) : e.ey + 9;
       if (x < e.ex - 9 || x > e.ex + 9 || y < e.ey - 9 || y > bottom) continue;
+      if (next && e.ey >= next.y && Math.abs(y - next.y) <= 6) continue;
+      const over = grownPhotoHit(M, S, x, y);
+      if (over) return over;
       return { kind: "stub", strand: S.q, lane: S.q, j: e.j, i: M.lanes[S.q].arr[S.layout.s], key: e.key };
     }
   }
@@ -64,8 +79,20 @@ function echoHit(M, x, y) {
   return null;
 }
 
-function strandHit(M, x, y) {
-  if (y < M.top + M.sc.mainRow) return null;
+// The hovered strand keeps the pointer within its grown reach, never within 6 px of a neighbouring row.
+function stickyStrand(M, y) {
+  const n = M.hov ? M.strands.findIndex((S) => S.q === M.hov.q) : -1;
+  if (n < 0) return null;
+  const S = M.strands[n];
+  const up = M.strands[n - 1];
+  const down = M.strands[n + 1];
+  const ok =
+    Math.abs(y - S.y) <= growH(S.jh) / 2 + 3 && (!up || y >= up.y + 6) && (!down || y <= down.y - 6);
+  return ok ? S : null;
+}
+
+// The strand row nearest y, when y is within half the gap to its closest neighbour (at least 6 px).
+function nearestStrand(M, y) {
   let near = null;
   let nearD = Infinity;
   for (const S of M.strands) {
@@ -78,13 +105,19 @@ function strandHit(M, x, y) {
   if (!near) return null;
   let gap = 30;
   for (const S of M.strands) if (S !== near) gap = Math.min(gap, Math.abs(S.y - near.y));
-  if (nearD > Math.max(6, gap / 2)) return null;
+  return nearD > Math.max(6, gap / 2) ? null : near;
+}
+
+function strandHit(M, x, y) {
+  if (y < M.top + M.sc.mainRow) return null;
+  const near = stickyStrand(M, y) || nearestStrand(M, y);
+  if (!near) return null;
   const q = near.q;
   if (x < M.sc.gx0 - 4) return { kind: "gutter", lane: q };
   if (x < near.layout.minX || x > M.sc.gx1) return null;
   let best = null;
   let bestD = Infinity;
-  for (const it of near.layout.items) {
+  for (const it of magnify(near.layout, restIndex(near.layout, x)).items) {
     const dx = Math.abs(x - it.x);
     if (dx < bestD) {
       bestD = dx;

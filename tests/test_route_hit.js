@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
-import { mapModel } from "../site/route-geometry.js";
+import { mapModel, hoverModel } from "../site/route-geometry.js";
 import { hitTest, panelTarget, returnTarget, cursorFor, scrubAt, forkTarget } from "../site/route-hit.js";
 
 // n-th photo listed (1-based) is created 86400 s before the previous one.
@@ -58,11 +58,12 @@ function hitIs(actual, expected, eps = 0.01) {
 }
 
 test("1. a click on a strand photo returns to that photo, and hover describes it against its lane", () => {
+  // The hit is the drawn item of the grown layout around the pointer (E42): x 883 is over p1 now, not the rest item p4.
   const M = buildM2a();
   const hit = hitTest(M, 883, 737);
-  hitIs(hit, { kind: "photo", strand: 1, lane: 1, k: 2, i: idx("p4") });
-  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 1, k: 2 });
-  assert.deepEqual(panelTarget(hit), { lane: 1, i: idx("p4") });
+  hitIs(hit, { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 1, k: 1 });
+  assert.deepEqual(panelTarget(hit), { lane: 1, i: idx("p1") });
   assert.equal(cursorFor(hit), "pointer");
 });
 
@@ -428,4 +429,101 @@ test("25. a branch box holds its own edges and nothing outside them", () => {
   for (const [x, y] of [[192.5, 803], [253.5, 803], [220, 793.5], [220, 812.5]]) {
     assert.ok(!isBranch(x, y), `no branch expected at (${x}, ${y})`);
   }
+});
+
+// Hit priority and the hovered strand (D31, D32): the hovered state travels in the model (M.hov, S.grown).
+const MOSS_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6/t%3Alake~p7/t%3Amoss~p8?at=p9";
+const buildMoss = () => mapModel({ D: DH, lanes: restoreLanes(DH, MOSS_HASH), visible: [0, 1, 2, 3, 4], open: true, vw: 1440, vh: 900 });
+const photoH = (strand, k, id) => ({ kind: "photo", strand, lane: strand, k, i: idxH(id) });
+
+test("26. a strand photo hit is the drawn item of the grown layout whose centre is nearest the pointer, hovered or not", () => {
+  // Fixture F, Snow lane: p1's rest centre is 854.03 and p2's 830; the grown layout moves the neighbours' centres around the pointer.
+  const M = buildM2a();
+  hitIs(hitTest(M, 883, 737), { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  hitIs(hitTest(M, 830, 737), { kind: "photo", strand: 1, lane: 1, k: 0, i: idx("p2") });
+  hitIs(hitTest(M, 838, 737), { kind: "photo", strand: 1, lane: 1, k: 0, i: idx("p2") });
+  hitIs(hitTest(M, 838.5, 737), { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  hitIs(hitTest(M, 890, 737), { kind: "photo", strand: 1, lane: 1, k: 2, i: idx("p4") });
+  // The same x on the hovered model reads the same grown layout.
+  const Mh = hoverModel(M, { q: 1, x: 883 });
+  hitIs(hitTest(Mh, 883, 737), { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+});
+
+test("27. the hovered strand keeps the pointer below its row: sticky reach growH(jh) / 2 + 3, which a plain model does not have", () => {
+  // Alps q 1 at y 737, jh 42 -> grown 64 px, reach 35; the Everything row below is at 775.5, so y <= 769.5.
+  const M = buildM2a();
+  const hovered = hitTest(hoverModel(M, { q: 1, x: 854.03 }), 854.03, 760);
+  hitIs(hovered, { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  assert.equal(hitTest(M, 854.03, 760), null);
+});
+
+test("28. a hovered strand wins over the nearer row below until 790, then the strand below takes over", () => {
+  // Alps q 1 at y 775.5 (jh 17, grown 46: reach 26); Everything q 0 at y 795.5 is 6 px below the limit 789.5.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 1, x: 496 });
+  hitIs(hitTest(Mh, 496, 789), photoH(1, 0, "p2"));
+  hitIs(hitTest(Mh, 496, 789.5), photoH(1, 0, "p2"));
+  hitIs(hitTest(Mh, 496, 790), photoH(0, 8, "p9"));
+  hitIs(hitTest(M, 496, 789), photoH(0, 8, "p9"));
+});
+
+test("29. a hovered strand never reaches within 6 px of the strand row above it", () => {
+  // Alps q 1 at 775.5 with q 2 at y 752 above: the hovered reach stops at 752 + 6 = 758.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 1, x: 540 });
+  hitIs(hitTest(Mh, 540, 758), photoH(1, 1, "p1"));
+  hitIs(hitTest(Mh, 540, 757), photoH(2, 1, "p3"));
+  hitIs(hitTest(M, 540, 758), photoH(2, 1, "p3"));
+});
+
+test("30. a hovered strand's row reach starts at the end of the tip row, and stops 6 px short of the strand below", () => {
+  // Moss lane: top 597.5, mainRow 56 -> tip row ends at 653.5; q 4 at y 682.5 (jh 42, grown 64, reach 35) with q 3 at 721 below.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 4, x: 946 });
+  assert.equal(hitTest(Mh, 946, 653), null);
+  hitIs(hitTest(Mh, 946, 653.5), photoH(4, 1, "p8"));
+  hitIs(hitTest(Mh, 946, 715), photoH(4, 1, "p8"));
+  hitIs(hitTest(Mh, 946, 716), photoH(3, 8, "p9"));
+  assert.equal(hitTest(M, 946, 653.5), null);
+  hitIs(hitTest(M, 946, 715), photoH(3, 8, "p9"));
+});
+
+test("31. a grown strand's own stub hangs under its grown junction and does not match within 6 px of the strand row below", () => {
+  // Alps (q 1, y 737): stub 'Hut' ends at (796, 771) at rest and (796, 782) under the 64 px junction; Everything is at y 775.5.
+  const M = buildH();
+  const Mh = hoverModel(M, { q: 1, x: 796 });
+  hitIs(hitTest(Mh, 796, 776), photoH(0, 8, "p9"));
+  hitIs(hitTest(Mh, 796, 781.5), photoH(0, 8, "p9"));
+  const stub = { kind: "stub", strand: 1, lane: 1, j: 0, i: idxH("p2"), key: "t:hut" };
+  hitIs(hitTest(Mh, 796, 782), stub);
+  hitIs(hitTest(Mh, 796, 785), stub);
+  hitIs(hitTest(M, 796, 773), stub);
+  hitIs(hitTest(M, 796, 785), photoH(0, 8, "p9"));
+});
+
+test("32. a hovered strand's grown photo wins over a stub of another strand; outside the photo's box the stub is hit", () => {
+  // Strand q 2 (y 752, jh 23, junction p6) gets three literal fork stubs; its stub 't:a' ends at (634, 773.5).
+  // The hovered Alps strand (q 1, y 775.5) draws grown p9 at x 618.6, 27.6 x 18.4 over it.
+  const M = buildMoss();
+  const fork = (c) => ({ key: `t:${c}`, label: c.toUpperCase(), total: 2, here: 2, geo: false });
+  M.strands.find((S) => S.q === 2).stubs.push(fork("a"), fork("b"), fork("c"));
+  const Mh = hoverModel(M, { q: 1, x: 628 });
+  const stub = { kind: "stub", strand: 2, lane: 2, j: 0, i: idxH("p6"), key: "t:a" };
+  hitIs(hitTest(Mh, 628, 770), photoH(1, 8, "p9"));
+  hitIs(hitTest(M, 628, 770), stub);
+  hitIs(hitTest(Mh, 640, 770), stub);
+  // The photo's vertical extent is y 766.3..784.7: inside x but above it, the stub (box y 764.5..774.5) is hit.
+  hitIs(hitTest(Mh, 628, 765), stub);
+  hitIs(hitTest(Mh, 628, 767), photoH(1, 8, "p9"));
+});
+
+test("33. a hovered strand's row reach is bounded by growH(jh) / 2 + 3 when no neighbour caps it", () => {
+  // Everything q 0 at y 795.5 (jh 13, grown 46: reach 26) is the last strand: the reach ends at 821.5.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 0, x: 500 });
+  hitIs(hitTest(Mh, 500, 821), photoH(0, 8, "p9"));
+  hitIs(hitTest(Mh, 500, 821.5), photoH(0, 8, "p9"));
+  assert.equal(hitTest(Mh, 500, 822), null);
+  assert.equal(hitTest(Mh, 500, 840), null);
+  assert.equal(hitTest(M, 500, 821), null);
 });
