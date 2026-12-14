@@ -5,6 +5,7 @@
 
 import { fmtNum } from "./route-data.js";
 import { jointOf, laneName } from "./route-lanes.js";
+import { stubForks, countText } from "./route-forks.js";
 
 export const GX0 = 196;
 export const RGT = 44;
@@ -18,6 +19,9 @@ const GAPX = 14;
 const LEADW = 520;
 const LEADMIN = 400;
 const DEFAULT_AR = 1.5;
+const STUB_MIN = 5;
+const STUB_MAX = 11;
+const STUB_GAP = 12;
 
 const isShort = (vh) => vh < 800;
 
@@ -66,6 +70,16 @@ export function mainGeom(vh, maph) {
   return { H, layTop, mainH, mainPh: mainH - 22 };
 }
 
+// Gap between neighbouring items: tight between two dots.
+function itemGap(h1, h2) {
+  return h1 < DOTMIN && h2 < DOTMIN ? 3 : 7;
+}
+
+// Dots right of the junction fade with their distance from it.
+function fadeAlpha(side, dist, h) {
+  return side > 0 && dist > 1 && h < DOTMIN ? Math.max(0.05, 0.8 * Math.exp(-(dist - 1) / 9)) : 1;
+}
+
 export function strandLayout(D, lanes, q, jh, sc) {
   const d = lanes.length - 1;
   const anchor = (k) => anchorX(sc, d, k);
@@ -85,20 +99,23 @@ export function strandLayout(D, lanes, q, jh, sc) {
     if (k !== s && i === entry) continue;
     const dist = Math.abs(k - s);
     const h = dist === 0 ? jh : dist === 1 ? Math.max(DOT, 0.62 * jh) : DOT;
-    list.push({ k, i, dist, h, w: h < DOTMIN ? DOT : h * D.P[i].ar, side: Math.sign(k - s) });
+    list.push({ k, i, dist, h, ar: D.P[i].ar, w: h < DOTMIN ? DOT : h * D.P[i].ar, side: Math.sign(k - s) });
   }
   const Q = [];
   let ju = 0;
   list.forEach((it, n) => {
     if (it.k === s) ju = n;
-    Q.push(n ? Q[n - 1] + list[n - 1].w / 2 + (it.h < DOTMIN && list[n - 1].h < DOTMIN ? 3 : 7) + it.w / 2 : 0);
+    Q.push(n ? Q[n - 1] + list[n - 1].w / 2 + itemGap(it.h, list[n - 1].h) + it.w / 2 : 0);
   });
   const shift = list.length ? XJ - Q[ju] : 0;
+  const hg = growH(jh);
+  const full = [];
   const items = [];
   list.forEach((it, n) => {
     const x = Q[n] + shift;
+    const grow = it.dist === 0 ? hg : it.dist === 1 ? Math.max(Math.max(DOT, 0.62 * jh), 0.7 * hg) : Math.max(DOT, Math.min(28, 0.4 * hg));
+    full.push({ k: it.k, i: it.i, dist: it.dist, side: it.side, ar: it.ar, h: it.h, hGrow: Math.max(it.h, grow), x });
     if (x < minX - it.w / 2 || x > sc.gx1 + it.w / 2) return;
-    const fade = it.side > 0 && it.dist > 1 && it.h < DOTMIN;
     items.push({
       k: it.k,
       i: it.i,
@@ -107,45 +124,94 @@ export function strandLayout(D, lanes, q, jh, sc) {
       h: it.h,
       dist: it.dist,
       side: it.side,
-      alpha: fade ? Math.max(0.05, 0.8 * Math.exp(-(it.dist - 1) / 9)) : 1,
+      alpha: fadeAlpha(it.side, it.dist, it.h),
     });
   });
-  return { q, s, entry, XE, XJ, EH, EW, minX, items };
+  return { q, s, entry, XE, XJ, EH, EW, minX, items, list: full, ju, gx1: sc.gx1 };
 }
 
-export function mapModel({ D, lanes, visible, open, vw, vh }) {
-  const sc = deskScale(vw, vh);
-  const d = lanes.length - 1;
-  const cur = lanes[d];
-  const { maph, rows } = mapRows(d, visible, open, sc.mainRow);
-  const top = mainGeom(vh, maph).H - maph;
-  const tipY = top + sc.mainRow / 2;
-  const anchor = (k) => anchorX(sc, d, k);
-  const past = d > 0 && cur.focus >= cur.setN;
+// Grown junction height while a strand photo is hovered.
+export function growH(jh) {
+  return jh <= 4.5 ? jh : Math.min(64, Math.max(46, 1.6 * jh));
+}
 
-  const strands = rows.map((r) => {
-    const L = lanes[r.q];
-    return {
-      q: r.q,
-      g: r.g,
-      jh: r.jh,
-      c: r.c,
-      y: top + r.c,
-      lineW: r.g === 1 ? 1.5 : r.g === 2 ? 1.3 : r.g === 3 ? 1.1 : 1,
-      layout: strandLayout(D, lanes, r.q, r.jh, sc),
-      frame: r.q === d - 1 && r.jh >= 20,
-      label:
-        !open || (r.q === 0 && past)
-          ? null
-          : {
-              name: laneName(D, L),
-              count: fmtNum(L.setN),
-              from: r.g <= 2 && r.q >= 1 ? laneName(D, lanes[r.q - 1]) : null,
-              alpha: Math.min(1, Math.max(0, (r.jh - 5) / 6)),
-            },
-    };
+// Fractional list index of x over a strand's rest centres.
+export function restIndex(layout, x) {
+  const L = layout.list;
+  if (!L.length || x <= L[0].x) return 0;
+  const last = L.length - 1;
+  if (x >= L[last].x) return last;
+  let n = 0;
+  while (x > L[n + 1].x) n++;
+  return n + (x - L[n].x) / (L[n + 1].x - L[n].x);
+}
+
+// Magnified layout of a strand around list index u (m = 1, instant).
+export function magnify(layout, u) {
+  const L = layout.list;
+  const hs = L.map((it, n) => it.h + (it.hGrow - it.h) * Math.exp(-((n - u) ** 2) / 2.4));
+  const ws = L.map((it, n) => (hs[n] < DOTMIN ? DOT : hs[n] * it.ar));
+  const Q = [];
+  L.forEach((_, n) => {
+    Q.push(n ? Q[n - 1] + ws[n - 1] / 2 + itemGap(hs[n], hs[n - 1]) + ws[n] / 2 : 0);
   });
+  const shift = L.length ? layout.XJ - Q[layout.ju] : 0;
+  const items = [];
+  L.forEach((it, n) => {
+    const x = Q[n] + shift;
+    if (x < layout.minX - ws[n] / 2 || x > layout.gx1 + ws[n] / 2) return;
+    items.push({
+      k: it.k,
+      i: it.i,
+      x,
+      w: ws[n],
+      h: hs[n],
+      dist: it.dist,
+      side: it.side,
+      alpha: fadeAlpha(it.side, it.dist, hs[n]),
+    });
+  });
+  return { u, jh: hs[layout.ju], jw: ws[layout.ju], items };
+}
 
+// Junction height as drawn: grown when the strand is hovered.
+export function junctionH(S) {
+  return S.grown ? S.grown.jh : S.jh;
+}
+
+// Model with the hovered strand grown; hov = {q, x}.
+export function hoverModel(M, hov) {
+  const hovered = hov && M.strands.find((S) => S.q === hov.q);
+  if (!hovered) return M;
+  const u = restIndex(hovered.layout, hov.x);
+  const strands = M.strands.map((S) => (S.q === hov.q ? { ...S, grown: magnify(S.layout, u) } : S));
+  const { steps, markers } = stepsAndMarkers(M.lanes, strands, M.sc, M.tipY);
+  return { ...M, hov: { q: hov.q, x: hov.x, u }, strands, steps, markers };
+}
+
+// Stub ends of strand S under a junction drawn h tall; the length follows the rest jh.
+export function stubEnds(S, h) {
+  const n = S.stubs.length;
+  const jx = S.layout.XJ;
+  const by = S.y + h / 2 + 2;
+  const len = Math.round(Math.max(STUB_MIN, Math.min(STUB_MAX, 0.35 * S.jh)));
+  return S.stubs.map((f, j) => ({
+    j,
+    key: f.key,
+    label: f.label,
+    count: countText(f),
+    geo: f.geo,
+    jx,
+    by,
+    ex: jx + (j - (n - 1) / 2) * STUB_GAP,
+    ey: by + len,
+  }));
+}
+
+// Steps and fold markers of the strands; a step starts at the (grown) junction's top.
+function stepsAndMarkers(lanes, strands, sc, tipY) {
+  const d = lanes.length - 1;
+  const anchor = (k) => anchorX(sc, d, k);
   const steps = [];
   const markers = [];
   strands.forEach((S, n) => {
@@ -154,7 +220,7 @@ export function mapModel({ D, lanes, visible, open, vw, vh }) {
     const s = upQ - S.q - 1;
     const XJ = S.layout.XJ;
     const x1 = XJ;
-    const y1 = S.y - S.jh / 2 - 2;
+    const y1 = S.y - junctionH(S) / 2 - 2;
     const straight = !up && s >= 1;
     const x2 = straight ? XJ : anchor(upQ);
     const y2 = straight ? tipY : up ? up.y + up.layout.EH / 2 + 4 : tipY + 3;
@@ -177,6 +243,44 @@ export function mapModel({ D, lanes, visible, open, vw, vh }) {
       markers.push({ x, y, lane, k, i: lanes[lane].arr[k] });
     }
   });
+  return { steps, markers };
+}
+
+export function mapModel({ D, lanes, visible, open, vw, vh }) {
+  const sc = deskScale(vw, vh);
+  const d = lanes.length - 1;
+  const cur = lanes[d];
+  const { maph, rows } = mapRows(d, visible, open, sc.mainRow);
+  const top = mainGeom(vh, maph).H - maph;
+  const tipY = top + sc.mainRow / 2;
+  const anchor = (k) => anchorX(sc, d, k);
+  const past = d > 0 && cur.focus >= cur.setN;
+
+  const strands = rows.map((r) => {
+    const L = lanes[r.q];
+    return {
+      q: r.q,
+      g: r.g,
+      jh: r.jh,
+      c: r.c,
+      y: top + r.c,
+      lineW: r.g === 1 ? 1.5 : r.g === 2 ? 1.3 : r.g === 3 ? 1.1 : 1,
+      layout: strandLayout(D, lanes, r.q, r.jh, sc),
+      stubs: r.jh >= 20 ? stubForks(D, lanes, r.q) : [],
+      frame: r.q === d - 1 && r.jh >= 20,
+      label:
+        !open || (r.q === 0 && past)
+          ? null
+          : {
+              name: laneName(D, L),
+              count: fmtNum(L.setN),
+              from: r.g <= 2 && r.q >= 1 ? laneName(D, lanes[r.q - 1]) : null,
+              alpha: Math.min(1, Math.max(0, (r.jh - 5) / 6)),
+            },
+    };
+  });
+
+  const { steps, markers } = stepsAndMarkers(lanes, strands, sc, tipY);
 
   const n = cur.total;
   const X = (k) => sc.gx0 + (n > 1 ? k / (n - 1) : 0) * sc.gw;

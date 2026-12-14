@@ -33,7 +33,7 @@ const SHELL =
   BAR_TAIL +
   '<div id="route-desk" class="route-desk"><div id="route-track" class="route-track"><div id="route-strip" class="route-strip"></div></div>' +
   '<canvas id="route-map" class="route-map" aria-hidden="true"></canvas>' +
-  '<div id="route-maphit" class="route-maphit" aria-label="Photo map"></div>' +
+  '<div id="route-maphit" class="route-maphit" aria-label="Photo map"><div id="route-fnote-box" class="route-fnote-box"></div></div>' +
   '<aside id="route-panel" class="route-panel" aria-live="polite"></aside></div>' +
   '<div id="route-phone"><div id="route-plead"></div><div id="route-pmain"><div id="route-pbox"></div></div>' +
   '<div id="route-dock"><div id="route-pstrip"></div><div id="route-psheet"></div></div></div></div>';

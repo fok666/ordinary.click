@@ -4,6 +4,9 @@
 // 2D context; no DOM, no Image creation (images come from an injected img()).
 
 import { fmtNum } from "./route-data.js";
+import { laneName } from "./route-lanes.js";
+import { stubEnds, junctionH } from "./route-geometry.js";
+import { tickLayout, placeBranches } from "./route-tiprow.js";
 
 export const MONO = 'ui-monospace, "SF Mono", Menlo, monospace';
 
@@ -63,6 +66,9 @@ const circle = (ctx, x, y, r) => {
 // The photo record for a photo index: the model's data when it carries any.
 const photoOf = (M, i) => (M.D ? M.D.P[i] : { i });
 
+// The items a strand draws: its grown ones while hovered, else its rest layout's.
+const shownItems = (S) => (S.grown ? S.grown.items : S.layout.items);
+
 // A photo of height h centred at (x, y): a dot under 10 px, else its image or a placeholder.
 function paintPhoto(ctx, C, img, photo, x, y, w, h, a, shadow) {
   ctx.save();
@@ -104,7 +110,31 @@ function nameAndCount(ctx, C, name, count, namePx, countPx, y, gx0) {
   ctx.fillText(count, LEFT + nameW + 8, y);
 }
 
-function drawTipRow(ctx, M, C) {
+// Fonts of the measured tip-row text kinds.
+const fontOf = (C, kind) => (kind === "mono" ? `10.5px ${MONO}` : kind === "join" ? `italic 12px ${C.serif}` : `12px ${C.serif}`);
+
+function drawBranch(ctx, C, b) {
+  ctx.save();
+  ctx.strokeStyle = C.ink;
+  ctx.lineWidth = b.lineW;
+  ctx.setLineDash(b.geo ? [3, 3] : []);
+  ctx.beginPath();
+  ctx.moveTo(b.xs, b.tipY);
+  ctx.lineTo(b.xs, b.row);
+  ctx.lineTo(b.xs + 6 * b.side, b.row);
+  ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = C.wall;
+  ctx.fillRect(b.lx - 3, b.row - 11, b.w + 6, 16);
+  ctx.font = fontOf(C, b.geo ? "mono" : "serif");
+  ctx.fillStyle = C.ink;
+  ctx.fillText(b.label, b.lx, b.row + 4);
+  ctx.font = fontOf(C, "mono");
+  ctx.fillStyle = C.muted;
+  ctx.fillText(fmtNum(b.total), b.lx + b.lw + 8, b.row + 4);
+}
+
+function drawTipRow(ctx, M, C, hover) {
   const { gx0, gw } = M.sc;
   const { tipY } = M;
   ctx.fillStyle = C.ink;
@@ -118,20 +148,117 @@ function drawTipRow(ctx, M, C) {
   }
   const ticks = [...M.ticks.filter((t) => t.join), ...M.ticks.filter((t) => !t.join)];
   for (const t of ticks) {
-    const color = t.join ? C.ink : C.muted;
-    ctx.fillStyle = color;
+    ctx.fillStyle = t.join ? C.ink : C.muted;
     ctx.fillRect(t.x - 0.5, tipY - 7, 1, 14);
-    ctx.font = t.join ? `italic 12px ${C.serif}` : `10.5px ${MONO}`;
-    const label = tickLabel(ctx, t, t.maxW);
-    if (!label) continue;
-    const width = ctx.measureText(label).width;
+  }
+  const measure = (text, kind) => {
+    ctx.font = fontOf(C, kind);
+    return ctx.measureText(text).width;
+  };
+  const layout = tickLayout(M, measure, hover && hover.kind === "tick" ? hover.mi : null);
+  for (const l of layout.labels) {
+    const color = l.join ? C.ink : C.muted;
+    const kind = l.join ? "join" : "mono";
+    const width = measure(l.text, kind);
     ctx.fillStyle = C.wall;
-    ctx.fillRect(t.x + 1, M.top + 2, width + 9, 14);
+    ctx.fillRect(l.x + 1, M.top + 2, width + 9, 14);
     ctx.fillStyle = color;
-    ctx.fillText(label, t.x + 5, M.top + 13);
+    ctx.fillText(l.text, l.x + 5, M.top + 13);
+  }
+  const N = M.D ? M.D.N : M.lanes[0].total;
+  const { placed, dropped } = placeBranches(M, M.cands || [], measure, layout.obstacles, N);
+  for (const b of placed) drawBranch(ctx, C, { ...b, tipY });
+  const h = layout.hovered;
+  if (h) {
+    ctx.fillStyle = C.wall;
+    ctx.fillRect(h.box.x1, h.box.y1, h.box.x2 - h.box.x1, h.box.y2 - h.box.y1);
+    ctx.font = fontOf(C, h.join ? "join" : "mono");
+    ctx.fillStyle = C.ink;
+    ctx.fillText(h.text, h.lx, h.ly);
   }
   ctx.fillStyle = C.ink;
   ctx.fillRect(M.posX - 1, tipY - 9, 2, 18);
+  const branches = placed.map((b) => ({
+    key: b.key,
+    label: b.label,
+    total: b.total,
+    lane: b.lane,
+    i: b.i,
+    x1: b.hit.x1,
+    x2: b.hit.x2,
+    y1: b.hit.y1,
+    y2: b.hit.y2,
+  }));
+  return { branches, dropped };
+}
+
+// Short lines under a strand's junction, each ending in a dot.
+function drawStubs(ctx, C, S) {
+  for (const e of stubEnds(S, junctionH(S))) {
+    ctx.save();
+    ctx.globalAlpha = 0.8;
+    ctx.strokeStyle = C.ink;
+    ctx.lineWidth = 1;
+    ctx.setLineDash(e.geo ? [2, 2] : []);
+    ctx.beginPath();
+    ctx.moveTo(e.jx, e.by);
+    ctx.lineTo(e.ex, e.ey);
+    ctx.stroke();
+    ctx.fillStyle = C.ink;
+    circle(ctx, e.ex, e.ey, 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// Name of a fold marker's lane: from the data when the model carries it, else from the step key.
+function markerLaneName(M, L) {
+  if (M.D) return laneName(M.D, L);
+  const name = L.path[L.path.length - 1].slice(2);
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+// Floating label of a hovered stub: fork label and count on a knock-out.
+function drawStubLabel(ctx, M, C, hover) {
+  const S = M.strands.find((s) => s.q === hover.strand);
+  const e = S && stubEnds(S, junctionH(S))[hover.j];
+  if (!e) return;
+  ctx.font = fontOf(C, "serif");
+  const text = e.label + "  " + e.count;
+  const tw = ctx.measureText(text).width + 12;
+  const lx = e.ex + 15 + tw > M.sc.gx1 ? e.ex - 15 - tw : e.ex + 15;
+  const ly = e.ey - 11;
+  ctx.fillStyle = C.wall;
+  ctx.fillRect(lx - 4, ly - 12, tw + 8, 18);
+  ctx.fillStyle = C.ink;
+  ctx.fillText(text, lx, ly + 1);
+}
+
+// Floating label of a hovered fold marker: lane name and set size beside it.
+function drawMarkerLabel(ctx, M, C, hover) {
+  const L = M.lanes[hover.lane];
+  const name = markerLaneName(M, L);
+  const count = fmtNum(L.setN);
+  ctx.font = fontOf(C, "serif");
+  const nameW = ctx.measureText(name).width;
+  ctx.font = fontOf(C, "mono");
+  const countW = ctx.measureText(count).width;
+  const tw = nameW + countW + 10;
+  const lx = hover.x + 8 + tw > M.sc.gx1 ? hover.x - 8 - tw : hover.x + 8;
+  ctx.fillStyle = C.wall;
+  ctx.fillRect(lx - 4, hover.y - 9, tw + 8, 18);
+  ctx.font = fontOf(C, "serif");
+  ctx.fillStyle = C.ink;
+  ctx.fillText(name, lx, hover.y + 4);
+  ctx.font = fontOf(C, "mono");
+  ctx.fillStyle = C.muted;
+  ctx.fillText(count, lx + nameW + 8, hover.y + 4);
+}
+
+// Floating labels of a hovered stub or fold marker, drawn after the markers.
+function drawHoverLabels(ctx, M, C, hover) {
+  if (hover && hover.kind === "stub") drawStubLabel(ctx, M, C, hover);
+  else if (hover && hover.kind === "marker") drawMarkerLabel(ctx, M, C, hover);
 }
 
 function drawStep(ctx, C, st) {
@@ -178,30 +305,37 @@ function drawStrandLabel(ctx, S, C, gx0) {
 function drawStrand(ctx, M, C, img, S) {
   const { gx0, gx1 } = M.sc;
   const L = S.layout;
+  const shown = shownItems(S);
   ctx.fillStyle = C.ink;
   ctx.fillRect(L.minX, S.y - S.lineW / 2, L.XJ - L.minX, S.lineW);
   ctx.fillStyle = C.cont;
   ctx.fillRect(L.XJ, S.y - 0.5, gx1 - L.XJ, 1);
   drawStep(ctx, C, M.steps.find((st) => st.from === S.q));
   if (L.entry != null) drawEcho(ctx, M, C, img, S);
-  const items = L.items.map((it, n) => [it, n]).sort((a, b) => a[0].h - b[0].h || a[1] - b[1]);
+  const items = shown.map((it, n) => [it, n]).sort((a, b) => a[0].h - b[0].h || a[1] - b[1]);
   for (const [it] of items) {
     paintPhoto(ctx, C, img, photoOf(M, it.i), it.x, S.y, it.w, it.h, it.alpha, it.h >= 40);
   }
-  const junction = L.items.find((it) => it.k === L.s);
+  const junction = shown.find((it) => it.k === L.s);
   if (S.frame && junction) {
+    const jh = junctionH(S);
+    const jw = S.grown ? S.grown.jw : junction.w;
     ctx.save();
     ctx.strokeStyle = C.ink;
     ctx.lineWidth = 1.5;
     ctx.setLineDash([]);
-    ctx.strokeRect(L.XJ - junction.w / 2 - 4, S.y - S.jh / 2 - 4, junction.w + 8, S.jh + 8);
+    ctx.strokeRect(L.XJ - jw / 2 - 4, S.y - jh / 2 - 4, jw + 8, jh + 8);
     ctx.restore();
   }
   if (S.label) drawStrandLabel(ctx, S, C, gx0);
 }
 
-function drawMarkers(ctx, M, C, hover) {
+// The markers on strand n's step: lanes between it and the strand above (or the top lane).
+function drawMarkers(ctx, M, C, hover, n) {
+  const upQ = n ? M.strands[n - 1].q : M.lanes.length - 1;
+  const q = M.strands[n].q;
   for (const m of M.markers) {
+    if (m.lane <= q || m.lane >= upQ) continue;
     const hot = hover && hover.kind === "marker" && hover.lane === m.lane && hover.k === m.k;
     ctx.save();
     ctx.globalAlpha = 0.9;
@@ -221,7 +355,7 @@ function drawHover(ctx, M, C, img, hover) {
   const S = M.strands.find((s) => s.q === hover.strand);
   if (!S) return;
   if (hover.kind === "photo") {
-    const it = S.layout.items.find((x) => x.k === hover.k && x.i === hover.i);
+    const it = shownItems(S).find((x) => x.k === hover.k && x.i === hover.i);
     if (!it) return;
     ctx.fillStyle = C.ink;
     ctx.fillRect(it.x - it.w / 2, S.y + Math.max(it.h, 4) / 2 + 4, Math.max(it.w, 4), 1.5);
@@ -243,11 +377,20 @@ function drawHover(ctx, M, C, img, hover) {
 
 export function drawMap(ctx, M, C, { hover, img } = {}) {
   ctx.save();
-  drawTipRow(ctx, M, C);
-  for (const S of M.strands) drawStrand(ctx, M, C, img, S);
-  drawMarkers(ctx, M, C, hover);
+  const frame = drawTipRow(ctx, M, C, hover);
+  // Strands in model order, the hovered one last so its grown photos overlay the others.
+  const order = M.strands.map((S, n) => n);
+  if (M.hov) order.sort((a, b) => (M.strands[a].q === M.hov.q) - (M.strands[b].q === M.hov.q));
+  for (const n of order) {
+    const S = M.strands[n];
+    drawStrand(ctx, M, C, img, S);
+    drawStubs(ctx, C, S);
+    drawMarkers(ctx, M, C, hover, n);
+  }
   drawHover(ctx, M, C, img, hover);
+  drawHoverLabels(ctx, M, C, hover);
   ctx.restore();
+  return frame;
 }
 
 // Paints the phone parent strip from a stripRow result: its photos, then the junction tick.

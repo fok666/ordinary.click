@@ -3,13 +3,16 @@
 // Pure, DOM-free fork lists for a photo in a lane and the root "Start from" list.
 
 import { fmtNum } from "./route-data.js";
+import { jointOf } from "./route-lanes.js";
 
 export const MAX_DEPTH = 6;
 
 const GEO_RE = /^g:([0-9a-f]{64})@(1|25)$/;
 
+const isGeoKey = (key) => key.charAt(0) === "g";
+
 const rankOf = (key) =>
-  key.charAt(0) === "g" ? (key.slice(-2) === "@1" ? 0 : 1) : key.charAt(0) === "c" ? 2 : 3;
+  isGeoKey(key) ? (key.slice(-2) === "@1" ? 0 : 1) : key.charAt(0) === "c" ? 2 : 3;
 
 // A candidate fork (internal form keeps its set `s` for near-duplicate merging).
 function candidate(D, L, key) {
@@ -66,13 +69,46 @@ function mergeExits(D, cands) {
   return kept;
 }
 
-export function forksFor(D, L, i) {
+// The candidates of lane L for the given step keys, nulls dropped (not yet merged).
+function candidatesOf(D, L, keys) {
   const cands = [];
-  for (const key of D.keysOfPhoto(i)) {
+  for (const key of keys) {
     const c = candidate(D, L, key);
     if (c) cands.push(c);
   }
-  return mergeExits(D, cands).map(({ s, ...f }) => f);
+  return cands;
+}
+
+export function forksFor(D, L, i) {
+  return mergeExits(D, candidatesOf(D, L, D.keysOfPhoto(i))).map(({ s, ...f }) => f);
+}
+
+// Tip-row candidates of lane L: every step key of the lane's photos, merged once, first 30.
+export function mapCandidates(D, L) {
+  const keys = new Set();
+  for (let x = 0; x < L.setN; x++) for (const key of D.keysOfPhoto(L.arr[x])) keys.add(key);
+  const kept = mergeExits(D, candidatesOf(D, L, keys));
+  for (const c of kept) {
+    let first = Infinity;
+    for (const j of c.s.arr) if (L.pos[j] >= 0 && L.pos[j] < first) first = L.pos[j];
+    c.first = first;
+    c.geo = isGeoKey(c.key);
+  }
+  kept.sort((a, b) => b.total - a.total || a.first - b.first);
+  return kept.slice(0, 30).map(({ s, ...f }) => f);
+}
+
+// Junction stubs of strand q: the junction photo's other forks, first 3.
+export function stubForks(D, lanes, q) {
+  const next = lanes[q + 1];
+  if (!next) return [];
+  const L = lanes[q];
+  const step = next.path[next.path.length - 1];
+  const stepSet = D.setOf(step);
+  return forksFor(D, L, L.arr[jointOf(lanes, q)])
+    .filter((f) => f.key !== step && !(stepSet && D.sameSet(D.setOf(f.key), stepSet)))
+    .slice(0, 3)
+    .map((f) => ({ ...f, geo: isGeoKey(f.key) }));
 }
 
 export function countText(c) {

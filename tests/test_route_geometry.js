@@ -19,6 +19,12 @@ import {
   mainGeom,
   strandLayout,
   mapModel,
+  stubEnds,
+  growH,
+  restIndex,
+  magnify,
+  junctionH,
+  hoverModel,
   mainTrack,
   trackFocus,
   scrollFocus,
@@ -819,4 +825,268 @@ test("38. scrollFocus on the root lane at scrollLeft 0 returns photo 0 through t
   const T = mainTrack(root, 608, 680, true, D);
   near(T.pw[0], 912);
   assert.equal(scrollFocus(T, 0, 680, 0, true), 0);
+});
+
+// Fixture H (F plus 'hut' on p2 and p5, then p7, p8, p9).
+const H = [
+  api(1, "p1", { tags: ["alps"], collectionId: "c1", latitude: 47.2692, longitude: 11.4041, description: "Hut at dawn #alps" }),
+  api(2, "p2", { tags: ["alps", "snow", "hut"], latitude: 47.27, longitude: 11.405 }),
+  api(3, "p3", { tags: ["snow"] }),
+  api(4, "p4", { tags: ["alps"], collectionId: "c1" }),
+  api(5, "p5", { tags: ["city", "hut"] }),
+  api(6, "p6", { tags: ["snow", "city"] }),
+  api(7, "p7", { tags: ["city", "lake"] }),
+  api(8, "p8", { tags: ["lake", "moss"] }),
+  api(9, "p9", { tags: ["moss"] }),
+];
+
+const buildH = () => buildRouteData(H, CATALOG);
+const MOSS_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6/t%3Alake~p7/t%3Amoss~p8?at=p9";
+const strandOf = (M, q) => M.strands.find((s) => s.q === q);
+
+test("41. mapModel gives the open Everything strand one Snow stub and the Alps strand none", () => {
+  const D = buildF();
+  const lanes = restoreLanes(D, SNOW_PATH);
+  const M = mapModel({ D, lanes, visible: [0, 1], open: true, vw: 1440, vh: 900 });
+  const every = strandOf(M, 0);
+  assert.equal(every.stubs.length, 1);
+  assert.equal(every.stubs[0].key, "t:snow");
+  assert.equal(every.stubs[0].label, "Snow");
+  assert.equal(every.stubs[0].total, 3);
+  assert.deepEqual(strandOf(M, 1).stubs, []);
+});
+
+test("42. mapModel gives no stubs on a closed map or on strands whose rest jh is under 20", () => {
+  const D = buildF();
+  const closed = mapModel({ D, lanes: restoreLanes(D, SNOW_PATH), visible: [0, 1], open: false, vw: 1440, vh: 900 });
+  assert.equal(closed.strands.length, 2);
+  for (const S of closed.strands) {
+    assert.equal(S.jh, 4);
+    assert.deepEqual(S.stubs, []);
+  }
+  const DH = buildH();
+  const moss = mapModel({ D: DH, lanes: restoreLanes(DH, MOSS_HASH), visible: [0, 1, 2, 3, 4], open: true, vw: 1440, vh: 900 });
+  near(strandOf(moss, 1).jh, 17);
+  near(strandOf(moss, 0).jh, 13);
+  assert.deepEqual(strandOf(moss, 1).stubs, []);
+  assert.deepEqual(strandOf(moss, 0).stubs, []);
+});
+
+test("43. stubEnds places the Everything strand's Snow stub under its junction", () => {
+  const D = buildF();
+  const lanes = restoreLanes(D, SNOW_PATH);
+  const M = mapModel({ D, lanes, visible: [0, 1], open: true, vw: 1440, vh: 900 });
+  const every = strandOf(M, 0);
+  assert.deepEqual(stubEnds(every, 31), [
+    { j: 0, key: "t:snow", label: "Snow", count: "3 in all", geo: false, jx: 496, by: 793, ex: 496, ey: 804 },
+  ]);
+  assert.deepEqual(stubEnds(strandOf(M, 1), 42), []);
+});
+
+test("44. stubEnds on fixture H fans two stubs 12 px apart and moves with the junction height", () => {
+  const D = buildH();
+  const M = mapModel({ D, lanes: restoreLanes(D, SNOW_PATH), visible: [0, 1], open: true, vw: 1440, vh: 900 });
+  const every = strandOf(M, 0);
+  const alps = strandOf(M, 1);
+  const e = stubEnds(every, 31);
+  assert.equal(e.length, 2);
+  assert.deepEqual(e.map((x) => x.label), ["Snow", "Hut"]);
+  matches(e, [
+    { j: 0, label: "Snow", ex: 490, ey: 804 },
+    { j: 1, label: "Hut", ex: 502, ey: 804 },
+  ]);
+  const a42 = stubEnds(alps, 42);
+  assert.equal(a42.length, 1);
+  matches(a42, [{ label: "Hut", jx: 796, by: 760, ex: 796, ey: 771 }]);
+  const a64 = stubEnds(alps, 64);
+  assert.equal(a64.length, 1);
+  matches(a64, [{ label: "Hut", jx: 796, by: 771, ex: 796, ey: 782 }]);
+});
+
+const STUB_DEEP_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Ahut~p2?at=p2";
+
+test("45. mapModel keeps stubs on a strand at rest jh 23 and drops them at jh 17", () => {
+  const D = buildH();
+  const M = mapModel({ D, lanes: restoreLanes(D, STUB_DEEP_HASH), visible: [0, 1, 2], open: true, vw: 1440, vh: 900 });
+  const third = strandOf(M, 0);
+  near(third.jh, 23);
+  assert.deepEqual(third.stubs.map((f) => f.key), ["t:snow", "t:hut"]);
+  const moss = mapModel({ D, lanes: restoreLanes(D, MOSS_HASH), visible: [0, 1, 2, 3, 4], open: true, vw: 1440, vh: 900 });
+  near(strandOf(moss, 2).jh, 23);
+  near(strandOf(moss, 1).jh, 17);
+  assert.deepEqual(strandOf(moss, 1).stubs, []);
+});
+
+test("46. stubEnds length is round(0.35 * rest jh) clamped to 5..11, not a constant", () => {
+  const D = buildH();
+  const M = mapModel({ D, lanes: restoreLanes(D, STUB_DEEP_HASH), visible: [0, 1, 2], open: true, vw: 1440, vh: 900 });
+  const S = strandOf(M, 0);
+  const lenAt = (jh, h) => {
+    const [e] = stubEnds({ ...S, jh }, h);
+    return e.ey - e.by;
+  };
+  assert.equal(lenAt(23, 23), 8);
+  assert.equal(stubEnds(S, 23)[0].ey - stubEnds(S, 23)[0].by, 8);
+  // The length follows S.jh (rest), not the drawn height h.
+  assert.equal(lenAt(23, 64), 8);
+  assert.equal(lenAt(20, 20), 7);
+  assert.equal(lenAt(21, 21), 7);
+  assert.equal(lenAt(22, 22), 8);
+  assert.equal(lenAt(25, 25), 9);
+  assert.equal(lenAt(28, 28), 10);
+  assert.equal(lenAt(31, 31), 11);
+  assert.equal(lenAt(42, 42), 11);
+  assert.equal(lenAt(14, 14), 5);
+  assert.equal(lenAt(10, 10), 5);
+  near(stubEnds(S, 23)[0].by, S.y + 23 / 2 + 2);
+});
+
+// Magnification (spec Interfaces, Magnification).
+const ALPS_SNOW = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1";
+const alpsLayout = () => {
+  const D = buildF();
+  return strandLayout(D, restoreLanes(D, ALPS_SNOW), 1, 42, deskScale(1440, 900));
+};
+
+test("47. growH grows a junction to 46..64 px and leaves 4.5 and below alone", () => {
+  const jh = [42, 31, 23, 17, 13, 11, 10, 4.5, 4];
+  nearAll(jh.map(growH), [64, 49.6, 46, 46, 46, 46, 46, 4.5, 4], 0.001, "growH");
+});
+
+test("48. strandLayout lists every position of the strand with rest and grown heights", () => {
+  const layout = alpsLayout();
+  assert.ok(Array.isArray(layout.list), "layout.list should be an array");
+  assert.equal(layout.list.length, 6);
+  assert.equal(layout.ju, 0);
+  assert.deepEqual(
+    layout.list.map((e) => e.k),
+    layout.items.map((it) => it.k),
+  );
+  nearAll(layout.list.map((e) => e.x), layout.items.map((it) => it.x), 0.001, "list x");
+  nearAll(layout.list.map((e) => e.h), [42, 26.04, 4, 4, 4, 4], 0.01, "list h");
+  nearAll(layout.list.map((e) => e.hGrow), [64, 44.8, 25.6, 25.6, 25.6, 25.6], 0.01, "list hGrow");
+  assert.deepEqual(
+    layout.list.map((e) => e.dist),
+    [0, 1, 2, 3, 4, 5],
+  );
+  near(layout.gx1, 1096, 0.001, "gx1");
+});
+
+test("49. restIndex reads x over the list's rest centres", () => {
+  const layout = alpsLayout();
+  const at = (x) => restIndex(layout, x);
+  near(at(700), 0, 0.0001, "x 700");
+  near(at(830), 0.5859, 0.0001, "x 830");
+  near(at(854.03), 1, 0.0001, "x 854.03");
+  near(at(883), 2.0629, 0.0001, "x 883");
+  near(at(1000), 5, 0.0001, "x 1000");
+});
+
+test("50. magnify at u 1 grows the junction and its neighbours around the pointer", () => {
+  const layout = alpsLayout();
+  const m = magnify(layout, 1);
+  near(m.u, 1, 0.0001, "u");
+  near(m.jh, 56.503, 0.01, "jh");
+  near(m.jw, 84.755, 0.01, "jw");
+  assert.deepEqual(
+    m.items.map((it) => it.k),
+    [0, 1, 2, 3, 4, 5],
+  );
+  nearAll(m.items.map((it) => it.x), [796, 878.977, 933.257, 955.937, 962.937, 969.937], 0.01, "x");
+  nearAll(m.items.map((it) => it.h), [56.503, 44.8, 18.24, 8.08, 4.508, 4.027], 0.01, "h");
+  nearAll(m.items.map((it) => it.w), [84.755, 67.2, 27.359, 4, 4, 4], 0.01, "w");
+  nearAll(m.items.map((it) => it.alpha), [1, 1, 1, 0.6406, 0.5732, 0.5129], 0.0001, "alpha");
+});
+
+test("51. hoverModel on the Alps lane grows the Everything junction to 64 under the pointer", () => {
+  const D = buildF();
+  const M = mapModel({ D, lanes: restoreLanes(D, "/r/t%3Aalps~p2?at=p2"), visible: [0], open: true, vw: 1440, vh: 900 });
+  const H1 = hoverModel(M, { q: 0, x: 646 });
+  assert.notEqual(H1, M, "a hovered strand gives a new model");
+  matches(H1.hov, { q: 0, x: 646, u: 1 }, 0.0001);
+  const S = strandOf(H1, 0);
+  matches(S.grown, { jh: 64 });
+  const byId = (id) => S.grown.items.find((it) => D.P[it.i].id === id);
+  matches(byId("p1"), { x: 562.19, w: 57.61, h: 38.41 });
+  matches(byId("p2"), { x: 646, w: 96, h: 64 });
+  matches(byId("p3"), { x: 729.81, w: 57.61, h: 38.41 });
+  near(junctionH(S), 64);
+  near(junctionH(strandOf(M, 0)), 42);
+  near(H1.top, 685);
+  assert.equal(H1.maph, M.maph);
+  assert.equal(H1.sc, M.sc);
+  assert.equal(S.layout, strandOf(M, 0).layout);
+  assert.equal(S.layout.items, strandOf(M, 0).layout.items);
+  assert.equal(M.hov, undefined);
+  assert.equal(strandOf(M, 0).grown, undefined);
+});
+
+test("52. hoverModel moves the hovered strand's step start with the grown junction", () => {
+  const D = buildF();
+  const M = mapModel({ D, lanes: restoreLanes(D, ALPS_SNOW), visible: [0, 1], open: true, vw: 1440, vh: 900 });
+  const H1 = hoverModel(M, { q: 1, x: 854.03 });
+  assert.notEqual(H1, M, "a hovered strand gives a new model");
+  const s1 = H1.steps.find((s) => s.from === 1);
+  const s0 = H1.steps.find((s) => s.from === 0);
+  matches(s1, { x1: 796, x2: 796, y1: 706.75, y2: 683 });
+  matches(s0, { y1: 758 });
+  near(junctionH(strandOf(H1, 1)), 56.503);
+  near(junctionH(strandOf(H1, 0)), 31);
+  assert.equal(strandOf(H1, 0), strandOf(M, 0), "an unhovered strand is the same object");
+  near(H1.maph, 164);
+  near(H1.top, 652);
+});
+
+test("53. hoverModel moves a fold marker with the grown junction", () => {
+  const D = buildF();
+  const M = mapModel({
+    D,
+    lanes: restoreLanes(D, "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6?at=p6"),
+    visible: [0, 2],
+    open: true,
+    vw: 1440,
+    vh: 900,
+  });
+  const H1 = hoverModel(M, { q: 0, x: 421 });
+  assert.notEqual(H1, M, "a hovered strand gives a new model");
+  matches(H1.steps.find((s) => s.from === 0), { y1: 757.5 });
+  matches(H1.steps.find((s) => s.from === 2), { y1: 725 });
+  assert.equal(H1.markers.length, 1);
+  matches(H1.markers, [{ x: 533.5, y: 761.25, lane: 1, k: 0, i: D.idx.get("p2") }]);
+});
+
+test("54. hoverModel on a closed map keeps the grown layout at rest; null and unknown strands return M", () => {
+  const D = buildF();
+  const M = mapModel({ D, lanes: restoreLanes(D, ALPS_SNOW), visible: [0, 1], open: false, vw: 1440, vh: 900 });
+  const H1 = hoverModel(M, { q: 1, x: 854 });
+  const S = strandOf(H1, 1);
+  assert.ok(S.grown, "the hovered strand carries a grown layout");
+  near(S.grown.jh, 4);
+  nearAll(S.grown.items.map((it) => it.x), [796, 803, 810, 817, 824, 831], 0.01, "x");
+  nearAll(S.grown.items.map((it) => it.h), [4, 4, 4, 4, 4, 4], 0.01, "h");
+  assert.equal(hoverModel(M, null), M);
+  assert.equal(hoverModel(M, { q: 5, x: 0 }), M);
+});
+
+test("55. magnify draws only items whose grown centre lies within [minX - w/2, gx1 + w/2]", () => {
+  const D = buildH();
+  const M = mapModel({ D, lanes: restoreLanes(D, MOSS_HASH), visible: [0, 1, 2, 3, 4], open: true, vw: 1440, vh: 900 });
+  const ks = (layout, u) => magnify(layout, u).items.map((it) => it.k);
+
+  // Right cull: the 8-item Moss-lane strand (q 4, gx1 1096) grows past the right edge around u 1.
+  const right = strandOf(M, 4).layout;
+  assert.equal(right.list.length, 8);
+  assert.deepEqual(ks(right, 0), [1, 2, 3, 4, 5, 6, 7], "u 0 pushes the last dot past gx1 + w/2");
+  assert.deepEqual(ks(right, 1), [1, 2, 3], "u 1 pushes k 4..8 (first at x 1105.94, w 4) past gx1 + w/2");
+  // The cut sits at gx1 + w/2: k 4 at x 1105.937 with w 4 is drawn from gx1 1104 and dropped at 1103.
+  assert.deepEqual(ks({ ...right, gx1: 1103 }, 1), [1, 2, 3]);
+  assert.deepEqual(ks({ ...right, gx1: 1104 }, 1), [1, 2, 3, 4]);
+
+  // Left cull: the 8-item strand q 3 has an item left of its junction (k 1 at x 730.51, w 52.08 at u 0).
+  const left = strandOf(M, 3).layout;
+  assert.equal(left.list.length, 8);
+  assert.deepEqual(ks(left, 0), [1, 2, 3, 4, 5, 6, 7, 8], "real minX 659.6 keeps every item");
+  // The cut sits at minX - w/2: dropped once minX - 26.04 passes 730.51.
+  assert.deepEqual(ks({ ...left, minX: 756 }, 0), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(ks({ ...left, minX: 757 }, 0), [2, 3, 4, 5, 6, 7, 8]);
 });

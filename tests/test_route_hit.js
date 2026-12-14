@@ -6,8 +6,8 @@ import assert from "node:assert/strict";
 
 import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
-import { mapModel } from "../site/route-geometry.js";
-import { hitTest, panelTarget, returnTarget, cursorFor, scrubAt } from "../site/route-hit.js";
+import { mapModel, hoverModel } from "../site/route-geometry.js";
+import { hitTest, panelTarget, returnTarget, cursorFor, scrubAt, forkTarget } from "../site/route-hit.js";
 
 // n-th photo listed (1-based) is created 86400 s before the previous one.
 const at = (n) => 1765000000 - 86400 * (n - 1);
@@ -58,11 +58,12 @@ function hitIs(actual, expected, eps = 0.01) {
 }
 
 test("1. a click on a strand photo returns to that photo, and hover describes it against its lane", () => {
+  // The hit is the drawn item of the grown layout around the pointer (E42): x 883 is over p1 now, not the rest item p4.
   const M = buildM2a();
   const hit = hitTest(M, 883, 737);
-  hitIs(hit, { kind: "photo", strand: 1, lane: 1, k: 2, i: idx("p4") });
-  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 1, k: 2 });
-  assert.deepEqual(panelTarget(hit), { lane: 1, i: idx("p4") });
+  hitIs(hit, { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  assert.deepEqual(returnTarget(M.lanes, hit), { lane: 1, k: 1 });
+  assert.deepEqual(panelTarget(hit), { lane: 1, i: idx("p1") });
   assert.equal(cursorFor(hit), "pointer");
 });
 
@@ -304,4 +305,225 @@ test("17. an entry echo's hit box is as wide as its own photo: narrow for a port
   assert.ok(!isEcho(pano, 496 + 43), "panorama: 43 px right is outside");
   assert.ok(!isEcho(pano, 496 - 43), "panorama: 43 px left is outside");
   hitIs(hitTest(pano, 496 + 41, 737), { kind: "echo", strand: 1, lane: 0, k: 1, i: pano.lanes[0].arr[1] });
+});
+
+// Fixture H (F plus 'hut' on p2 and p5, then p7, p8, p9).
+const H = [
+  api(1, "p1", { tags: ["alps"], collectionId: "c1", latitude: 47.2692, longitude: 11.4041, description: "Hut at dawn #alps" }),
+  api(2, "p2", { tags: ["alps", "snow", "hut"], latitude: 47.27, longitude: 11.405 }),
+  api(3, "p3", { tags: ["snow"] }),
+  api(4, "p4", { tags: ["alps"], collectionId: "c1" }),
+  api(5, "p5", { tags: ["city", "hut"] }),
+  api(6, "p6", { tags: ["snow", "city"] }),
+  api(7, "p7", { tags: ["city", "lake"] }),
+  api(8, "p8", { tags: ["lake", "moss"] }),
+  api(9, "p9", { tags: ["moss"] }),
+];
+const DH = buildRouteData(H, CATALOG);
+const idxH = (id) => DH.idx.get(id);
+const SNOW_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1";
+const buildH = () => mapModel({ D: DH, lanes: restoreLanes(DH, SNOW_HASH), visible: [0, 1], open: true, vw: 1440, vh: 900 });
+
+test("18. a junction stub is a hit that names its fork lane and photo; it gives no panel, no return, a pointer and a fork target", () => {
+  const M = buildM2a();
+  const hit = hitTest(M, 496, 804);
+  hitIs(hit, { kind: "stub", strand: 0, lane: 0, j: 0, i: idx("p2"), key: "t:snow" });
+  assert.equal(panelTarget(hit), null);
+  assert.equal(returnTarget(M.lanes, hit), null);
+  assert.equal(cursorFor(hit), "pointer");
+  assert.deepEqual(forkTarget(hit), { lane: 0, i: idx("p2"), key: "t:snow" });
+});
+
+test("19. a closed map has no stub hits anywhere around its Everything row", () => {
+  const D0 = buildRouteData(F, CATALOG);
+  const M = mapModel({ D: D0, lanes: restoreLanes(D0, SNOW_HASH), visible: [0, 1], open: false, vw: 1440, vh: 900 });
+  const all = M.strands.find((S) => S.q === 0);
+  for (let x = 480; x <= 512; x++) {
+    for (let y = Math.floor(all.y); y <= Math.ceil(all.y) + 20; y++) {
+      const hit = hitTest(M, x, y);
+      assert.notEqual(hit && hit.kind, "stub", `stub hit at (${x}, ${y})`);
+    }
+  }
+});
+
+test("20. a stub's box is cut at the midpoint to the strand below", () => {
+  const M = buildH();
+  const inside = hitTest(M, 796, 773);
+  hitIs(inside, { kind: "stub", strand: 1, lane: 1, j: 0, i: idxH("p2"), key: "t:hut" });
+  // The Alps stub ends at y 771; the Everything row is at 775.5, so the box stops at 773.25.
+  const below = hitTest(M, 796, 774);
+  hitIs(below, { kind: "photo", strand: 0, lane: 0, k: 8, i: idxH("p9") });
+});
+
+test("21. a tip-row branch box is a hit that names its fork lane and photo; no branches, no hit", () => {
+  const M = build("/?at=p1", []);
+  const branches = [{ key: "t:alps", i: idx("p1"), lane: 0, x1: 193, x2: 253.1, y1: 794, y2: 812 }];
+  const hit = hitTest(M, 220, 806, { branches });
+  hitIs(hit, { kind: "branch", lane: 0, i: idx("p1"), key: "t:alps" });
+  assert.equal(panelTarget(hit), null);
+  assert.equal(returnTarget(M.lanes, hit), null);
+  assert.equal(cursorFor(hit), "pointer");
+  assert.deepEqual(forkTarget(hit), { lane: 0, i: idx("p1"), key: "t:alps" });
+  assert.equal(hitTest(M, 260, 806, { branches }), null);
+  assert.equal(hitTest(M, 220, 806), null);
+});
+
+test("22. hit priority: stub over fold marker over branch over divider tick", () => {
+  const M = buildM2a();
+  const branches = [{ key: "t:city", i: idx("p6"), lane: 2, x1: 360, x2: 400, y1: 660, y2: 680 }];
+  hitIs(hitTest(M, 378, 670, { branches }), { kind: "branch", lane: 2, i: idx("p6"), key: "t:city" });
+
+  M.markers.push({ x: 378, y: 670, lane: 0, k: 1, i: idx("p2") });
+  hitIs(hitTest(M, 378, 670, { branches }), { kind: "marker", lane: 0, k: 1, i: idx("p2"), x: 378, y: 670 });
+
+  M.markers.push({ x: 496, y: 804, lane: 0, k: 1, i: idx("p2") });
+  hitIs(hitTest(M, 496, 804, { branches }), { kind: "stub", strand: 0, lane: 0, j: 0, i: idx("p2"), key: "t:snow" });
+});
+
+const isStub = (hit) => Boolean(hit) && hit.kind === "stub";
+
+test("23. a stub's box spans exactly 9 px each way around its end and no further", () => {
+  // Fixture F's only stub ends at (496, 804) with no strand below, so its box is [487, 505] x [795, 813].
+  const M = buildM2a();
+  for (const [x, y] of [[496, 804], [487, 804], [505, 804], [496, 795], [496, 813], [487, 795], [505, 813]]) {
+    assert.ok(isStub(hitTest(M, x, y)), `stub expected at (${x}, ${y})`);
+  }
+  for (const [x, y] of [[486, 804], [506, 804], [496, 794], [496, 814], [486, 794], [506, 814]]) {
+    assert.ok(!isStub(hitTest(M, x, y)), `no stub expected at (${x}, ${y})`);
+  }
+});
+
+test("24. a stub's box bottom is its end plus 9 when the strand below is far, the midpoint when it is near, and uncut when it is not below", () => {
+  const stubAt = (M, y) => isStub(hitTest(M, 796, y));
+  // Alps stub ends at y 771, box [762, 780] unless cut by the strand below.
+  const far = buildH();
+  far.strands[1].y = 900;
+  assert.ok(stubAt(far, 780), "far below: bottom edge ey + 9 hits");
+  assert.ok(!stubAt(far, 781), "far below: nothing past ey + 9");
+  assert.ok(stubAt(far, 762), "top edge ey - 9 hits");
+  assert.ok(!stubAt(far, 761), "nothing above ey - 9");
+  const near = buildH();
+  near.strands[1].y = 775.5;
+  assert.ok(stubAt(near, 773.25), "near below: bottom edge is the midpoint");
+  assert.ok(!stubAt(near, 773.5), "near below: nothing past the midpoint");
+  const mid = buildH();
+  mid.strands[1].y = 785;
+  assert.ok(stubAt(mid, 778), "midpoint 778 is nearer than ey + 9 = 780");
+  assert.ok(!stubAt(mid, 778.5), "nothing past the midpoint 778");
+  const notBelow = buildH();
+  notBelow.strands[1].y = 700;
+  assert.ok(stubAt(notBelow, 780), "a strand not below does not cut the box");
+  assert.ok(!stubAt(notBelow, 781), "uncut box still ends at ey + 9");
+});
+
+test("25. a branch box holds its own edges and nothing outside them", () => {
+  const M = build("/?at=p1", []);
+  const branches = [{ key: "t:alps", i: idx("p1"), lane: 0, x1: 193, x2: 253, y1: 794, y2: 812 }];
+  const isBranch = (x, y) => {
+    const hit = hitTest(M, x, y, { branches });
+    return Boolean(hit) && hit.kind === "branch";
+  };
+  for (const [x, y] of [[193, 794], [253, 794], [193, 812], [253, 812], [193, 803], [253, 803], [220, 794], [220, 812]]) {
+    assert.ok(isBranch(x, y), `branch expected at (${x}, ${y})`);
+  }
+  for (const [x, y] of [[192.5, 803], [253.5, 803], [220, 793.5], [220, 812.5]]) {
+    assert.ok(!isBranch(x, y), `no branch expected at (${x}, ${y})`);
+  }
+});
+
+// Hit priority and the hovered strand (D31, D32): the hovered state travels in the model (M.hov, S.grown).
+const MOSS_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6/t%3Alake~p7/t%3Amoss~p8?at=p9";
+const buildMoss = () => mapModel({ D: DH, lanes: restoreLanes(DH, MOSS_HASH), visible: [0, 1, 2, 3, 4], open: true, vw: 1440, vh: 900 });
+const photoH = (strand, k, id) => ({ kind: "photo", strand, lane: strand, k, i: idxH(id) });
+
+test("26. a strand photo hit is the drawn item of the grown layout whose centre is nearest the pointer, hovered or not", () => {
+  // Fixture F, Snow lane: p1's rest centre is 854.03 and p2's 830; the grown layout moves the neighbours' centres around the pointer.
+  const M = buildM2a();
+  hitIs(hitTest(M, 883, 737), { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  hitIs(hitTest(M, 830, 737), { kind: "photo", strand: 1, lane: 1, k: 0, i: idx("p2") });
+  hitIs(hitTest(M, 838, 737), { kind: "photo", strand: 1, lane: 1, k: 0, i: idx("p2") });
+  hitIs(hitTest(M, 838.5, 737), { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  hitIs(hitTest(M, 890, 737), { kind: "photo", strand: 1, lane: 1, k: 2, i: idx("p4") });
+  // The same x on the hovered model reads the same grown layout.
+  const Mh = hoverModel(M, { q: 1, x: 883 });
+  hitIs(hitTest(Mh, 883, 737), { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+});
+
+test("27. the hovered strand keeps the pointer below its row: sticky reach growH(jh) / 2 + 3, which a plain model does not have", () => {
+  // Alps q 1 at y 737, jh 42 -> grown 64 px, reach 35; the Everything row below is at 775.5, so y <= 769.5.
+  const M = buildM2a();
+  const hovered = hitTest(hoverModel(M, { q: 1, x: 854.03 }), 854.03, 760);
+  hitIs(hovered, { kind: "photo", strand: 1, lane: 1, k: 1, i: idx("p1") });
+  assert.equal(hitTest(M, 854.03, 760), null);
+});
+
+test("28. a hovered strand wins over the nearer row below until 790, then the strand below takes over", () => {
+  // Alps q 1 at y 775.5 (jh 17, grown 46: reach 26); Everything q 0 at y 795.5 is 6 px below the limit 789.5.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 1, x: 496 });
+  hitIs(hitTest(Mh, 496, 789), photoH(1, 0, "p2"));
+  hitIs(hitTest(Mh, 496, 789.5), photoH(1, 0, "p2"));
+  hitIs(hitTest(Mh, 496, 790), photoH(0, 8, "p9"));
+  hitIs(hitTest(M, 496, 789), photoH(0, 8, "p9"));
+});
+
+test("29. a hovered strand never reaches within 6 px of the strand row above it", () => {
+  // Alps q 1 at 775.5 with q 2 at y 752 above: the hovered reach stops at 752 + 6 = 758.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 1, x: 540 });
+  hitIs(hitTest(Mh, 540, 758), photoH(1, 1, "p1"));
+  hitIs(hitTest(Mh, 540, 757), photoH(2, 1, "p3"));
+  hitIs(hitTest(M, 540, 758), photoH(2, 1, "p3"));
+});
+
+test("30. a hovered strand's row reach starts at the end of the tip row, and stops 6 px short of the strand below", () => {
+  // Moss lane: top 597.5, mainRow 56 -> tip row ends at 653.5; q 4 at y 682.5 (jh 42, grown 64, reach 35) with q 3 at 721 below.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 4, x: 946 });
+  assert.equal(hitTest(Mh, 946, 653), null);
+  hitIs(hitTest(Mh, 946, 653.5), photoH(4, 1, "p8"));
+  hitIs(hitTest(Mh, 946, 715), photoH(4, 1, "p8"));
+  hitIs(hitTest(Mh, 946, 716), photoH(3, 8, "p9"));
+  assert.equal(hitTest(M, 946, 653.5), null);
+  hitIs(hitTest(M, 946, 715), photoH(3, 8, "p9"));
+});
+
+test("31. a grown strand's own stub hangs under its grown junction and does not match within 6 px of the strand row below", () => {
+  // Alps (q 1, y 737): stub 'Hut' ends at (796, 771) at rest and (796, 782) under the 64 px junction; Everything is at y 775.5.
+  const M = buildH();
+  const Mh = hoverModel(M, { q: 1, x: 796 });
+  hitIs(hitTest(Mh, 796, 776), photoH(0, 8, "p9"));
+  hitIs(hitTest(Mh, 796, 781.5), photoH(0, 8, "p9"));
+  const stub = { kind: "stub", strand: 1, lane: 1, j: 0, i: idxH("p2"), key: "t:hut" };
+  hitIs(hitTest(Mh, 796, 782), stub);
+  hitIs(hitTest(Mh, 796, 785), stub);
+  hitIs(hitTest(M, 796, 773), stub);
+  hitIs(hitTest(M, 796, 785), photoH(0, 8, "p9"));
+});
+
+test("32. a hovered strand's grown photo wins over a stub of another strand; outside the photo's box the stub is hit", () => {
+  // Strand q 2 (y 752, jh 23, junction p6) gets three literal fork stubs; its stub 't:a' ends at (634, 773.5).
+  // The hovered Alps strand (q 1, y 775.5) draws grown p9 at x 618.6, 27.6 x 18.4 over it.
+  const M = buildMoss();
+  const fork = (c) => ({ key: `t:${c}`, label: c.toUpperCase(), total: 2, here: 2, geo: false });
+  M.strands.find((S) => S.q === 2).stubs.push(fork("a"), fork("b"), fork("c"));
+  const Mh = hoverModel(M, { q: 1, x: 628 });
+  const stub = { kind: "stub", strand: 2, lane: 2, j: 0, i: idxH("p6"), key: "t:a" };
+  hitIs(hitTest(Mh, 628, 770), photoH(1, 8, "p9"));
+  hitIs(hitTest(M, 628, 770), stub);
+  hitIs(hitTest(Mh, 640, 770), stub);
+  // The photo's vertical extent is y 766.3..784.7: inside x but above it, the stub (box y 764.5..774.5) is hit.
+  hitIs(hitTest(Mh, 628, 765), stub);
+  hitIs(hitTest(Mh, 628, 767), photoH(1, 8, "p9"));
+});
+
+test("33. a hovered strand's row reach is bounded by growH(jh) / 2 + 3 when no neighbour caps it", () => {
+  // Everything q 0 at y 795.5 (jh 13, grown 46: reach 26) is the last strand: the reach ends at 821.5.
+  const M = buildMoss();
+  const Mh = hoverModel(M, { q: 0, x: 500 });
+  hitIs(hitTest(Mh, 500, 821), photoH(0, 8, "p9"));
+  hitIs(hitTest(Mh, 500, 821.5), photoH(0, 8, "p9"));
+  assert.equal(hitTest(Mh, 500, 822), null);
+  assert.equal(hitTest(Mh, 500, 840), null);
+  assert.equal(hitTest(M, 500, 821), null);
 });

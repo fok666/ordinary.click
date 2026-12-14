@@ -1175,3 +1175,58 @@ test("29. a height-only resize on the desk keeps the re-layout", async () => {
   assert.ok(t.el("route-strip").writes.length > writes, "#route-strip was rewritten");
   assert.ok(has(t.paint(), "clearRect", [0, 0, 1440, 736]));
 });
+
+test("30. a stub hover reaches the panel as the focused photo exactly 60 ms after the last hover change", async () => {
+  // GIVEN fixture F on the Snow lane focused on p2, the panel naming the hovered p1 after 60 ms
+  const hash = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p2";
+  const t = setup({ hash });
+  await t.ready();
+  t.el("route-maphit").dispatch("pointermove", at64(854.03, 737));
+  t.paint();
+  t.clock.advance(60);
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 2 / 3"), text(t.el("route-panel").innerHTML));
+  // WHEN the pointer moves onto the Everything stub 'Snow' and a frame is painted
+  t.el("route-maphit").dispatch("pointermove", at64(496, 804));
+  t.paint();
+  // THEN the panel still names p1 at 59 ms and the focused p2 at 60 ms
+  t.clock.advance(59);
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 2 / 3"), "still the hovered photo at 59 ms");
+  t.clock.advance(1);
+  const panel = text(t.el("route-panel").innerHTML);
+  assert.ok(panel.includes("No. 1 / 5"), panel);
+  assert.ok(!panel.includes("No. 2 / 3"), panel);
+});
+
+test("31. the desk shell's #route-maphit holds the empty #route-fnote-box as its only child", async () => {
+  // GIVEN fixture F's whole Route mount on the desk
+  const t = setup();
+  await t.ready();
+  // THEN the shell carries the note box inside the map hit layer
+  assert.ok(
+    t.app.innerHTML.includes(
+      '<div id="route-maphit" class="route-maphit" aria-label="Photo map"><div id="route-fnote-box" class="route-fnote-box"></div></div>',
+    ),
+    t.app.innerHTML,
+  );
+});
+
+test("32. magnifying a hovered strand changes neither the main lane, #route-track nor #route-maphit's box", async () => {
+  // GIVEN fixture F on the Snow lane in auto-hide with the map open by pointerenter
+  const t = setup({ hash: SNOW, auto: true, trackW: 1096 });
+  await t.ready();
+  const maphit = t.el("route-maphit");
+  maphit.dispatch("pointerenter", {});
+  const strip = () => figHeights(t.el("route-strip").innerHTML);
+  t.paint();
+  assert.equal(strip()[0], 622);
+  assert.equal(t.el("route-track").style.height, "644px");
+  const box = [maphit.style.top, maphit.style.height];
+  // WHEN the pointer moves on #route-maphit to p1 and a frame is painted
+  maphit.dispatch("pointermove", at64(854.03, 737));
+  const rec = t.paint();
+  // THEN the grown underline is painted and nothing else moved
+  assert.ok(rec.some((r) => r.op === "fillRect" && [845.38, 763.4, 67.2, 1.5].every((v, n) => Math.abs(r.args[n] - v) <= 0.01)), "grown underline");
+  assert.equal(strip()[0], 622);
+  assert.equal(t.el("route-track").style.height, "644px");
+  assert.deepEqual([maphit.style.top, maphit.style.height], box);
+});

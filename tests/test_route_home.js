@@ -51,6 +51,7 @@ test("1. test.sh names every Route test plus the existing frontend tests", () =>
     "test_route_flag.js", "test_route_router.js", "test_route_menu.js", "test_route_desk.js",
     "test_route_map_view.js", "test_route_view.js", "test_route_home.js",
     "test_site.js", "test_home.js", "test_route_view_logic.js", "test_admin_pending_poll.js",
+    "test_route_tiprow.js",
   ]) {
     assert.ok(line.includes(`tests/${f}`), `test.sh names tests/${f}`);
   }
@@ -748,4 +749,41 @@ test("23. styles.css State screen CSS: desktop rules at the top level, phone ove
     ["#route-msg", "position: static; display: block; padding: 8px 18px 0"],
     ["#route-msg section > p:first-child", "font-size: 42px; margin: 12px 0 18px; max-width: none"],
   ]), []);
+});
+
+// ---- 24. Fork note CSS (route-fnote-css) -----------------------------------
+
+// every declaration of the top-level rules naming `sel`, last one wins per property, as sorted [prop, value] pairs
+function topDecls(top, sel) {
+  const m = new Map();
+  for (const r of naming(top, sel)) for (const [p, v] of r.decls) m.set(p, v);
+  return [...m].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+}
+const declsOf = (text) => parseDecls(text).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+
+test("24. styles.css Fork note CSS: top-level Route rules carry exactly the declared properties", () => {
+  const { top } = loadCss();
+  const table = [
+    ["#route-fnote-box", "position: absolute; right: 44px; top: 4px; z-index: 4"],
+    [".route-note", "font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); white-space: nowrap; cursor: pointer"],
+    [".route-note:hover", "color: var(--fg)"],
+    [".route-fmore", `position: absolute; right: 0; width: 340px; max-height: 50vh; overflow-y: auto; background: var(--bg);
+      border: 1px solid var(--border-strong); box-shadow: 0 20px 40px -24px rgba(50,35,20,.5); padding: 6px 14px;
+      scrollbar-width: none; bottom: 100%`],
+    [".route-fitem", `display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%;
+      border-top: 1px solid var(--border-strong); padding: 7px 0; font: 15px/1.25 var(--serif); min-width: 0`],
+    [".route-fitem:first-child", "border-top: 0"],
+    [".route-fitem span", "font: 11px var(--route-mono); color: var(--muted); white-space: nowrap"],
+  ];
+  for (const [sel, text] of table) assert.deepEqual(topDecls(top, sel), declsOf(text), sel);
+  assert.equal(effective(top, ".route-fmore", "top"), undefined, ".route-fmore opens upward: no top");
+  assert.equal(effective(top, ".route-note", "max-width"), undefined, ".route-note has no max-width");
+});
+
+test("25. styles.css Fork note CSS: .route-fitem:hover italic only inside the fine-pointer hover block", () => {
+  const { top, inMedia, contexts } = loadCss();
+  const hov = inMedia("@media (hover: hover) and (pointer: fine)");
+  assert.equal(effective(hov, ".route-fitem:hover", "font-style"), "italic");
+  assert.deepEqual(naming(top, ".route-fitem:hover"), []);
+  assert.deepEqual(contexts.filter((r) => r.ctx !== HOVER_CTX && r.sels.includes(".route-fitem:hover")), []);
 });
