@@ -809,5 +809,16 @@ class PostsHtmlIndexTest(unittest.TestCase):
         self.assertEqual({p["sourceHtml"] for p in index_doc(store)["posts"]}, {"posts.html"})
 
 
+class SniffTest(unittest.TestCase):
+    def test_supported_and_rejected_types(self):
+        for data, ctype in [(b"\xff\xd8\xff\xe0rest", "image/jpeg"), (b"\x89PNG\r\n\x1a\nrest", "image/png"),
+                            (b"RIFF\x00\x00\x00\x00WEBPVP8 ", "image/webp"), (b"GIF87a..", "image/gif"),
+                            (b"GIF89a..", "image/gif")]:
+            self.assertEqual(ig_archive.sniff(data), ctype)
+        for data in [b"", b"\xff\xd8", b"\x00\x00\x00\x18ftypmp42", b"\x00\x00\x00\x18ftypheic",
+                     b"\x00\x00\x00\x1cftypavif", b"<html>", b"RIFF\x00\x00\x00\x00WAVEfmt ", b"GIF90a"]:
+            self.assertIsNone(ig_archive.sniff(data), data)
+
+
 if __name__ == "__main__":
     unittest.main()

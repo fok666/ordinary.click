@@ -4,11 +4,14 @@ boto3 is mocked; the archive store and catalog ports are replaced with in-memory
 Every fixture is synthetic.
 """
 
+import base64
+import io
 import json
 import logging
 import os
 import sys
 import unittest
+import zipfile
 from unittest.mock import MagicMock
 
 for _mod in ("boto3", "boto3.dynamodb", "boto3.dynamodb.conditions", "botocore", "botocore.config"):
@@ -37,6 +40,7 @@ class FakeCatalog:
         self.media = {"17900000000000001": {"state": "imported", "photoId": "f" * 64}}
         self.photos = {"f" * 64: {"ready": True}}
         self.on_put_zip = None
+        self.calls = []
 
     def get_archive(self, aid):
         item = self.archives.get(aid)
@@ -71,9 +75,27 @@ class FakeCatalog:
     def list_zips(self, aid):
         return [dict(z) for z in self.zips.get(aid, {}).values()]
 
+    def media_states(self):
+        self.calls.append("media_states")
+        return {k: dict(v) for k, v in self.media.items()}
 
-def call(method, path, body=None, claims=CLAIMS):
-    resp = handler._route(method, path, {} if body is None else body, claims)
+    def get_media_state(self, mid):
+        item = self.media.get(mid)
+        return dict(item) if item else None
+
+    def put_media_state(self, mid, item):
+        self.media[mid] = dict(item)
+
+    def delete_media_state(self, mid):
+        self.media.pop(mid, None)
+
+    def photo_status(self, ids):
+        self.calls.append(("photo_status", sorted(ids)))
+        return {i: dict(self.photos[i]) for i in ids if i in self.photos}
+
+
+def call(method, path, body=None, claims=CLAIMS, query=None):
+    resp = handler._route(method, path, {} if body is None else body, claims, query)
     return resp["statusCode"], json.loads(resp["body"]) if resp["body"] else None, resp
 
 
@@ -114,6 +136,9 @@ class AuthTest(Base):
             ("POST", f"/api/admin/archives/{aid}/zips/{zid}/complete"),
             ("POST", f"/api/admin/archives/{aid}/index"),
             ("DELETE", f"/api/admin/archives/{aid}"),
+            ("GET", f"/api/admin/archives/{aid}"),
+            ("GET", f"/api/admin/archives/{aid}/media/17900000000000001"),
+            ("POST", f"/api/admin/archives/{aid}/state"),
             ("POST", f"/admin/archives/{aid}/index"),
         ]:
             with self.subTest(method=method, path=path):
@@ -478,6 +503,337 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(cat.get_archive("a" * 32), {"id": "a" * 32, "name": "T", "createdAt": 1, "postCount": 3})
         self.ddb.get_item.return_value = {}
         self.assertIsNone(cat.get_archive("a" * 32))
+
+
+# --- Listing, preview and state (slice 4) ----------------------------------
+
+JPEG = b"\xff\xd8\xff\xe0" + b"j" * 40
+PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 40
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"m" * 40
+M = {k: f"179000000000000{n:02d}" for k, n in [("imported", 1), ("skipped", 10), ("unavail", 11), ("new", 12),
+                                                ("removed", 13), ("imp_unavail", 14), ("big", 15), ("mp4", 16),
+                                                ("png", 17)]}
+PHOTO_OK, PHOTO_GONE, PHOTO_PENDING = "f" * 64, "e" * 64, "d" * 64
+
+
+def block(mid, caption, date):
+    return (f'<div class="pam _3-95 _a6-g"><h2 class="_a6-h">{caption}</h2>'
+            f'<img src="media/posts/202501/{mid}.jpg" class="_a6_o"/>'
+            f'<div class="_3-94 _a6-o">{date}</div></div>')
+
+
+def media(mid):
+    return f"media/posts/202501/{mid}.jpg"
+
+
+class IndexedBase(Base):
+    """One indexed archive with a post in every derived state."""
+
+    def setUp(self):
+        super().setUp()
+        html = page(SNIPPET,
+                    block(M["skipped"], "Sunny #beach", "Jan 9, 2025 1:00 pm"),
+                    block(M["unavail"], "Hidden", "Jan 8, 2025 1:00 pm"),
+                    block(M["new"], "Mountain #Alps &amp; lakes", "Jan 7, 2025 1:00 pm"),
+                    block(M["removed"], "Gone", "Jan 6, 2025 1:00 pm"),
+                    block(M["imp_unavail"], "Pending", "Jan 5, 2025 1:00 pm"),
+                    block(M["big"], "Big", "Jan 4, 2025 1:00 pm"),
+                    block(M["mp4"], "Clip", "Jan 3, 2025 1:00 pm"),
+                    block(M["png"], "Png", "Jan 2, 2025 1:00 pm"))
+        self.big = b"\xff\xd8\xff\xe0" + b"b" * (5 * 1024 * 1024)
+        self.aid = self.create()
+        self.zid = self.upload(self.aid, make_zip([
+            (HTML, html), (MEDIA, b"RIFF0000WEBPxx"), (media(M["skipped"]), JPEG), (media(M["new"]), JPEG),
+            (media(M["removed"]), JPEG), (media(M["big"]), self.big), (media(M["mp4"]), MP4)]))
+        self.upload(self.aid, make_zip([(media(M["png"]), PNG)], zipfile.ZIP_DEFLATED), "part2.zip")
+        status, body, _ = call("POST", f"/api/admin/archives/{self.aid}/index")
+        self.assertEqual(status, 200, body)
+        self.catalog.media.update({
+            M["skipped"]: {"state": "skipped"},
+            M["removed"]: {"state": "imported", "photoId": PHOTO_GONE},
+            M["imp_unavail"]: {"state": "imported", "photoId": PHOTO_PENDING},
+            "17999999999999999": {"state": "skipped"},  # another archive's post
+        })
+        self.catalog.photos[PHOTO_PENDING] = {"ready": False}
+        self.catalog.calls.clear()
+
+    def get(self, query=None, aid=None):
+        return call("GET", f"/api/admin/archives/{aid or self.aid}", query=query)
+
+
+class ListingTest(IndexedBase):
+    def test_counts_are_exclusive_and_sum_to_post_count(self):
+        status, body, resp = self.get()
+        self.assertEqual(status, 200, body)
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        archive = body["archive"]
+        self.assertEqual({k: archive[k] for k in ("id", "name", "zipCount", "postCount")},
+                         {"id": self.aid, "name": "Trip 2025", "zipCount": 2, "postCount": 9})
+        self.assertIsInstance(archive["indexedAt"], int)
+        self.assertEqual(archive["counts"], {"new": 4, "imported": 2, "skipped": 1, "removed": 1, "unavailable": 1})
+        self.assertEqual(sum(archive["counts"].values()), archive["postCount"])
+        self.assertEqual((body["total"], body["offset"], len(body["posts"])), (9, 0, 9))
+
+    def test_derived_states_and_post_shape(self):
+        posts = {p["mediaId"]: p for p in self.get()[1]["posts"]}
+        self.assertEqual({m: posts[m]["state"] for m in posts}, {
+            M["imported"]: "imported", M["skipped"]: "skipped", M["unavail"]: "new", M["new"]: "new",
+            M["removed"]: "removed", M["imp_unavail"]: "imported", M["big"]: "new", M["mp4"]: "new",
+            M["png"]: "new"})
+        self.assertEqual(posts[M["imported"]], {
+            "mediaId": M["imported"], "caption": "Dawn #mist", "takenAt": "2025-05-25T03:17",
+            "latitude": 46.5197, "longitude": 7.9597, "state": "imported", "photoId": PHOTO_OK, "available": True})
+        self.assertEqual(posts[M["new"]]["caption"], "Mountain #Alps & lakes")
+        self.assertNotIn("photoId", posts[M["new"]])
+        self.assertFalse(posts[M["unavail"]]["available"])
+        self.assertFalse(posts[M["imp_unavail"]]["available"])
+
+    def test_locators_are_stripped(self):
+        allowed = {"mediaId", "caption", "takenAt", "latitude", "longitude", "state", "photoId", "available"}
+        _, body, resp = self.get()
+        for p in body["posts"]:
+            self.assertLessEqual(set(p), allowed)
+        for word in ("src", "sourceHtml", "zipId", "csize", "usize", "method", "media/posts", self.zid):
+            self.assertNotIn(word, resp["body"])
+
+    def test_one_ledger_query_and_one_photo_status_call(self):
+        self.get()
+        self.assertEqual(self.catalog.calls, ["media_states", ("photo_status", sorted([PHOTO_OK, PHOTO_GONE, PHOTO_PENDING]))])
+
+    def test_status_filters(self):
+        counts = self.get()[1]["archive"]["counts"]
+        expect = dict(counts, all=9)
+        self.assertEqual(expect, {"all": 9, "new": 4, "imported": 2, "skipped": 1, "removed": 1, "unavailable": 1})
+        for status, n in expect.items():
+            with self.subTest(status=status):
+                _, body, _ = self.get({"status": status})
+                self.assertEqual((body["total"], len(body["posts"])), (n, n))
+                if status not in ("all", "unavailable"):
+                    self.assertEqual({p["state"] for p in body["posts"]}, {status})
+        self.assertEqual([p["mediaId"] for p in self.get({"status": "unavailable"})[1]["posts"]], [M["unavail"]])
+
+    def test_q_is_trimmed_case_insensitive_caption_substring(self):
+        for q, ids in [("#alps", [M["new"]]), ("  MOUNTAIN ", [M["new"]]), ("#", [M["imported"], M["skipped"], M["new"]]),
+                       ("nothing here", []), ("", None)]:
+            with self.subTest(q=q):
+                body = self.get({"q": q})[1]
+                got = [p["mediaId"] for p in body["posts"]]
+                if ids is None:
+                    self.assertEqual(body["total"], 9)
+                else:
+                    self.assertEqual(got, ids)
+                    self.assertEqual(body["total"], len(ids))
+        body = self.get({"q": "#", "status": "new"})[1]
+        self.assertEqual([p["mediaId"] for p in body["posts"]], [M["new"]])
+        self.assertEqual(body["archive"]["counts"]["new"], 4, "counts ignore filters")
+
+    def test_order_and_paging(self):
+        everything = [p["mediaId"] for p in self.get()[1]["posts"]]
+        self.assertEqual(everything[0], M["imported"])  # newest first, as in the index
+        body = self.get({"offset": "2", "limit": "3"})[1]
+        self.assertEqual((body["total"], body["offset"]), (9, 2))
+        self.assertEqual([p["mediaId"] for p in body["posts"]], everything[2:5])
+        body = self.get({"offset": "100000"})[1]
+        self.assertEqual((body["total"], body["posts"]), (9, []))
+        self.assertEqual(len(self.get({"limit": "200"})[1]["posts"]), 9)
+
+    def test_query_validation(self):
+        bad = [{"status": "ALL"}, {"status": "deleted"}, {"status": ""}, {"limit": "201"}, {"limit": "0"},
+               {"limit": "-1"}, {"limit": "1.5"}, {"limit": "x"}, {"limit": " 5"}, {"offset": "-1"},
+               {"offset": "100001"}, {"offset": "1e3"}, {"q": "x" * 101}, {"limit": "٣"}]
+        for query in bad:
+            with self.subTest(query=query):
+                status, body, _ = self.get(query)
+                self.assertEqual(status, 400, body)
+                self.assertIn("error", body)
+        self.assertEqual(self.get({"q": " " + "x" * 100 + " "})[0], 200)
+        self.assertEqual(self.get({"unknown": "1"})[0], 200)
+
+    def test_lambda_event_query_reaches_the_route_and_is_not_logged(self):
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record)
+        root = logging.getLogger()
+        grab, old = Grab(level=logging.DEBUG), root.level
+        root.addHandler(grab)
+        root.setLevel(logging.DEBUG)
+        try:
+            event = {"rawPath": f"/api/admin/archives/{self.aid}", "rawQueryString": "status=skipped&q=beach",
+                     "queryStringParameters": {"status": "skipped", "q": "beach"},
+                     "requestContext": {"http": {"method": "GET"}, "requestId": "req-2",
+                                        "authorizer": {"jwt": {"claims": CLAIMS}}}}
+            resp = handler.handler(event, None)
+        finally:
+            root.removeHandler(grab)
+            root.setLevel(old)
+        self.assertEqual(resp["statusCode"], 200)
+        self.assertEqual([p["mediaId"] for p in json.loads(resp["body"])["posts"]], [M["skipped"]])
+        text = "\n".join(logging.Formatter().format(r) for r in records)
+        self.assertNotIn("beach", text)
+        self.assertIn("req-2", text)
+
+    def test_not_indexed_unknown_and_bad_id(self):
+        fresh = self.create("Fresh")
+        self.assertEqual(self.get(aid=fresh)[:2], (409, {"error": "archive not indexed"}))
+        self.assertEqual(self.get(aid="c" * 32)[0], 404)
+        self.assertEqual(self.get(aid="C" * 32)[0], 400)
+
+
+class PreviewTest(IndexedBase):
+    def preview(self, mid, aid=None):
+        return call("GET", f"/api/admin/archives/{aid or self.aid}/media/{mid}")
+
+    def test_returns_base64_with_sniffed_type(self):
+        for mid, ctype, data in [(M["new"], "image/jpeg", JPEG), (M["png"], "image/png", PNG),
+                                 (M["imported"], "image/webp", b"RIFF0000WEBPxx")]:
+            with self.subTest(mid=mid):
+                status, body, resp = self.preview(mid)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(resp["headers"]["cache-control"], "no-store")
+                self.assertEqual(body, {"contentType": ctype, "data": base64.b64encode(data).decode()})
+
+    def test_status_codes(self):
+        self.assertEqual(self.preview(M["unavail"])[:2], (404, {"error": "not in uploaded zips"}))
+        self.assertEqual(self.preview("17999999999999999")[:2], (404, {"error": "unknown post"}))
+        self.assertEqual(self.preview(M["mp4"])[:2], (415, {"error": "not a supported image"}))
+        self.store.reads.clear()
+        self.assertEqual(self.preview(M["big"])[:2], (413, {"error": "too large for preview"}))
+        self.assertFalse([r for r in self.store.reads if r[2] > 1024 * 1024], "large entry is rejected before reading")
+
+    def test_preview_of_imported_unavailable_is_404(self):
+        self.assertEqual(self.preview(M["imp_unavail"])[:2], (404, {"error": "not in uploaded zips"}))
+
+    def test_bad_ids_not_indexed_and_unknown_archive(self):
+        for bad in ["12345", "1" * 26, "abc123456", "1790000000000001a"]:
+            with self.subTest(bad=bad):
+                self.assertEqual(self.preview(bad)[0], 400)
+        fresh = self.create("Fresh")
+        self.assertEqual(self.preview(M["new"], fresh)[:2], (409, {"error": "archive not indexed"}))
+        self.assertEqual(self.preview(M["new"], "c" * 32)[0], 404)
+        self.assertEqual(call("GET", f"/api/admin/archives/{self.aid}/media")[0], 404)
+
+    def test_broken_entry_is_an_error_not_bytes(self):
+        key = ig_archive.zip_key(self.aid, self.zid)
+        data = bytearray(self.store.objects[key])
+        off = zipfile.ZipFile(io.BytesIO(bytes(data))).getinfo(media(M["new"])).header_offset
+        data[off:off + 4] = b"XXXX"  # break the local header signature
+        self.store.objects[key] = bytes(data)
+        status, body, _ = self.preview(M["new"])
+        self.assertEqual(status, 502, body)
+        self.assertNotIn("data", body)
+
+
+class StateRouteTest(IndexedBase):
+    def state(self, ids, state, aid=None):
+        return call("POST", f"/api/admin/archives/{aid or self.aid}/state", {"mediaIds": ids, "state": state})
+
+    def test_refusals_and_updates(self):
+        status, body, resp = self.state([M["imported"], M["removed"], M["new"], M["skipped"], "17999999999999999"],
+                                        "skipped")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(body["updated"], [M["new"], M["skipped"]])
+        self.assertEqual(body["refused"], [
+            {"mediaId": M["imported"], "reason": "already imported"},
+            {"mediaId": M["removed"], "reason": "removed; re-import or set new"},
+            {"mediaId": "17999999999999999", "reason": "unknown post"}])
+        self.assertEqual(self.catalog.media[M["new"]]["state"], "skipped")
+        self.assertEqual(self.catalog.media[M["new"]]["archiveId"], self.aid)
+        self.assertIsInstance(self.catalog.media[M["new"]]["updatedAt"], int)
+        self.assertEqual(self.catalog.media[M["imported"]], {"state": "imported", "photoId": PHOTO_OK})
+        self.assertEqual(self.catalog.media[M["removed"]], {"state": "imported", "photoId": PHOTO_GONE})
+
+    def test_new_on_skipped_deletes_the_ledger_item(self):
+        status, body, _ = self.state([M["skipped"], M["png"]], "new")
+        self.assertEqual((status, body), (200, {"updated": [M["skipped"], M["png"]], "refused": []}))
+        self.assertNotIn(M["skipped"], self.catalog.media)
+        self.assertNotIn(M["png"], self.catalog.media)
+
+    def test_new_on_imported_or_removed_is_refused(self):
+        status, body, _ = self.state([M["imported"], M["removed"], M["imp_unavail"]], "new")
+        self.assertEqual(body, {"updated": [], "refused": [
+            {"mediaId": M["imported"], "reason": "already imported"},
+            {"mediaId": M["removed"], "reason": "already imported"},
+            {"mediaId": M["imp_unavail"], "reason": "already imported"}]})
+        self.assertEqual(self.catalog.media[M["removed"]]["state"], "imported")
+        self.assertEqual(self.catalog.media[M["imp_unavail"]]["state"], "imported")
+
+    def test_skip_then_listing_shows_skipped(self):
+        self.state([M["unavail"]], "skipped")
+        counts = call("GET", f"/api/admin/archives/{self.aid}")[1]["archive"]["counts"]
+        self.assertEqual(counts, {"new": 4, "imported": 2, "skipped": 2, "removed": 1, "unavailable": 0})
+
+    def test_body_validation(self):
+        ids11 = [f"1790000000000{i:04d}" for i in range(11)]
+        bad = [{"mediaIds": [], "state": "skipped"}, {"mediaIds": ids11, "state": "skipped"},
+               {"mediaIds": [M["new"], M["new"]], "state": "skipped"}, {"mediaIds": ["12345"], "state": "skipped"},
+               {"mediaIds": [17900000000000012], "state": "skipped"}, {"mediaIds": M["new"], "state": "skipped"},
+               {"mediaIds": [M["new"]], "state": "imported"}, {"mediaIds": [M["new"]], "state": "removed"},
+               {"mediaIds": [M["new"]], "state": "Skipped"}, {"mediaIds": [M["new"]]}, {"state": "new"}]
+        before = dict(self.catalog.media)
+        for b in bad:
+            with self.subTest(body=b):
+                status, out, _ = call("POST", f"/api/admin/archives/{self.aid}/state", b)
+                self.assertEqual(status, 400, out)
+        self.assertEqual(self.catalog.media, before)
+        self.assertEqual(self.state(ids11[:10], "new")[0], 200)
+
+    def test_not_indexed_and_unknown_archive(self):
+        fresh = self.create("Fresh")
+        self.assertEqual(self.state([M["new"]], "skipped", fresh)[:2], (409, {"error": "archive not indexed"}))
+        self.assertEqual(self.state([M["new"]], "skipped", "c" * 32)[0], 404)
+        self.assertNotIn(M["new"], self.catalog.media)
+
+
+class LedgerAdapterTest(unittest.TestCase):
+    """IGMEDIA and photo status ports over MagicMock DynamoDB."""
+
+    def setUp(self):
+        self.ddb, self.res = MagicMock(), MagicMock()
+        self._orig = handler._ddb, handler._dynamodb
+        handler._ddb, handler._dynamodb = self.ddb, self.res
+        self.cat = handler._DdbCatalog()
+
+    def tearDown(self):
+        handler._ddb, handler._dynamodb = self._orig
+
+    def test_media_state_items(self):
+        from decimal import Decimal
+        self.ddb.query.return_value = {"Items": [{"pk": "IGMEDIA", "sk": "17900000000000001", "state": "imported",
+                                                  "photoId": "f" * 64, "updatedAt": Decimal(5)}]}
+        self.assertEqual(self.cat.media_states(), {"17900000000000001": {"state": "imported", "photoId": "f" * 64,
+                                                                         "updatedAt": 5}})
+        self.ddb.get_item.return_value = {"Item": {"pk": "IGMEDIA", "sk": "17900000000000001", "state": "skipped"}}
+        self.assertEqual(self.cat.get_media_state("17900000000000001"), {"state": "skipped"})
+        self.assertEqual(self.ddb.get_item.call_args.kwargs["Key"], {"pk": "IGMEDIA", "sk": "17900000000000001"})
+        self.ddb.get_item.return_value = {}
+        self.assertIsNone(self.cat.get_media_state("17900000000000001"))
+        self.cat.put_media_state("17900000000000001", {"state": "skipped", "archiveId": "a" * 32, "updatedAt": 1})
+        self.assertEqual(self.ddb.put_item.call_args.kwargs["Item"], {
+            "pk": "IGMEDIA", "sk": "17900000000000001", "state": "skipped", "archiveId": "a" * 32, "updatedAt": 1})
+        self.cat.delete_media_state("17900000000000001")
+        self.assertEqual(self.ddb.delete_item.call_args.kwargs["Key"], {"pk": "IGMEDIA", "sk": "17900000000000001"})
+
+    def test_photo_status_batches_of_100_and_retries_unprocessed(self):
+        handler_table = handler.CATALOG_TABLE
+        ids = [f"{i:064x}" for i in range(150)]
+        retry = {handler_table: {"Keys": [{"pk": "PHOTO", "sk": ids[0]}]}}
+        self.res.batch_get_item.side_effect = [
+            {"Responses": {handler_table: [{"sk": ids[1], "ready": True}]}, "UnprocessedKeys": retry},
+            {"Responses": {handler_table: [{"sk": ids[0], "ready": False, "processingError": "x"}]}},
+            {"Responses": {handler_table: [{"sk": ids[120], "ready": True}]}},
+        ]
+        out = self.cat.photo_status(ids)
+        self.assertEqual(out, {ids[1]: {"ready": True}, ids[0]: {"ready": False, "processingError": "x"},
+                               ids[120]: {"ready": True}})
+        calls = self.res.batch_get_item.call_args_list
+        self.assertEqual(len(calls[0].kwargs["RequestItems"][handler_table]["Keys"]), 100)
+        self.assertEqual(calls[1].kwargs["RequestItems"], retry)
+        self.assertEqual(len(calls[2].kwargs["RequestItems"][handler_table]["Keys"]), 50)
+        self.assertEqual(self.cat.photo_status([]), {})
+        self.assertEqual(len(calls), 3)
 
 
 if __name__ == "__main__":

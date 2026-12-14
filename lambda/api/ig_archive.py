@@ -8,11 +8,14 @@ Store port: head(key) -> int | None, read(key, start, length) -> bytes,
 put(key, data, content_type), exists(key), delete_many(keys), list_keys(prefix).
 Catalog port (used here): get_archive(id), save_archive(item), list_archives(),
 create_archive(item), delete_archive_items(id), put_zip(archiveId, zipItem) -> bool
-(conditional on the zip being new), list_zips(id). Archive items carry "id"; zip items
+(conditional on the zip being new), list_zips(id), media_states() -> {mediaId: item},
+get_media_state(mediaId), put_media_state(mediaId, item), delete_media_state(mediaId),
+photo_status(photoIds) -> {photoId: {ready, processingError?}} (missing photos absent). Archive items carry "id"; zip items
 carry "zipId", "name", "size", "createdAt". save_archive updates only the attributes in item (besides id), conditional on the archive
 still existing (UpdateItem with attribute_exists(sk)), and returns False if it is gone.
 """
 
+import base64
 import datetime
 import html.parser
 import io
@@ -37,6 +40,10 @@ MAX_ZIP_BYTES = 5368709120  # 5 GiB
 MAX_ZIPS = 50
 MAX_ARCHIVE_NAME = 120
 ZIP_PRESIGN_SECONDS = 604800  # 7 days, the SigV4 maximum (spec D2)
+PREVIEW_MAX_BYTES = 4 * 1024 * 1024  # raw; base64 adds a third, under the 6 MB Lambda payload cap
+MAX_BATCH = 10
+STATUSES = ("all", "new", "imported", "skipped", "removed", "unavailable")
+PUBLIC_POST_FIELDS = ("mediaId", "caption", "takenAt", "latitude", "longitude", "available")
 
 _HTML_RE = re.compile(r"^(?:[^/]+/)?your_instagram_activity/media/(posts_(\d{1,2})|archived_posts|posts)\.html$")
 POSTS_ALL = "posts.html"  # 2026-07 export: read last, fills gaps only (spec, posts.html)
@@ -46,6 +53,8 @@ _COORD_RE = re.compile(r"^-?\d{1,3}(?:\.\d+)?$")
 _DATE_RE = re.compile(r"^([A-Za-z]{3})[A-Za-z]* (\d{1,2}), (\d{4}) (\d{1,2}):(\d{2}) ?([AaPp][Mm])$")
 _ID_RE = re.compile(r"[0-9a-f]{32}")  # archiveId and zipId, used with fullmatch
 _ZIP_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,120}\.zip")
+_MEDIA_ID_PARAM_RE = re.compile(r"[0-9]{6,25}")  # mediaId in a path or body, used with fullmatch
+_UINT_RE = re.compile(r"[0-9]{1,6}")  # offset and limit query values, used with fullmatch
 _MONTHS = {m: i for i, m in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
 
@@ -494,10 +503,11 @@ def _err(status, message):
     return status, {"error": message}
 
 
-def route(store, catalog, method, rest, body, presign, now=time.time):
+def route(store, catalog, method, rest, body, presign, now=time.time, query=None):
     """Dispatch an archive route. rest: path parts after "archives" (already unquoted).
 
     presign(key, size) -> {"url", "fields"} makes the upload target for one zip.
+    query: the query string parameters (GET archive only).
     """
     if not isinstance(body, dict):
         return _err(400, "invalid body")
@@ -518,6 +528,12 @@ def route(store, catalog, method, rest, body, presign, now=time.time):
         return complete_zip(store, catalog, archive_id, tail[1], body, now)
     if method == "POST" and tail == ["index"]:
         return run_index(store, catalog, archive_id)
+    if method == "GET" and not tail:
+        return list_posts(store, catalog, archive_id, query or {})
+    if method == "GET" and len(tail) == 2 and tail[0] == "media":
+        return preview(store, catalog, archive_id, tail[1])
+    if method == "POST" and tail == ["state"]:
+        return set_state(store, catalog, archive_id, body, now)
     return _err(404, "not found")
 
 
@@ -608,3 +624,163 @@ def delete_archive(store, catalog, archive_id, body):
     catalog.delete_archive_items(archive_id)
     LOG.info("ig archive %s deleted, %d objects", archive_id, len(keys))
     return 200, {"deleted": archive_id}
+
+
+# --- Listing, preview and state (R4, R5, R7) -------------------------------
+
+def sniff(data):
+    """Content type from the leading bytes (JPEG, PNG, WEBP, GIF), or None."""
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return None
+
+
+def _load_index(store, catalog, archive_id):
+    """(archive, doc) or (None, (status, body)) for a route that needs the index."""
+    archive = catalog.get_archive(archive_id)
+    if not archive:
+        return None, _err(404, "archive not found")
+    key = index_key(archive_id)
+    size = store.head(key) if archive.get("indexedAt") else None
+    if size is None:
+        return None, _err(409, "archive not indexed")
+    return archive, json.loads(store.read(key, 0, size))
+
+
+def _derived(ledger_item, photos):
+    """Derived state from a ledger item and photo_status. Not-ready photos count as imported."""
+    if not ledger_item:
+        return "new"
+    if ledger_item.get("state") == "skipped":
+        return "skipped"
+    return "imported" if ledger_item.get("photoId") in photos else "removed"
+
+
+def _states(catalog, media_ids):
+    """{mediaId: (derived state, ledger item)} with one ledger query and one photo_status call."""
+    ledger = catalog.media_states()
+    mine = {m: ledger.get(m) for m in media_ids}
+    photo_ids = {i["photoId"] for i in mine.values()
+                 if i and i.get("state") == "imported" and i.get("photoId")}
+    photos = catalog.photo_status(sorted(photo_ids)) if photo_ids else {}
+    return {m: (_derived(item, photos), item) for m, item in mine.items()}
+
+
+def _query_int(query, name, default, low, high):
+    raw = query.get(name)
+    if raw is None:
+        return default
+    if not isinstance(raw, str) or not _UINT_RE.fullmatch(raw) or not low <= int(raw) <= high:
+        return None
+    return int(raw)
+
+
+def list_posts(store, catalog, archive_id, query):
+    """GET /archives/<id>: one page of posts with derived state, plus exclusive counts (R4)."""
+    status = query.get("status", "all")
+    q = query.get("q", "")
+    q = q.strip() if isinstance(q, str) else None
+    offset = _query_int(query, "offset", 0, 0, 100000)
+    limit = _query_int(query, "limit", 200, 1, 200)
+    if status not in STATUSES or q is None or len(q) > 100 or offset is None or limit is None:
+        return _err(400, "invalid query")
+    archive, doc = _load_index(store, catalog, archive_id)
+    if not archive:
+        return doc
+    states = _states(catalog, [p["mediaId"] for p in doc["posts"]])
+    counts = dict.fromkeys(("new", "imported", "skipped", "removed", "unavailable"), 0)
+    needle = q.casefold()
+    matched = []
+    for p in doc["posts"]:
+        state, item = states[p["mediaId"]]
+        bucket = "unavailable" if state == "new" and not p["available"] else state
+        counts[bucket] += 1
+        if status not in ("all", bucket):  # a filter returns exactly its count's bucket
+            continue
+        if needle and needle not in p["caption"].casefold():
+            continue
+        out = {k: p[k] for k in PUBLIC_POST_FIELDS}
+        out["state"] = state
+        if state == "imported":
+            out["photoId"] = item["photoId"]
+        matched.append(out)
+    info = {"id": archive_id, "name": archive["name"], "zipCount": len(catalog.list_zips(archive_id)),
+            "postCount": doc["postCount"], "indexedAt": archive["indexedAt"], "counts": counts}
+    return 200, {"archive": info, "total": len(matched), "offset": offset,
+                 "posts": matched[offset:offset + limit]}
+
+
+def _find_post(doc, media_id):
+    return next((p for p in doc["posts"] if p["mediaId"] == media_id), None)
+
+
+def preview(store, catalog, archive_id, media_id):
+    """GET /archives/<id>/media/<mediaId>: raw image as base64, at most 4 MiB (R5)."""
+    if not _MEDIA_ID_PARAM_RE.fullmatch(media_id):
+        return _err(400, "invalid media id")
+    archive, doc = _load_index(store, catalog, archive_id)
+    if not archive:
+        return doc
+    post = _find_post(doc, media_id)
+    if not post:
+        return _err(404, "unknown post")
+    if not post["available"]:
+        return _err(404, "not in uploaded zips")
+    if post["usize"] > PREVIEW_MAX_BYTES or post["csize"] > PREVIEW_MAX_BYTES:
+        return _err(413, "too large for preview")
+    try:
+        data = read_entry(store, zip_key(archive_id, post["zipId"]), post, PREVIEW_MAX_BYTES, post["src"])
+    except Exception as exc:  # noqa: BLE001 - store or entry error: no bytes, ids only in the log
+        LOG.warning("ig preview: archive %s media %s failed (%s)", archive_id, media_id, type(exc).__name__)
+        return _err(502, "media read failed")
+    ctype = sniff(data)
+    if not ctype:
+        return _err(415, "not a supported image")
+    return 200, {"contentType": ctype, "data": base64.b64encode(data).decode("ascii")}
+
+
+def media_ids_from(body):
+    """The validated mediaIds list (1 to 10, unique), or None."""
+    ids = body.get("mediaIds")
+    if (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_BATCH
+            or not all(isinstance(i, str) and _MEDIA_ID_PARAM_RE.fullmatch(i) for i in ids)
+            or len(set(ids)) != len(ids)):
+        return None
+    return ids
+
+
+def set_state(store, catalog, archive_id, body, now):
+    """POST /archives/<id>/state: skip or unskip; never hides or drops an imported post (R7)."""
+    ids, target = media_ids_from(body), body.get("state")
+    if ids is None or target not in ("skipped", "new"):
+        return _err(400, "mediaIds must be 1 to 10 unique ids and state skipped or new")
+    archive, doc = _load_index(store, catalog, archive_id)
+    if not archive:
+        return doc
+    known = {p["mediaId"] for p in doc["posts"]}
+    states = _states(catalog, [i for i in ids if i in known])
+    updated, refused = [], []
+    for mid in ids:
+        if mid not in known:
+            refused.append({"mediaId": mid, "reason": "unknown post"})
+            continue
+        state = states[mid][0]
+        if target == "skipped" and state in ("new", "skipped"):
+            catalog.put_media_state(mid, {"state": "skipped", "archiveId": archive_id, "updatedAt": int(now())})
+        elif target == "new" and state == "skipped":
+            catalog.delete_media_state(mid)
+        elif target == "new" and state == "new":
+            pass
+        else:
+            reason = "removed; re-import or set new" if target == "skipped" and state == "removed" else "already imported"
+            refused.append({"mediaId": mid, "reason": reason})
+            continue
+        updated.append(mid)
+    LOG.info("ig state: archive %s, %d %s, %d refused", archive_id, len(updated), target, len(refused))
+    return 200, {"updated": updated, "refused": refused}

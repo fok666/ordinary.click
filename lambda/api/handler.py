@@ -96,6 +96,7 @@ PHOTO_PK = "PHOTO"
 COLLECTION_PK = "COLLECTION"
 IGARCHIVE_PK = "IGARCHIVE"
 IGZIP_PK = "IGZIP"
+IGMEDIA_PK = "IGMEDIA"
 
 # content-type -> canonical file extension used for the stored object.
 CONTENT_TYPE_EXT = {
@@ -125,7 +126,8 @@ _s3 = boto3.client(
     "s3",
     config=Config(retries={"max_attempts": 3, "mode": "standard"}, signature_version="s3v4"),
 )
-_ddb = boto3.resource("dynamodb").Table(CATALOG_TABLE) if CATALOG_TABLE else None
+_dynamodb = boto3.resource("dynamodb")
+_ddb = _dynamodb.Table(CATALOG_TABLE) if CATALOG_TABLE else None
 
 
 # ---------------------------------------------------------------------------
@@ -949,6 +951,40 @@ class _DdbCatalog:
         return [{"zipId": z["sk"].split("#", 1)[1], "name": z["name"], "size": int(z["size"]),
                  "createdAt": int(z["createdAt"])} for z in _query_all(IGZIP_PK, f"{archive_id}#")]
 
+    def media_states(self) -> dict:
+        return {i["sk"]: _plain({k: v for k, v in i.items() if k not in ("pk", "sk")})
+                for i in _query_all(IGMEDIA_PK)}
+
+    def get_media_state(self, media_id: str) -> dict | None:
+        item = _ddb.get_item(Key={"pk": IGMEDIA_PK, "sk": media_id}).get("Item")
+        return _plain({k: v for k, v in item.items() if k not in ("pk", "sk")}) if item else None
+
+    def put_media_state(self, media_id: str, item: dict) -> None:
+        _ddb.put_item(Item={"pk": IGMEDIA_PK, "sk": media_id, **item})
+
+    def delete_media_state(self, media_id: str) -> None:
+        _ddb.delete_item(Key={"pk": IGMEDIA_PK, "sk": media_id})
+
+    def photo_status(self, ids) -> dict:
+        """{photoId: {ready, processingError?}} for PHOTO items that exist (BatchGetItem, 100 keys)."""
+        ids, out = list(ids), {}
+        for i in range(0, len(ids), 100):
+            request = {CATALOG_TABLE: {
+                "Keys": [{"pk": PHOTO_PK, "sk": pid} for pid in ids[i:i + 100]],
+                "ProjectionExpression": "sk, #r, processingError",
+                "ExpressionAttributeNames": {"#r": "ready"},
+            }}
+            for _attempt in range(5):
+                resp = _dynamodb.batch_get_item(RequestItems=request)
+                for item in resp.get("Responses", {}).get(CATALOG_TABLE, []):
+                    out[item["sk"]] = {k: v for k, v in item.items() if k != "sk"}
+                request = resp.get("UnprocessedKeys") or None
+                if not request:
+                    break
+            else:
+                raise RuntimeError("photo status keys left unprocessed")
+        return out
+
 
 _ig_store = _S3Store()
 _ig_catalog = _DdbCatalog()
@@ -983,7 +1019,8 @@ def _jwt_claims(event: dict) -> dict | None:
     return (auth.get("jwt") or {}).get("claims") or None
 
 
-def _route(method: str, path: str, body: dict | None, claims: dict | None = None) -> dict:
+def _route(method: str, path: str, body: dict | None, claims: dict | None = None,
+           query: dict | None = None) -> dict:
     parts = [p for p in path.strip("/").split("/") if p]
     if parts and parts[0] == "api":
         parts = parts[1:]
@@ -1000,7 +1037,7 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
 
     if parts[:2] == ["admin", "archives"]:
         status, out = ig_archive.route(_ig_store, _ig_catalog, method, [unquote(p) for p in parts[2:]],
-                                       body, _presign_zip)
+                                       body, _presign_zip, query=query or {})
         return _response(status, out)
 
     if method in ("GET", "HEAD"):
@@ -1092,7 +1129,7 @@ def handler(event: dict, _context) -> dict:
         resp = _response(400, {"error": "invalid json body"})
     else:
         try:
-            resp = _route(method, path, body, _jwt_claims(event))
+            resp = _route(method, path, body, _jwt_claims(event), event.get("queryStringParameters"))
         except Exception as exc:
             if archive:
                 LOG.error("unhandled %s on archive route", type(exc).__name__)
