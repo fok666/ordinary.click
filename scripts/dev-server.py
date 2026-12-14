@@ -516,6 +516,13 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Pragma", "no-cache")
         super().end_headers()
 
+    def log_message(self, format: str, *args: Any) -> None:
+        """Archive routes log the path only, never the query (spec D14: search text, keys)."""
+        path = getattr(self, "path", "")
+        if "?" in path and path.startswith(("/api/admin/archives", "/api/dev/archive-receiver")):
+            args = tuple(a.replace(path, path.split("?", 1)[0]) if isinstance(a, str) else a for a in args)
+        super().log_message(format, *args)
+
     def _host(self) -> str:
         return self.headers.get("Host") or f"localhost:{self.server.server_address[1]}"
 
@@ -573,8 +580,14 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         key = urllib.parse.parse_qs(parsed.query).get("key", [""])[0]
         size = PENDING_ZIPS.get(key) if _ZIP_KEY_RE.fullmatch(key) else None
         m = re.search(r"boundary=\"?([^\";]+)", self.headers.get("Content-Type", ""))
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return self._send_json({"error": "bad content length"}, 400)
         if size is None or not m:
+            left = length  # drain the body so the browser reads the 400, not a reset socket
+            while left > 0 and (chunk := self.rfile.read(min(CHUNK, left))):
+                left -= len(chunk)
             return self._send_json({"error": "unknown upload key or not multipart"}, 400)
         tmp_dir = os.path.join(DEV_DATA, "tmp")
         os.makedirs(tmp_dir, exist_ok=True)

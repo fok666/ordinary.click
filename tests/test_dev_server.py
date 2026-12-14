@@ -29,16 +29,28 @@ HA = "a" * 64
 BOUNDARY = "----devtestboundary"
 
 
+class _Reader(io.BytesIO):
+    """Request stream that remembers how many bytes were left unread when closed."""
+
+    unread = None
+
+    def close(self):
+        if self.unread is None:
+            self.unread = len(self.getvalue()) - self.tell()
+        super().close()
+
+
 class FakeConnection:
     """Stands in for the client socket: reads come from request bytes."""
 
     def __init__(self, raw):
         self._raw = raw
         self.sent = io.BytesIO()
+        self.reader = _Reader(raw)
 
     def makefile(self, mode="rb", *args, **kwargs):
         if "r" in mode:
-            return io.BytesIO(self._raw)
+            return self.reader
         return self.sent
 
     def sendall(self, data):
@@ -79,7 +91,7 @@ def _parse(raw):
     return Response(status, headers, body)
 
 
-def send(method, path, body=None, headers=None, raw_body=None, host=None):
+def send(method, path, body=None, headers=None, raw_body=None, host=None, quiet=True):
     """Drive one request through GalleryDevHandler; return the parsed Response."""
     if raw_body is None and body is not None:
         raw_body = json.dumps(body).encode("utf-8")
@@ -102,11 +114,14 @@ def send(method, path, body=None, headers=None, raw_body=None, host=None):
         except Exception:  # a handler crash leaves a partial or empty response
             pass
 
-    with mock.patch.object(dev_server.GalleryDevHandler, "log_message", lambda *a, **k: None):
+    with mock.patch.object(dev_server.GalleryDevHandler, "log_message",
+                           (lambda *a, **k: None) if quiet else dev_server.GalleryDevHandler.log_message):
         t = threading.Thread(target=run, daemon=True)
         t.start()
         t.join(5)
-    return _parse(conn.sent.getvalue())
+    resp = _parse(conn.sent.getvalue())
+    resp.unread = conn.reader.unread
+    return resp
 
 
 def multipart(file_bytes, filename="x.jpg"):
@@ -1014,6 +1029,40 @@ class IgArchiveParityTest(DevServerTestCase):
                  raw_body=multipart(b"too short"), headers=headers)
         self.assertEqual(r.status, 400)
         self.assertFalse(os.path.exists(os.path.join(self.data, key)))
+
+    def test_receiver_early_reject_drains_body_and_bad_length_is_400(self):
+        headers = {"Content-Type": f"multipart/form-data; boundary={BOUNDARY}"}
+        body = multipart(b"PK" + b"\0" * (3 * 1024 * 1024))
+        r = send("POST", "/api/dev/archive-receiver?key=unknown", raw_body=body, headers=headers)
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.unread, 0)  # body consumed, so a browser reads the 400 instead of a reset
+        r = send("POST", "/api/dev/archive-receiver?key=unknown",
+                 headers=dict(headers, **{"Content-Length": "abc"}))
+        self.assertEqual(r.status, 400)
+
+    def test_store_refuses_keys_outside_dev_data(self):
+        store = dev_server._ig_store
+        for bad in ("../x", "archives/../../x", "", "/etc/passwd"):
+            with self.assertRaises(ValueError, msg=bad):
+                store._path(bad)
+        with self.assertRaises(ValueError):
+            store.head("../x")
+        with self.assertRaises(ValueError):
+            store.put("../x", b"data", "application/octet-stream")
+
+    def test_archive_request_logs_omit_query(self):
+        aid = self.create()
+        lines = []
+        with mock.patch("http.server.BaseHTTPRequestHandler.log_message",
+                        lambda self, fmt, *args: lines.append(fmt % args)):
+            send("GET", f"/api/admin/archives/{aid}?q=secret+caption&status=all", quiet=False)
+            send("POST", "/api/dev/archive-receiver?key=archives%2Fsecretkey", raw_body=b"x",
+                 headers={"Content-Type": "text/plain"}, quiet=False)
+            send("GET", "/api/config?keep=1", quiet=False)
+        text = "\n".join(lines)
+        self.assertIn(f"/api/admin/archives/{aid}", text)
+        self.assertNotIn("secret", text)
+        self.assertIn("/api/config?keep=1", text)  # other routes keep the stock log line
 
     def test_validation_and_errors_mirror_production(self):
         self.assertEqual(send("POST", "/api/admin/archives", {"name": "  "}).status, 400)
