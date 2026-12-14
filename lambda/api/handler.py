@@ -33,11 +33,11 @@ re-checked here, see `_jwt_claims`):
     POST   /api/admin/collections             -> create a collection
     PUT    /api/admin/collections/<id>        -> update a collection
     DELETE /api/admin/collections/<id>        -> delete a collection (unlinks photos)
+    PUT    /api/admin/tags/<name>             -> rename a stored tag across all photos
+    DELETE /api/admin/tags/<name>             -> remove a stored tag from all photos
 
 Instagram archive routes (/api/admin/archives/...) live in ig_archive.route; this
 module supplies the S3 store and DynamoDB catalog ports and the zip presign.
-    PUT    /api/admin/tags/<name>             -> rename a stored tag across all photos
-    DELETE /api/admin/tags/<name>             -> remove a stored tag from all photos
 
 DynamoDB layout (single table):
 

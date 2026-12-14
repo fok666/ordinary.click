@@ -80,7 +80,7 @@ Every route input is checked server-side. Failure is 400 `{error}` unless stated
 | `mediaIds` (body) | List, 1 to 10 items, each a valid `mediaId`, no duplicates. Otherwise 400. |
 | zip `name` | `^[A-Za-z0-9_.-]{1,120}\.zip$` (same as client). |
 | zip `size` | Integer, 1 to 5368709120 bytes (5 GiB). Booleans and floats are rejected. |
-| zip count per archive | Maximum 50. At the 51st `POST zips`: 409 `{error:"zip limit reached"}`. The cap is checked by a count, so two parallel presigns can exceed it by one; this is accepted for a single-owner admin. |
+| zip count per archive | Maximum 50. At the 51st `POST zips`: 409 `{error:"zip limit reached"}`. The cap is checked by a count, so two parallel presigns can exceed it by one; this is accepted for a single-owner admin. Likewise the duplicate check in `complete` (same name and size) is a read then a write: two parallel `complete` calls for two copies of the same file can both be recorded. Resolution is unchanged (the first zip wins); only storage and index time grow. Accepted. |
 | archive `name` | Trimmed, 1 to 120 characters. |
 | `state` (state route) | Exactly `skipped` or `new`. |
 | `status` (query) | Exactly `all`, `new`, `imported`, `skipped`, `removed`, `unavailable`. Default `all`. |
@@ -418,7 +418,7 @@ Each slice is green on `./test.sh` before the next starts.
 Each has a default. The build proceeds with the default unless the owner overrides it.
 
 1. Timezone for Instagram dates. Default: store the string as written (`YYYY-MM-DDTHH:MM`, no zone).
-2. Keep zips after import. Default: keep (about $0.08 a month for 3.5 GB). Zips are removed only with the archive. Orphan objects from failed uploads are removed with the archive too.
+2. Keep zips after import. Default: keep (about $0.08 a month for 3.5 GB). Zips are removed only with the archive. Orphan objects from failed uploads are removed with the archive too. Accepted gap: an upload that lands after its archive was deleted (presigned POST still valid) leaves an object under `archives/<deletedId>/` that no route can reach (`complete` and `DELETE` return 404), and a `complete` racing the delete can leave a stray `IGZIP` item. Rare for a single owner; clean up by hand. A lifecycle rule is out of scope.
 3. Included HTML. Default: `posts_N.html`, `archived_posts.html`, and `posts.html` (fills gaps only, and cut if the slice 2 gate finds nothing to fill). Stories, reels and profile photos are excluded.
 4. Carousels. Default: each child is its own photo with the parent's caption, date and coordinates.
 5. `takenAt` and sort. Default: stored only, gallery sort unchanged (`createdAt` from import time).

@@ -372,7 +372,7 @@ class LoggingTest(Base):
 
         class Grab(logging.Handler):
             def emit(self, record):
-                records.append(record.getMessage())
+                records.append(record)
         root = logging.getLogger()
         grab, old = Grab(level=logging.DEBUG), root.level
         root.addHandler(grab)
@@ -383,12 +383,16 @@ class LoggingTest(Base):
                                         "authorizer": {"jwt": {"claims": CLAIMS}}}}
             resp = handler.handler(event, None)
             self.assertEqual(resp["statusCode"], 201)
-            handler._ig_catalog = None  # force an unhandled error on an archive route
+            def boom():  # unhandled error whose message carries private text
+                raise RuntimeError("Secret Honeymoon")
+            self.catalog.list_archives = boom
+            event = dict(event, body=None, requestContext=dict(event["requestContext"], http={"method": "GET"}))
             self.assertEqual(handler.handler(event, None)["statusCode"], 500)
         finally:
             root.removeHandler(grab)
             root.setLevel(old)
-        text = "\n".join(records)
+        self.assertFalse([r for r in records if r.exc_info], "archive routes must not log tracebacks")
+        text = "\n".join(logging.Formatter().format(r) for r in records)
         self.assertNotIn("Secret", text)
         self.assertIn("req-1", text)
 
