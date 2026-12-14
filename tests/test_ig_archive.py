@@ -58,6 +58,64 @@ VIDEO = """<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">
 </div>"""
 
 
+# posts.html (2026-07 export): synthetic copy of the real tag and class shape. Outer block per
+# post; a table of label/value rows (Media cell with img, caption div and a per-media _a6-q
+# coordinate table; Latitude, Longitude, Creation time, Caption, ...); carousel children as
+# nested blocks under an h2 "Media" with their own rows (coordinates 0); an h2 "Place" block
+# with Name rows; the post date in the bottom _3-94 _a6-o div.
+POSTS_ALL = "your_instagram_activity/media/posts.html"
+_BLK = '<div class="pam _3-95 _2ph- _a6-g uiBoxWhite noborder">'
+
+
+def _row(label, value):
+    return f'<tr><td class="_a6_q">{label}</td><td class="_2piu _a6_r">{value}</td></tr>'
+
+
+def _media_row(src, qlat=None, qlng=None):
+    q = ""
+    if qlat is not None:
+        q = ('<table style="table-layout: fixed;">'
+             f'<tr><td colspan="2" class="_2pin _a6_q"><div class="_a6-q">Latitude</div><div><div class="_a6-q">{qlat}</div></div></td></tr>'
+             f'<tr><td colspan="2" class="_2pin _a6_q"><div class="_a6-q">Longitude</div><div><div class="_a6-q">{qlng}</div></div></td></tr>'
+             '<tr><td colspan="2" class="_2pin _a6_q"><div class="_a6-q">Tagged users</div><div><div class="_a6-q">'
+             'someone (Tagged, 0.50, 0.50)</div></div></td></tr></table>')
+    return (f'<tr><td class="_a6_q">Media</td><td class="_2piu _a6_r"><div><a target="_blank" href="{src}">'
+            f'<img src="{src}" class="_a6_o _3-96" /></a><div>Media caption text</div>{q}</div></td></tr>')
+
+
+def _child(src, created):
+    return (f'<tr><td colspan="2" class="_a6_q"><div>{_BLK}<div class="_a6-p">{_BLK}<div class="_a6-p">'
+            '<table style="table-layout: fixed;">' + _row("", "Child title") + _media_row(src)
+            + _row("Published", "true")
+            + f'<tr><td colspan="2" class="_a6_q">Metadata<div><div>{_BLK}<div class="_a6-p"><table style="table-layout: fixed;">'
+            + _row("duration", "0") + '</table></div></div></div></div></td></tr>'
+            + _row("Latitude", "0") + _row("Longitude", "0") + _row("Creation time", created)
+            + _row("Update time", "Jan 1, 2020 1:00 am") + '</table></div></div></div></div></div></td></tr>')
+
+
+def posts_record(src, caption=None, lat="0", lng="0", date=None, created=None, children=(),
+                 qlat=None, qlng=None):
+    """One outer posts.html record. children: list of (src, creationTime)."""
+    rows = (_row("", "Title") + _media_row(src, qlat, qlng) + _row("Published", "true")
+            + _row("Latitude", lat) + _row("Longitude", lng))
+    if created is not None:
+        rows += _row("Creation time", created)
+    rows += _row("Update time", "Feb 2, 2021 2:00 pm")
+    if caption is not None:
+        rows += _row("Caption", caption)
+    if children:
+        rows += (f'<tr><td colspan="2" class="_a6_q"><div>{_BLK}<h2 class="_3-95 _2pim _a6-h _a6-i">Media</h2>'
+                 f'<div class="_a6-p">{_BLK}<div class="_a6-p"><table style="table-layout: fixed;">'
+                 + "".join(_child(s, c) for s, c in children) + '</table></div></div></div></div></div></td></tr>')
+    rows += (f'<tr><td colspan="2" class="_a6_q"><div>{_BLK}<h2 class="_3-95 _2pim _a6-h _a6-i">Place</h2>'
+             f'<div class="_a6-p">{_BLK}<div class="_a6-p"><table style="table-layout: fixed;">'
+             + _row("Name", "Somewhere Café") + _row("", "Street 1")
+             + '</table></div></div></div></div></div></td></tr>')
+    bottom = f'<div class="_3-94 _a6-o">{date}</div>' if date is not None else ""
+    return (f'{_BLK}<div class="_3-95 _a6-p">{_BLK}<div class="_a6-p"><table style="table-layout: fixed;">'
+            f'{rows}</table></div></div></div>{bottom}</div>')
+
+
 def page(*blocks):
     return "<html><body><h2>Outside header</h2>" + "".join(blocks) + "</body></html>"
 
@@ -262,8 +320,13 @@ class RulesTest(unittest.TestCase):
                         ig_archive.html_rank("your_instagram_activity/media/posts_10.html"))
         self.assertLess(ig_archive.html_rank("your_instagram_activity/media/posts_10.html"),
                         ig_archive.html_rank("your_instagram_activity/media/archived_posts.html"))
+        # posts.html (2026-07 export) is read last: it only fills gaps.
+        self.assertLess(ig_archive.html_rank("your_instagram_activity/media/archived_posts.html"),
+                        ig_archive.html_rank(POSTS_ALL))
+        self.assertIsNotNone(ig_archive.html_rank("top/" + POSTS_ALL))
         for bad in ("your_instagram_activity/media/stories.html", "a/b/your_instagram_activity/media/posts_1.html",
-                    "your_instagram_activity/likes/liked_posts.html", "your_instagram_activity/media/posts_123.html"):
+                    "your_instagram_activity/likes/liked_posts.html", "your_instagram_activity/media/posts_123.html",
+                    "your_instagram_activity/media/posts.htm", "your_instagram_activity/media/xposts.html"):
             with self.subTest(name=bad):
                 self.assertIsNone(ig_archive.html_rank(bad))
 
@@ -316,6 +379,71 @@ class BlockParserTest(unittest.TestCase):
         self.assertEqual(ig_archive.parse_date("Jul 4, 2026 12:30 PM"), "2026-07-04T12:30")
         self.assertIsNone(ig_archive.parse_date("Feb 30, 2025 1:00 am"))
         self.assertIsNone(ig_archive.parse_date("25 May 2025"))
+
+
+COVER = "media/posts/202607/17900000000000101.webp"
+CHILD1 = "media/posts/202607/17900000000000102.webp"
+CHILD2 = "media/posts/17900000000000103.webp"
+
+
+class PostsRecordParserTest(unittest.TestCase):
+    """posts.html records (Slice 2): label/value rows, fields shared by every media of a record."""
+
+    def test_single_record(self):
+        rec = posts_record(COVER, caption="Lake &amp; sky #blue", lat="46.1", lng="7.2", date="Jul 4, 2026 9:15 am",
+                           created="Jul 3, 2026 8:00 pm", qlat="46.1", qlng="7.2")
+        posts, dropped, records, refs = ig_archive.parse_records_html(page(rec))
+        self.assertEqual((dropped, records, refs), (0, 1, 1))
+        self.assertEqual(posts, [{"mediaId": "17900000000000101", "caption": "Lake & sky #blue",
+                                  "takenAt": "2026-07-04T09:15", "latitude": 46.1, "longitude": 7.2, "src": COVER}])
+
+    def test_carousel_children_share_record_fields(self):
+        rec = posts_record(COVER, caption="Trip", lat="45.0", lng="8.0", date="Jun 1, 2026 10:00 pm",
+                           children=[(CHILD1, "May 30, 2026 1:00 am"), (CHILD2, "May 31, 2026 2:00 am")])
+        posts, _, records, refs = ig_archive.parse_records_html(page(rec, SNIPPET))
+        self.assertEqual((records, refs), (1, 4))  # the posts_N-style block is a ref, not a record
+        self.assertEqual([p["mediaId"] for p in posts], ["17900000000000101", "17900000000000102", "17900000000000103"])
+        for p in posts:
+            self.assertEqual((p["caption"], p["takenAt"], p["latitude"], p["longitude"]),
+                             ("Trip", "2026-06-01T22:00", 45.0, 8.0))
+        text = json.dumps(posts)
+        for leak in ("Media caption", "Somewhere", "Street", "Child title", "Tagged", "someone"):
+            self.assertNotIn(leak, text)
+
+    def test_date_falls_back_to_creation_time(self):
+        for date in (None, "Smarch 40, 2026 1:00 am"):
+            with self.subTest(date=date):
+                rec = posts_record(COVER, caption="x", date=date, created="Mar 5, 2026 1:05 pm")
+                posts, _, _, _ = ig_archive.parse_records_html(page(rec))
+                self.assertEqual(posts[0]["takenAt"], "2026-03-05T13:05")
+        posts, _, _, _ = ig_archive.parse_records_html(page(posts_record(COVER, caption="x")))
+        self.assertIsNone(posts[0]["takenAt"])
+
+    def test_coordinates(self):
+        cases = [
+            ({"lat": "0", "lng": "0", "qlat": "10.5", "qlng": "20.25"}, (10.5, 20.25)),  # per-media pair
+            ({"lat": "95", "lng": "8"}, (None, None)),  # out of range: both null
+            ({"lat": "0", "lng": "0"}, (None, None)),  # (0, 0) is absent
+            ({"lat": "-33.5", "lng": "151.25", "qlat": "1", "qlng": "2"}, (-33.5, 151.25)),  # record rows first
+            ({"lat": "nan", "lng": "8"}, (None, None)),
+        ]
+        for kw, want in cases:
+            with self.subTest(kw=kw):
+                posts, _, _, _ = ig_archive.parse_records_html(page(posts_record(COVER, caption="x", **kw)))
+                self.assertEqual((posts[0]["latitude"], posts[0]["longitude"]), want)
+
+    def test_record_needs_caption_or_creation_time(self):
+        posts, _, records, refs = ig_archive.parse_records_html(page(posts_record(COVER, date="Jul 4, 2026 9:15 am")))
+        self.assertEqual((posts, records, refs), ([], 0, 1))
+        posts, _, records, _ = ig_archive.parse_records_html(page(posts_record(COVER, created="Jul 4, 2026 9:15 am")))
+        self.assertEqual(records, 1)
+        self.assertEqual(posts[0]["caption"], "")
+
+    def test_media_without_id_is_dropped_and_unclosed_record_kept(self):
+        rec = posts_record("media/posts/noid.webp", caption="x", children=[(CHILD1, "")])
+        posts, dropped, _, _ = ig_archive.parse_records_html(page(rec).rsplit("</div>", 1)[0])
+        self.assertEqual(dropped, 1)
+        self.assertEqual([p["mediaId"] for p in posts], ["17900000000000102"])
 
 
 FORBIDDEN_ENTRIES = [
@@ -587,6 +715,88 @@ class IndexTest(unittest.TestCase):
         text = "\n".join(records)
         for secret in ("Dawn", "mist", "media/", "46.5197", "7.9597", ".html", ".webp"):
             self.assertNotIn(secret, text)
+
+
+class PostsHtmlIndexTest(unittest.TestCase):
+    """Field-level fill rule: posts.html is read last, fills only null or empty fields, adds new ids whole."""
+
+    def test_fill_rule_and_new_ids(self):
+        empty = CAROUSEL  # ids 2 and 3: empty caption, no coordinates, dated
+        full = posts_record("media/posts/202604/17900000000000002.webp", caption="Filled #later", lat="40.25",
+                            lng="9.5", date="Jan 1, 2026 1:00 am",
+                            children=[("media/posts/202604/17900000000000003.webp", "Jan 1, 2026 1:00 am")])
+        other = posts_record("media/posts/202505/17900000000000001.webp", caption="Other", lat="1.5", lng="2.5",
+                             date="Jan 2, 2026 1:00 am")
+        undated = posts_record("media/posts/17900000000000004.jpg", caption="Other too", lat="0", lng="0",
+                               date="Feb 3, 2026 4:05 pm")
+        new = posts_record(COVER, caption="Brand new", lat="47.0", lng="8.5", date="Jul 4, 2026 9:15 am")
+        posts_all = page(full, other, undated, new)
+        # posts.html sits in the earlier zip and first in its zip: it is still read last.
+        z1 = make_zip([(POSTS_ALL, posts_all), (COVER, b"cover")])
+        z2 = make_zip([(HTML, page(SNIPPET, empty, BAD_DATE))])
+        store, catalog = setup([(ZIP1, z1), (ZIP2, z2)])
+        records = []
+
+        class Grab(logging.Handler):
+            def emit(self, record):
+                records.append(record.getMessage())
+        root = logging.getLogger()
+        grab, old = Grab(level=logging.DEBUG), root.level
+        root.addHandler(grab)
+        root.setLevel(logging.DEBUG)
+        try:
+            status, body = run(store, catalog)
+        finally:
+            root.removeHandler(grab)
+            root.setLevel(old)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["warnings"], [])
+        posts = {p["mediaId"]: p for p in index_doc(store)["posts"]}
+        self.assertEqual(len(posts), 5)
+        # Non-null posts_N values are never changed.
+        one = posts["17900000000000001"]
+        self.assertEqual((one["caption"], one["takenAt"], one["latitude"], one["longitude"], one["sourceHtml"]),
+                         ("Dawn #mist", "2025-05-25T03:17", 46.5197, 7.9597, "posts_1.html"))
+        # Empty caption and null coordinates are filled; the dated takenAt is kept.
+        for mid in ("17900000000000002", "17900000000000003"):
+            p = posts[mid]
+            self.assertEqual((p["caption"], p["takenAt"], p["latitude"], p["longitude"], p["sourceHtml"]),
+                             ("Filled #later", "2026-04-24T22:34", 40.25, 9.5, "posts_1.html"))
+        # Null takenAt is filled; the caption stays; (0, 0) in posts.html fills nothing.
+        four = posts["17900000000000004"]
+        self.assertEqual((four["caption"], four["takenAt"], four["latitude"]),
+                         ("Rocks & roll", "2026-02-03T16:05", None))
+        # An id only in posts.html is added whole and resolves like any other post.
+        cover = posts["17900000000000101"]
+        self.assertEqual((cover["caption"], cover["takenAt"], cover["latitude"], cover["longitude"]),
+                         ("Brand new", "2026-07-04T09:15", 47.0, 8.5))
+        self.assertEqual((cover["sourceHtml"], cover["available"], cover["zipId"]), ("posts.html", True, ZIP1))
+        self.assertEqual((body["postCount"], body["unresolved"]), (5, 4))
+        # The fill count is logged (counts only, no content).
+        self.assertTrue(any("3 filled" in r for r in records), records)
+        text = "\n".join(records)
+        for secret in ("Filled", "later", "Brand", "media/", "40.25", "47.0", ".html"):
+            self.assertNotIn(secret, text)
+
+    def test_no_records_with_media_refs_warns_and_continues(self):
+        stray = posts_record(COVER, date="Jul 4, 2026 9:15 am")  # no Caption, no Creation time
+        z = make_zip([(HTML, page(SNIPPET)), (POSTS_ALL, page(stray))])
+        store, catalog = setup([(ZIP1, z)])
+        status, body = run(store, catalog)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["postCount"], 1)
+        self.assertEqual(body["warnings"], ["posts.html: no records parsed"])
+        # No media refs at all: no warning.
+        store, catalog = setup([(ZIP1, make_zip([(HTML, page(SNIPPET)), (POSTS_ALL, page())]))])
+        self.assertEqual(run(store, catalog)[1]["warnings"], [])
+
+    def test_posts_html_alone_indexes(self):
+        rec = posts_record(COVER, caption="Solo", date="Jul 4, 2026 9:15 am", children=[(CHILD1, "")])
+        store, catalog = setup([(ZIP1, make_zip([("export/" + POSTS_ALL, page(rec)), (CHILD1, b"c")]))])
+        status, body = run(store, catalog)
+        self.assertEqual(status, 200, body)
+        self.assertEqual((body["postCount"], body["unresolved"]), (2, 1))
+        self.assertEqual({p["sourceHtml"] for p in index_doc(store)["posts"]}, {"posts.html"})
 
 
 if __name__ == "__main__":

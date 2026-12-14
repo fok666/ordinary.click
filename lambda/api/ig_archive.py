@@ -31,8 +31,8 @@ MAX_MEDIA_BYTES = 25 * 1024 * 1024  # same as handler.MAX_UPLOAD_BYTES
 INDEX_DEADLINE_SECONDS = 20
 MAX_CAPTION = 2000
 
-# posts.html (2026-07 export) is added by slice 2 with its own parser.
-_HTML_RE = re.compile(r"^(?:[^/]+/)?your_instagram_activity/media/(posts_(\d{1,2})|archived_posts)\.html$")
+_HTML_RE = re.compile(r"^(?:[^/]+/)?your_instagram_activity/media/(posts_(\d{1,2})|archived_posts|posts)\.html$")
+POSTS_ALL = "posts.html"  # 2026-07 export: read last, fills gaps only (spec, posts.html)
 _MEDIA_RE = re.compile(r"(?:^|/)(media/(?:posts|archived_posts)/[A-Za-z0-9_./-]+\.(?:webp|jpe?g|png))$")
 _MEDIA_ID_RE = re.compile(r"(?:^|_)(\d{6,25})\.(?:webp|jpe?g|png)$", re.IGNORECASE)
 _COORD_RE = re.compile(r"^-?\d{1,3}(?:\.\d+)?$")
@@ -130,7 +130,9 @@ def html_rank(name):
     m = _HTML_RE.match(name)
     if not m:
         return None
-    return (0, int(m.group(2))) if m.group(2) else (1, 0)
+    if m.group(2):
+        return (0, int(m.group(2)))
+    return (1, 0) if m.group(1) == "archived_posts" else (2, 0)
 
 
 def media_key(name):
@@ -169,11 +171,18 @@ def _coord(text, bound):
 
 
 class _BlockParser(html.parser.HTMLParser):
-    """Post blocks of posts_N.html / archived_posts.html (div.pam._a6-g)."""
+    """Post blocks (outermost div.pam._a6-g) of posts_N.html / archived_posts.html.
 
-    def __init__(self):
+    With rows=True, records of posts.html: caption, Creation time and coordinates come from
+    label/value table rows (tr > td, td) anywhere in the block, and every media of the block
+    (carousel children included) shares them. h2 texts there are section headings, not captions.
+    """
+
+    def __init__(self, rows=False):
         super().__init__(convert_charrefs=True)
-        self.posts, self.dropped = [], 0
+        self.rows_mode = rows
+        self.posts, self.dropped, self.records, self.refs = [], 0, 0, 0
+        self.trs, self.tds = [], []  # rows mode: open row cell lists, open cell text buffers
         self.block = None  # open block state, or None
         self.depth = 0
         self.divs = []  # capture kind per open div inside the block: "q", "date" or None
@@ -185,8 +194,8 @@ class _BlockParser(html.parser.HTMLParser):
         cls = set((a.get("class") or "").split())
         if self.block is None:
             if tag == "div" and {"pam", "_a6-g"} <= cls:
-                self.block = {"caption": None, "media": [], "q": [], "date": None}
-                self.depth, self.divs = 1, []
+                self.block = {"caption": None, "media": [], "q": [], "date": None, "rows": []}
+                self.depth, self.divs, self.trs, self.tds = 1, [], [], []
             return
         b = self.block
         if tag == "div":
@@ -195,7 +204,11 @@ class _BlockParser(html.parser.HTMLParser):
             self.divs.append(kind)
             if kind:
                 self.buf = []
-        elif tag == "h2" and b["caption"] is None:
+        elif self.rows_mode and tag == "tr":
+            self.trs.append([])
+        elif self.rows_mode and tag == "td":
+            self.tds.append([])
+        elif tag == "h2" and b["caption"] is None and not self.rows_mode:
             b["caption"], self.in_h2 = [], True
         elif tag == "br" and self.in_h2:
             b["caption"].append("\n")
@@ -203,12 +216,21 @@ class _BlockParser(html.parser.HTMLParser):
             key = media_key(a.get("src") or "")
             if key:
                 b["media"].append(key)
+                self.refs += 1
 
     def handle_endtag(self, tag):
         if self.block is None:
             return
         if tag == "h2":
             self.in_h2 = False
+        elif tag == "td" and self.tds:
+            text = "".join(self.tds.pop()).strip()
+            if self.trs:
+                self.trs[-1].append(text)
+        elif tag == "tr" and self.trs:
+            cells = self.trs.pop()
+            if len(cells) >= 2:
+                self.block["rows"].append((cells[0], cells[1]))
         elif tag == "div":
             kind = self.divs.pop() if self.divs else None
             if kind and self.buf is not None:
@@ -227,21 +249,45 @@ class _BlockParser(html.parser.HTMLParser):
             return
         if self.in_h2:
             self.block["caption"].append(data)
+        if self.tds:
+            self.tds[-1].append(data)
         if self.buf is not None:
             self.buf.append(data)
 
     def _close(self):
         b, self.block, self.in_h2, self.buf = self.block, None, False, None
-        caption = unicodedata.normalize("NFC", "".join(b["caption"] or []).strip())[:MAX_CAPTION]
         labels = {}
         q = b["q"]
         for i, text in enumerate(q[:-1]):
             if text in ("Latitude", "Longitude") and text not in labels:
                 labels[text] = q[i + 1]
-        lat, lng = _coord(labels.get("Latitude"), 90), _coord(labels.get("Longitude"), 180)
-        if lat is None or lng is None or (lat == 0 and lng == 0):
-            lat = lng = None
+        pairs = [(labels.get("Latitude"), labels.get("Longitude"))]
         taken = parse_date(b["date"]) if b["date"] else None
+        caption = "".join(b["caption"] or [])
+        if self.rows_mode:
+            rows = {}
+            row_pairs, lat_text = [], None  # Latitude row then its Longitude row, in document order
+            for label, value in b["rows"]:
+                rows.setdefault(label, value)
+                if label == "Latitude":
+                    lat_text = value
+                elif label == "Longitude" and lat_text is not None:
+                    row_pairs.append((lat_text, value))
+                    lat_text = None
+            if "Caption" not in rows and "Creation time" not in rows:
+                return  # not a record
+            self.records += 1
+            caption = rows.get("Caption", "")
+            # The bottom date matches posts_N's date; Creation time is the fallback.
+            taken = taken or parse_date(rows.get("Creation time") or "")
+            pairs = row_pairs + pairs  # record rows first, then the per-media pair
+        caption = unicodedata.normalize("NFC", caption.strip())[:MAX_CAPTION]
+        lat = lng = None
+        for lat_text, lng_text in pairs:
+            la, ln = _coord(lat_text, 90), _coord(lng_text, 180)
+            if la is not None and ln is not None and not (la == 0 and ln == 0):
+                lat, lng = la, ln
+                break
         for key in b["media"]:
             mid = media_id(key)
             if mid is None:
@@ -251,14 +297,25 @@ class _BlockParser(html.parser.HTMLParser):
                                "latitude": lat, "longitude": lng, "src": key})
 
 
-def parse_posts_html(text):
-    """Posts from a posts_N.html or archived_posts.html document: (posts, dropped_count)."""
-    p = _BlockParser()
+def _parse(text, rows):
+    p = _BlockParser(rows)
     p.feed(text)
     p.close()
     if p.block is not None:  # truncated or unbalanced document: keep the last block
         p._close()
+    return p
+
+
+def parse_posts_html(text):
+    """Posts from a posts_N.html or archived_posts.html document: (posts, dropped_count)."""
+    p = _parse(text, False)
     return p.posts, p.dropped
+
+
+def parse_records_html(text):
+    """Posts from a posts.html document: (posts, dropped_count, record_count, media_ref_count)."""
+    p = _parse(text, True)
+    return p.posts, p.dropped, p.records, p.refs
 
 
 def _zip_error(exc):
@@ -328,16 +385,25 @@ def build_index(store, archive_id, zips, deadline, clock):
     if not all(r["ok"] for r in results):
         return None, results, "zip read failed"
 
-    posts, seen, dropped = [], set(), 0
+    posts, seen, dropped, filled, warnings = [], {}, 0, set(), []
     for _rank, _order, zid, _key, text, name in sorted(html_entries, key=lambda e: (e[0], e[1])):
         if clock() > deadline:
             return None, results, "deadline"
-        found, n = parse_posts_html(text)
+        fill_only = name == POSTS_ALL
+        if fill_only:
+            found, n, records, refs = parse_records_html(text)
+            if not records and refs and "posts.html: no records parsed" not in warnings:
+                warnings.append("posts.html: no records parsed")
+        else:
+            found, n = parse_posts_html(text)
         dropped += n
         for p in found:
-            if p["mediaId"] in seen:
+            first = seen.get(p["mediaId"])
+            if first is not None:
+                if fill_only and _fill(first, p):
+                    filled.add(p["mediaId"])
                 continue
-            seen.add(p["mediaId"])
+            seen[p["mediaId"]] = p
             p["sourceHtml"] = name
             loc = resolve.get(p["src"])
             if loc:
@@ -347,11 +413,26 @@ def build_index(store, archive_id, zips, deadline, clock):
             posts.append(p)
     posts.sort(key=lambda p: p["mediaId"])
     posts.sort(key=lambda p: p["takenAt"] or "", reverse=True)
-    warnings = [f"{dropped} media without an Instagram id were skipped"] if dropped else []
+    if dropped:
+        warnings.insert(0, f"{dropped} media without an Instagram id were skipped")
+    if filled:
+        LOG.info("ig index: archive %s, %d filled from the full post list", archive_id, len(filled))
     unresolved = sum(1 for p in posts if not p["available"])
     doc = {"version": 1, "zips": [z["zipId"] for z in zips], "postCount": len(posts),
            "unresolved": unresolved, "warnings": warnings, "posts": posts}
     return doc, results, None
+
+
+def _fill(first, later):
+    """Field-level fill rule: set fields that are null or empty on first from later. Never overwrites."""
+    changed = False
+    if not first["caption"] and later["caption"]:
+        first["caption"], changed = later["caption"], True
+    if first["takenAt"] is None and later["takenAt"] is not None:
+        first["takenAt"], changed = later["takenAt"], True
+    if first["latitude"] is None and later["latitude"] is not None:  # coordinates fill as a pair
+        first["latitude"], first["longitude"], changed = later["latitude"], later["longitude"], True
+    return changed
 
 
 def dump_index(doc):
