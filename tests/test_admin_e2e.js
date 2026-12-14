@@ -41,7 +41,7 @@ const GLOBAL_NAMES = [
 ];
 
 const IDS = [
-  "auth-nav", "upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection",
+  "auth-nav", "upload-section", "ig-section", "ig-archives-list", "admin-dropzone", "upload-file-input", "btn-new-collection",
   "upload-status", "collections-list", "tags-list", "photos-grid", "upload-modal", "upload-list",
   "upload-close", "meta-modal", "meta-form", "meta-id", "meta-desc", "meta-categories", "meta-chips",
   "meta-tag-input", "meta-ai-tags-section", "meta-ai-tags-list", "meta-ai-add-all", "meta-ai-dismiss",

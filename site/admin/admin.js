@@ -22,10 +22,24 @@ import { esc, SESSION_EXPIRED, errorText, isUnauthorized, showBanner, clearBanne
 import { createModal } from "./modal.js";
 import { createUploadBatch } from "./upload-batch.js";
 import { createPendingPoller } from "./pending-poll.js";
+import { createSelection } from "./photo-selection.js";
+import {
+  PAGE_SIZE,
+  parseCoordinatePair,
+  parseTagInput,
+  validateZipFiles,
+  chunkIds,
+  summarizeResults,
+  summarizeState,
+  cleanArchive,
+  cleanPost,
+  cleanUploadTarget,
+  previewSrc,
+} from "./ig-archive.js";
 
 const $ = (id) => document.getElementById(id);
 
-const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection"];
+const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection", "ig-section"];
 
 const locationPicker = createLocationPicker({
   els: {
@@ -388,6 +402,12 @@ export async function loadAdminDashboard() {
     $("tags-list").innerHTML = "";
     renderFilterBar(0);
     tagBar.reset();
+    igArchives = [];
+    $("ig-archives-list").innerHTML = "";
+    if (igModal?.isOpen) {
+      igModal.setBusy(false);
+      igModal.close();
+    }
     $("photos-grid").innerHTML = mutedNote("Please sign in above to manage photos, uploads, and collections.");
     return;
   }
@@ -409,6 +429,7 @@ export async function loadAdminDashboard() {
     renderUploadCollections();
     renderTags(catalogTags);
     uploadLocationPicker.refreshRecents();
+    await loadArchives();
     loadedOnce = true;
     pendingPoller.sync(photos.some((p) => !p.ready && !p.processingError));
   } catch (err) {
@@ -700,6 +721,595 @@ async function deleteTag(name, control) {
 }
 
 // ---------------------------------------------------------------------------
+// Instagram archives (spec docs/specs/admin-ig-import.md)
+// ---------------------------------------------------------------------------
+const IG_STATE_LABELS = { new: "New", imported: "Imported", skipped: "Skipped", removed: "Removed" };
+const IG_COUNT_KEYS = ["new", "imported", "skipped", "removed", "unavailable"];
+const IG_RESULT_STATUSES = new Set(["imported", "already", "skipped", "removed", "error"]);
+const IG_PREVIEW_NOTES = { 404: "Not in uploaded zips", 413: "Too large to preview", 415: "Not a supported image" };
+const IG_MAX_PREVIEWS = 4;
+
+let igModal = null; // created on first open, so pages without the archive modal never touch it
+let igArchives = [];
+let igArchive = null; // the archive open in #ig-archive-modal
+let igIndexed = false;
+let igPosts = []; // cleaned posts of the loaded pages, shaped for createSelection ({id, ready})
+let igTotal = 0;
+let igNextOffset = 0;
+let igCounts = null;
+let igIndexWarnings = [];
+let igZipRows = [];
+let igGen = 0; // bumped when the open archive changes; stale responses are dropped
+let igLoadSeq = 0;
+let igSearchTimer = null;
+let igObserver = null;
+let igPreviewQueue = [];
+let igPreviewsInFlight = 0;
+const igPreviews = new Map(); // mediaId -> {src} | {note}
+const igSelection = createSelection();
+
+// Error text from the route's {error} body when present.
+const apiError = (err) => (typeof err?.body?.error === "string" ? err.body.error : errorText(err));
+const igPath = (suffix = "") => `/api/admin/archives/${igArchive.id}${suffix}`;
+const fmtEpoch = (s) => (s ? new Date(s * 1000).toLocaleString() : "");
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function renderArchives() {
+  $("ig-archives-list").innerHTML = igArchives.length
+    ? igArchives
+        .map(
+          (a) => `<div class="collection-row">
+      <div>
+        <strong>${esc(a.name)}</strong>
+        <span class="ig-muted">${plural(a.zipCount, "zip")} · ${a.indexedAt ? `${plural(a.postCount ?? 0, "post")} · indexed ${esc(fmtEpoch(a.indexedAt))}` : "not indexed"}</span>
+      </div>
+      <button type="button" class="ghost sm" data-action="ig-open" data-id="${esc(a.id)}">Open</button>
+    </div>`,
+        )
+        .join("")
+    : mutedNote("No archives yet. Create one, then add the zips of an Instagram export.");
+}
+
+async function loadArchives() {
+  try {
+    const r = await fetchAuthed("/api/admin/archives");
+    igArchives = (Array.isArray(r?.archives) ? r.archives : []).map(cleanArchive).filter(Boolean);
+    renderArchives();
+  } catch (err) {
+    if (isUnauthorized(err)) {
+      expireSession();
+      return;
+    }
+    $("ig-archives-list").innerHTML = mutedNote(`Failed to load archives: ${esc(apiError(err))}`);
+  }
+}
+
+async function newArchive() {
+  if (!requireSession()) return;
+  const name = (prompt("Archive name (for example: Instagram 2025)") ?? "").trim();
+  if (!name) return;
+  if (name.length > 120) {
+    showBanner($("dashboard-error"), "Archive names are 1 to 120 characters.");
+    return;
+  }
+  try {
+    const created = await fetchAuthed("/api/admin/archives", jsonRequest("POST", { name }));
+    await loadArchives();
+    if (igArchives.some((a) => a.id === created?.id)) await openArchive(created.id, $("ig-new-archive"));
+  } catch (err) {
+    if (isUnauthorized(err)) expireSession();
+    else showBanner($("dashboard-error"), `Failed to create archive: ${apiError(err)}`);
+  }
+}
+
+function resetIgView() {
+  igGen += 1;
+  igArchive = null;
+  igIndexed = false;
+  igPosts = [];
+  igTotal = 0;
+  igNextOffset = 0;
+  igCounts = null;
+  igIndexWarnings = [];
+  igZipRows = [];
+  igSelection.clear();
+  igPreviews.clear();
+  igPreviewQueue = [];
+  igObserver?.disconnect();
+  igObserver = null;
+  clearTimeout(igSearchTimer);
+  clearBanner($("ig-banner"));
+}
+
+function ensureIgModal() {
+  if (igModal) return igModal;
+  igModal = createModal({
+    el: $("ig-archive-modal"),
+    cancel: $("ig-close"),
+    initialFocus: $("ig-archive-title"),
+    onClose: resetIgView,
+    focusAfterClose,
+  });
+  allModals.push(igModal);
+  delegate("ig-archive-modal", {
+    "ig-delete-archive": (d, c) => igDeleteArchive(c),
+    "ig-reindex": (d, c) => igReindex(c),
+    "ig-import": (d, c) => igImport(c),
+    "ig-edit-photo": (d, c) => igEditPhoto(d.id, c),
+    "ig-retry-zip": (d) => {
+      const row = igZipRows[Number(d.index)];
+      if (row?.state === "fail" && row.file instanceof Blob) igRunZipRows([row]);
+    },
+  });
+  $("ig-skip").addEventListener("click", () => igSetState("skipped", $("ig-skip")));
+  $("ig-unskip").addEventListener("click", () => igSetState("new", $("ig-unskip")));
+  $("ig-zip-input").addEventListener("change", () => {
+    const files = Array.from($("ig-zip-input").files || []);
+    $("ig-zip-input").value = "";
+    igUploadZips(files);
+  });
+  $("ig-status-filter").addEventListener("change", () => loadArchivePage(true));
+  $("ig-search").addEventListener("input", () => {
+    clearTimeout(igSearchTimer);
+    igSearchTimer = setTimeout(() => loadArchivePage(true), 300);
+  });
+  $("ig-more").addEventListener("click", () => loadArchivePage(false));
+  $("ig-grid").addEventListener("click", (e) => {
+    const card = e.target.closest(".photo-select")?.closest(".photo-card");
+    if (!card) return;
+    igSelection.toggleAt(igPosts, Number(card.dataset.index), e.shiftKey);
+    syncIgSelection();
+  });
+  return igModal;
+}
+
+async function openArchive(id, opener) {
+  if (!requireSession()) return;
+  const archive = igArchives.find((a) => a.id === id);
+  if (!archive) return;
+  ensureIgModal();
+  resetIgView();
+  igArchive = { ...archive };
+  $("ig-status-filter").value = "all";
+  $("ig-search").value = "";
+  for (const fid of ["ig-import-tags", "ig-import-lat", "ig-import-lng"]) $(fid).value = "";
+  $("ig-reimport-removed").checked = false;
+  $("ig-import-collection").innerHTML = `<option value="">(None)</option>` +
+    collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+  renderIgView();
+  igModal.open(opener);
+  await loadArchivePage(true);
+}
+
+function cleanCounts(c) {
+  if (!c || typeof c !== "object") return null;
+  return Object.fromEntries(IG_COUNT_KEYS.map((k) => [k, Number.isInteger(c[k]) && c[k] >= 0 ? c[k] : 0]));
+}
+
+async function loadArchivePage(reset) {
+  if (!igArchive) return;
+  const seq = ++igLoadSeq;
+  const gen = igGen;
+  const qs = new URLSearchParams({
+    status: $("ig-status-filter").value || "all",
+    q: $("ig-search").value.trim().slice(0, 100),
+    offset: String(reset ? 0 : igNextOffset),
+    limit: String(PAGE_SIZE),
+  });
+  try {
+    const r = await fetchAuthed(igPath(`?${qs}`));
+    if (seq !== igLoadSeq || gen !== igGen) return;
+    const info = cleanArchive(r?.archive);
+    if (info) Object.assign(igArchive, info);
+    igCounts = cleanCounts(r?.archive?.counts);
+    const page = (Array.isArray(r?.posts) ? r.posts : [])
+      .map(cleanPost)
+      .filter(Boolean)
+      .map((p) => ({ ...p, id: p.mediaId, ready: true }));
+    if (reset) igSelection.clear();
+    igPosts = reset ? page : igPosts.concat(page);
+    const offset = Number.isInteger(r?.offset) ? r.offset : 0;
+    igNextOffset = offset + PAGE_SIZE;
+    igTotal = Number.isInteger(r?.total) ? r.total : igPosts.length;
+    igIndexed = true;
+  } catch (err) {
+    if (seq !== igLoadSeq || gen !== igGen) return;
+    if (isUnauthorized(err)) {
+      expireSession();
+      return;
+    }
+    if (err?.status === 409) {
+      igIndexed = false;
+      igPosts = [];
+      igCounts = null;
+    } else {
+      showBanner($("ig-banner"), `Failed to load posts: ${apiError(err)}`);
+    }
+  }
+  renderIgView();
+}
+
+function igThumbHtml(p) {
+  if (!p.available) return `<p class="photo-status">Not in uploaded zips</p>`;
+  const cached = igPreviews.get(p.mediaId);
+  if (!cached) return `<div class="ig-thumb" data-media="${esc(p.mediaId)}" data-pending="1"><p class="photo-status">Loading preview…</p></div>`;
+  return cached.src
+    ? `<div class="ig-thumb"><img src="${esc(cached.src)}" alt="${esc(p.caption || "Instagram post")}" /></div>`
+    : `<div class="ig-thumb"><p class="photo-status">${esc(cached.note)}</p></div>`;
+}
+
+function igCardHtml(p, i) {
+  const sel = igSelection.has(p.id);
+  const state = p.state === "new" && !p.available ? "unavailable" : p.state;
+  const label = state === "unavailable" ? "Not in zips" : IG_STATE_LABELS[p.state];
+  const where = p.latitude !== null ? `${p.latitude.toFixed(4)}, ${p.longitude.toFixed(4)}` : "no location";
+  const edit = p.photoId
+    ? `<div class="photo-actions"><button type="button" class="ghost sm" data-action="ig-edit-photo" data-id="${esc(p.photoId)}">Edit</button></div>`
+    : "";
+  return `<div class="photo-card${sel ? " selected" : ""}" data-id="${esc(p.mediaId)}" data-index="${i}">
+      <button type="button" class="photo-select" title="Select (shift-click for a range)" aria-pressed="${sel}">✓</button>
+      ${igThumbHtml(p)}
+      <div class="photo-info">
+        <span class="ig-state" data-state="${state}">${label}</span>
+        <p class="photo-desc">${esc(p.caption || "No caption")}</p>
+        <p class="ig-muted">${esc(p.takenAt ? p.takenAt.replace("T", " ") : "no date")} · ${esc(where)}</p>
+      </div>
+      ${edit}
+    </div>`;
+}
+
+function renderZipRows() {
+  $("ig-zip-list").innerHTML = igZipRows
+    .map((r, i) => {
+      const name = esc(r.file.name);
+      if (r.state === "queued") return `<p class="upload-pending">${name}: waiting</p>`;
+      if (r.state === "pending") return `<p class="upload-pending">Uploading ${name}…</p>`;
+      if (r.state === "ok") return `<p class="upload-ok">✓ ${name} added</p>`;
+      if (r.state === "duplicate") return `<p class="upload-ok">✓ ${name} already added</p>`;
+      const retry = r.file instanceof Blob
+        ? ` <button type="button" class="ghost sm" data-action="ig-retry-zip" data-index="${i}">Retry</button>`
+        : "";
+      return `<p class="upload-fail">✗ ${name}: ${esc(r.message)}${retry}</p>`;
+    })
+    .join("");
+}
+
+function igWarningText() {
+  const lines = [];
+  if (igCounts?.unavailable) {
+    lines.push(`${igCounts.unavailable} posts reference media not in the uploaded zips; add the missing part and re-index`);
+  }
+  for (const w of igIndexWarnings) if (!lines.includes(w)) lines.push(w);
+  return lines.join(". ");
+}
+
+function renderIgView() {
+  if (!igArchive) return;
+  const a = igArchive;
+  $("ig-archive-title").textContent = a.name;
+  $("ig-zip-count").textContent = `${plural(a.zipCount, "zip")} recorded · ${a.indexedAt ? `indexed ${fmtEpoch(a.indexedAt)}` : "not indexed"}`;
+  renderZipRows();
+  const warning = igWarningText();
+  $("ig-warnings").textContent = warning;
+  $("ig-warnings").hidden = !warning;
+  $("ig-browse").hidden = !igIndexed;
+  $("ig-empty").hidden = igIndexed;
+  if (!igIndexed) {
+    $("ig-grid").innerHTML = "";
+    return;
+  }
+  const c = igCounts;
+  $("ig-total").textContent = `${plural(igTotal, "post")}` +
+    (c ? ` · new ${c.new} · imported ${c.imported} · skipped ${c.skipped} · removed ${c.removed} · not in zips ${c.unavailable}` : "");
+  $("ig-grid").innerHTML = igPosts.length ? igPosts.map(igCardHtml).join("") : mutedNote("No posts match.");
+  $("ig-more").hidden = igNextOffset >= igTotal;
+  syncIgSelection();
+  observePreviews();
+}
+
+function syncIgSelection() {
+  for (const card of $("ig-grid").querySelectorAll?.(".photo-card") ?? []) {
+    const sel = igSelection.has(card.dataset.id);
+    card.classList.toggle("selected", sel);
+    card.querySelector(".photo-select")?.setAttribute("aria-pressed", String(sel));
+  }
+  const n = igSelection.selected(igPosts).length;
+  $("ig-selected-count").textContent = `${n} selected`;
+}
+
+// Previews load for visible cards only, at most IG_MAX_PREVIEWS requests in flight.
+function observePreviews() {
+  igObserver?.disconnect();
+  igObserver = null;
+  const slots = [...($("ig-grid").querySelectorAll?.(".ig-thumb[data-pending]") ?? [])];
+  if (!slots.length) return;
+  if (typeof IntersectionObserver === "undefined") {
+    for (const s of slots) queuePreview(s.dataset.media);
+    return;
+  }
+  igObserver = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        igObserver.unobserve(e.target);
+        queuePreview(e.target.dataset.media);
+      }
+    },
+    { root: $("ig-archive-modal").querySelector(".modal-card"), rootMargin: "300px" },
+  );
+  for (const s of slots) igObserver.observe(s);
+}
+
+function queuePreview(mediaId) {
+  if (igPreviews.has(mediaId) || igPreviewQueue.includes(mediaId)) return;
+  igPreviewQueue.push(mediaId);
+  pumpPreviews();
+}
+
+function pumpPreviews() {
+  while (igArchive && igPreviewsInFlight < IG_MAX_PREVIEWS && igPreviewQueue.length) {
+    const mediaId = igPreviewQueue.shift();
+    const gen = igGen;
+    igPreviewsInFlight += 1;
+    fetchAuthed(igPath(`/media/${encodeURIComponent(mediaId)}`))
+      .then((r) => {
+        const src = previewSrc(r);
+        return src ? { src } : { note: "Not a supported image" };
+      })
+      .catch((err) => {
+        if (isUnauthorized(err)) expireSession();
+        return { note: IG_PREVIEW_NOTES[err?.status] || "No preview" };
+      })
+      .then((value) => {
+        igPreviewsInFlight -= 1;
+        if (gen === igGen) {
+          igPreviews.set(mediaId, value);
+          const slot = $("ig-grid").querySelector?.(`.ig-thumb[data-media="${mediaId}"]`);
+          const post = igPosts.find((p) => p.mediaId === mediaId);
+          if (slot && post) slot.outerHTML = igThumbHtml(post);
+        }
+        pumpPreviews();
+      });
+  }
+}
+
+const igSelectedIds = () => igSelection.selected(igPosts).map((p) => p.mediaId);
+
+async function igUploadZips(files) {
+  if (!igArchive || igModal.busy || !requireSession()) return;
+  const { ok, errors } = validateZipFiles(files);
+  for (const e of errors) igZipRows.push({ file: { name: e.name }, state: "fail", message: e.message });
+  const rows = ok.map((file) => ({ file, state: "queued", zipId: null }));
+  igZipRows.push(...rows);
+  renderZipRows();
+  if (rows.length) await igRunZipRows(rows);
+}
+
+// Uploads rows one at a time, then indexes once if any zip was newly recorded.
+async function igRunZipRows(rows) {
+  if (igModal.busy) return;
+  const gen = igGen;
+  igModal.setBusy(true);
+  let added = 0;
+  let expired = false;
+  for (const row of rows) {
+    const r = await igUploadZip(row);
+    if (r === "expired") {
+      expired = true;
+      break;
+    }
+    if (r === "added") added += 1;
+  }
+  igModal.setBusy(false);
+  if (expired) {
+    expireSession();
+    return;
+  }
+  if (gen !== igGen) return;
+  if (added) await igReindex($("ig-reindex"));
+  else await refreshIgArchive();
+}
+
+async function igUploadZip(row) {
+  row.state = "pending";
+  renderZipRows();
+  const meta = { name: row.file.name, size: row.file.size };
+  try {
+    // A row whose bytes already reached storage only retries `complete` (no second multi-GB upload).
+    if (!row.zipId) {
+      const target = cleanUploadTarget(await fetchAuthed(igPath("/zips"), jsonRequest("POST", meta)));
+      if (!target) throw new Error("invalid upload target from server");
+      const form = new FormData();
+      for (const [k, v] of Object.entries(target.fields)) form.append(k, v);
+      form.append("file", row.file);
+      const res = await fetch(target.url, { method: "POST", body: form });
+      if (!res.ok) throw new Error(`Upload failed: ${res.status} ${res.statusText}`);
+      row.zipId = target.zipId;
+    }
+    const done = await fetchAuthed(igPath(`/zips/${row.zipId}/complete`), jsonRequest("POST", meta));
+    row.state = done?.duplicate === true ? "duplicate" : "ok";
+    return row.state === "ok" ? "added" : "duplicate";
+  } catch (err) {
+    row.state = "fail";
+    row.message = apiError(err);
+    // A rejected `complete` (size mismatch, gone object) needs a fresh upload on retry.
+    if (err?.status && err.status !== 401) row.zipId = null;
+    return isUnauthorized(err) ? "expired" : "fail";
+  } finally {
+    renderZipRows();
+  }
+}
+
+// Reloads the archive list and the open archive's page.
+async function refreshIgArchive() {
+  await loadArchives();
+  const fresh = igArchive && igArchives.find((a) => a.id === igArchive.id);
+  if (fresh) Object.assign(igArchive, fresh);
+  await loadArchivePage(true);
+}
+
+async function igReindex(control) {
+  if (!igArchive || igModal.busy) return;
+  clearBanner($("ig-banner"));
+  let message = "";
+  const r = await runBusy(
+    control,
+    "Indexing…",
+    async () => {
+      const out = await fetchAuthed(igPath("/index"), jsonRequest("POST", {}));
+      igIndexWarnings = (Array.isArray(out?.warnings) ? out.warnings : []).filter((w) => typeof w === "string");
+      const posts = Number.isInteger(out?.postCount) ? out.postCount : 0;
+      message = `Indexed ${plural(posts, "post")}.`;
+    },
+    (b) => igModal.setBusy(b),
+  );
+  if (!r.ok) {
+    if (isUnauthorized(r.error)) {
+      expireSession();
+      return;
+    }
+    const body = r.error?.body;
+    if (r.error?.status === 503 && body?.written === false) {
+      const zips = Array.isArray(body.zips) ? body.zips : [];
+      const failed = zips.filter((z) => z?.ok === false);
+      const reasons = [...new Set(failed.map((z) => String(z.error || "read failed")))];
+      message = `Index not written (${String(body.reason)}): ${failed.length} of ${zips.length} zips failed` +
+        (reasons.length ? ` (${reasons.join(", ")})` : "") + ". The previous index is kept; retry Re-index.";
+    } else {
+      message = `Index failed: ${apiError(r.error)}`;
+    }
+  }
+  if (message) showBanner($("ig-banner"), message);
+  await refreshIgArchive();
+}
+
+async function igImport(control) {
+  if (!igArchive || igModal.busy) return;
+  clearBanner($("ig-banner"));
+  const ids = igSelectedIds();
+  if (!ids.length) {
+    showBanner($("ig-banner"), "Select posts to import first.");
+    return;
+  }
+  const latEl = $("ig-import-lat");
+  const lngEl = $("ig-import-lng");
+  const coords = latEl.validity?.badInput || lngEl.validity?.badInput
+    ? { ok: false, message: "Latitude and longitude must be numbers." }
+    : parseCoordinatePair(latEl.value, lngEl.value);
+  if (!coords.ok) {
+    showBanner($("ig-banner"), coords.message);
+    return;
+  }
+  const base = { tags: parseTagInput($("ig-import-tags").value), force: $("ig-reimport-removed").checked };
+  if ($("ig-import-collection").value) base.collectionId = $("ig-import-collection").value;
+  if (coords.value) [base.latitude, base.longitude] = coords.value;
+  const results = [];
+  const r = await runBusy(
+    control,
+    "Importing…",
+    async () => {
+      for (const chunk of chunkIds(ids, 10)) {
+        let pending = chunk;
+        // Ids cut off by the server deadline are retried while each round makes progress.
+        while (pending.length) {
+          const out = await fetchAuthed(igPath("/import"), jsonRequest("POST", { ...base, mediaIds: pending }));
+          const got = (Array.isArray(out?.results) ? out.results : []).filter(
+            (x) => pending.includes(x?.mediaId) && IG_RESULT_STATUSES.has(x?.status),
+          );
+          for (const mid of pending) {
+            if (!got.some((x) => x.mediaId === mid)) got.push({ mediaId: mid, status: "error", reason: "no result" });
+          }
+          const late = got.filter((x) => x.status === "error" && x.reason === "deadline");
+          if (late.length === pending.length) {
+            results.push(...late);
+            break;
+          }
+          results.push(...got.filter((x) => !late.includes(x)));
+          pending = late.map((x) => x.mediaId);
+        }
+      }
+    },
+    (b) => igModal.setBusy(b),
+  );
+  if (!r.ok && isUnauthorized(r.error)) {
+    expireSession();
+    return;
+  }
+  const summary = summarizeResults(results).text;
+  showBanner($("ig-banner"), r.ok ? summary : `Import stopped: ${apiError(r.error)}. ${results.length ? summary : ""}`);
+  await loadAdminDashboard();
+  await loadArchivePage(true);
+}
+
+async function igSetState(state, control) {
+  if (!igArchive || igModal.busy) return;
+  clearBanner($("ig-banner"));
+  const ids = igSelectedIds();
+  if (!ids.length) {
+    showBanner($("ig-banner"), "Select posts first.");
+    return;
+  }
+  const updated = [];
+  const refused = [];
+  const r = await runBusy(
+    control,
+    "Saving…",
+    async () => {
+      for (const chunk of chunkIds(ids, 10)) {
+        const out = await fetchAuthed(igPath("/state"), jsonRequest("POST", { mediaIds: chunk, state }));
+        updated.push(...(Array.isArray(out?.updated) ? out.updated : []).filter((id) => chunk.includes(id)));
+        refused.push(...(Array.isArray(out?.refused) ? out.refused : []).filter((x) => chunk.includes(x?.mediaId)));
+      }
+    },
+    (b) => igModal.setBusy(b),
+  );
+  if (!r.ok && isUnauthorized(r.error)) {
+    expireSession();
+    return;
+  }
+  const summary = summarizeState({ updated, refused });
+  showBanner($("ig-banner"), r.ok ? summary : `Update stopped: ${apiError(r.error)}. ${summary}`);
+  await loadArchivePage(true);
+}
+
+async function igDeleteArchive(control) {
+  if (!igArchive || igModal.busy) return;
+  const a = igArchive;
+  const c = igCounts;
+  const note = c
+    ? `${plural(c.new + c.unavailable + c.skipped, "post")} of this archive are not imported.`
+    : "This archive is not indexed.";
+  const typed = prompt(`${note} Imported photos stay in the gallery.\nType the archive name "${a.name}" to delete the archive and its zips.`);
+  if (typed === null) return;
+  if (typed !== a.name) {
+    showBanner($("ig-banner"), "The name did not match; nothing was deleted.");
+    return;
+  }
+  const r = await runBusy(
+    control,
+    "Deleting…",
+    () => fetchAuthed(igPath(), jsonRequest("DELETE", { confirm: typed })),
+    (b) => igModal.setBusy(b),
+  );
+  if (r.ok) {
+    igModal.close();
+    await loadArchives();
+  } else if (isUnauthorized(r.error)) expireSession();
+  else showBanner($("ig-banner"), `Failed to delete archive: ${apiError(r.error)}`);
+}
+
+// Opens the gallery photo editor for an imported post; loads the photo list first when it is not in it yet.
+async function igEditPhoto(id, control) {
+  if (!photos.some((p) => p.id === id)) await loadAdminDashboard();
+  if (!isLoggedIn()) return;
+  if (!photos.some((p) => p.id === id)) {
+    showBanner($("ig-banner"), "That photo is not in the gallery list yet; try again in a moment.");
+    return;
+  }
+  openMetaModal(id, control);
+}
+
+// ---------------------------------------------------------------------------
 // Event wiring
 // ---------------------------------------------------------------------------
 // Commits a tag input's pending text on Enter, "," or blur; Backspace on empty removes the last tag.
@@ -799,6 +1409,10 @@ $("upload-file-input").addEventListener("change", () => {
   uploadFiles(files);
 });
 $("btn-new-collection").addEventListener("click", () => openCollectionModal($("btn-new-collection")));
+delegate("ig-section", {
+  "ig-new-archive": () => newArchive(),
+  "ig-open": (d, c) => openArchive(d.id, c),
+});
 
 onTagEntry("meta-tag-input", commitTagInput, () => popLastTag(editingTags, renderChips));
 $("meta-form").addEventListener("submit", saveMeta);

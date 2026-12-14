@@ -530,3 +530,47 @@ test("admin-a11y-mobile: accessible labels, help modal dialog, and 640px mobile 
   assert.match(css, /@media\s*\(max-width:\s*640px\)/);
   assert.match(css, /header\.admin-header[\s\S]*flex-wrap:\s*wrap/);
 });
+
+test("admin-ig-import: every #ig-* id admin.js uses exists in index.html and ig-section is a signed-out control", () => {
+  // GIVEN the admin controller and page markup
+  const js = read("admin.js");
+  const html = read("index.html");
+  // WHEN every "ig-..." id looked up through the `$` alias or `delegate` in admin.js is collected
+  const ids = new Set([...js.matchAll(/(?:\$|delegate)\(\s*["'`](ig-[a-z0-9-]+)["'`]\s*[,)]/g)].map((m) => m[1]));
+  // THEN the core view ids are used, and each one is in the markup
+  for (const required of ["ig-section", "ig-archives-list", "ig-archive-modal", "ig-grid", "ig-zip-input", "ig-import-tags"]) {
+    assert.ok(ids.has(required), `admin.js uses #${required}`);
+  }
+  for (const id of ids) assert.ok(openingTag(html, id), `index.html has id="${id}"`);
+  // AND ig-section is hidden through the signed-out CONTROL_IDS path
+  const list = /const CONTROL_IDS = \[([^\]]*)\]/.exec(js);
+  assert.ok(list && /"ig-section"/.test(list[1]), "CONTROL_IDS includes ig-section");
+});
+
+test("admin-ig-import: archive section and modal markup carry the spec ids and actions", () => {
+  const html = read("index.html");
+  const section = openingTag(html, "ig-section");
+  assert.equal(section?.name, "section");
+  assert.match(enclosed(html, "ig-section", "</section>"), /Instagram archives/);
+  assert.match(openingTag(html, "ig-new-archive").tag, /data-action="ig-new-archive"/);
+  const modal = openingTag(html, "ig-archive-modal");
+  assert.match(modal.tag, /role="dialog"/);
+  assert.match(modal.tag, /\bhidden\b/);
+  assert.match(openingTag(html, "ig-delete-archive").tag, /data-action="ig-delete-archive"/);
+  assert.match(openingTag(html, "ig-reindex").tag, /data-action="ig-reindex"/);
+  assert.match(openingTag(html, "ig-import").tag, /data-action="ig-import"/);
+  const input = openingTag(html, "ig-zip-input").tag;
+  assert.match(input, /type="file"/);
+  assert.match(input, /\bmultiple\b/);
+  assert.match(input, /accept="\.zip"/);
+  const filter = enclosed(html, "ig-status-filter", "</select>");
+  for (const s of ["all", "new", "imported", "skipped", "removed", "unavailable"]) {
+    assert.match(filter, new RegExp(`value="${s}"`));
+  }
+  for (const id of ["ig-archive-title", "ig-zip-list", "ig-zip-count", "ig-warnings", "ig-search", "ig-grid", "ig-import-tags",
+    "ig-import-collection", "ig-import-lat", "ig-import-lng", "ig-reimport-removed", "ig-skip", "ig-unskip", "ig-more", "ig-banner"]) {
+    assert.ok(openingTag(html, id), `index.html has id="${id}"`);
+  }
+  // The archive modal comes before #meta-modal so the photo editor opened from a card stacks above it.
+  assert.ok(openingTag(html, "ig-archive-modal").start < openingTag(html, "meta-modal").start);
+});
