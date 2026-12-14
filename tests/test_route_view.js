@@ -1175,3 +1175,37 @@ test("29. a height-only resize on the desk keeps the re-layout", async () => {
   assert.ok(t.el("route-strip").writes.length > writes, "#route-strip was rewritten");
   assert.ok(has(t.paint(), "clearRect", [0, 0, 1440, 736]));
 });
+
+test("30. a stub hover reaches the panel as the focused photo exactly 60 ms after the last hover change", async () => {
+  // GIVEN fixture F on the Snow lane focused on p2, the panel naming the hovered p1 after 60 ms
+  const hash = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p2";
+  const t = setup({ hash });
+  await t.ready();
+  t.el("route-maphit").dispatch("pointermove", at64(854.03, 737));
+  t.paint();
+  t.clock.advance(60);
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 2 / 3"), text(t.el("route-panel").innerHTML));
+  // WHEN the pointer moves onto the Everything stub 'Snow' and a frame is painted
+  t.el("route-maphit").dispatch("pointermove", at64(496, 804));
+  t.paint();
+  // THEN the panel still names p1 at 59 ms and the focused p2 at 60 ms
+  t.clock.advance(59);
+  assert.ok(text(t.el("route-panel").innerHTML).includes("No. 2 / 3"), "still the hovered photo at 59 ms");
+  t.clock.advance(1);
+  const panel = text(t.el("route-panel").innerHTML);
+  assert.ok(panel.includes("No. 1 / 5"), panel);
+  assert.ok(!panel.includes("No. 2 / 3"), panel);
+});
+
+test("31. the desk shell's #route-maphit holds the empty #route-fnote-box as its only child", async () => {
+  // GIVEN fixture F's whole Route mount on the desk
+  const t = setup();
+  await t.ready();
+  // THEN the shell carries the note box inside the map hit layer
+  assert.ok(
+    t.app.innerHTML.includes(
+      '<div id="route-maphit" class="route-maphit" aria-label="Photo map"><div id="route-fnote-box" class="route-fnote-box"></div></div>',
+    ),
+    t.app.innerHTML,
+  );
+});

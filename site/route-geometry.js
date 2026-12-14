@@ -5,6 +5,7 @@
 
 import { fmtNum } from "./route-data.js";
 import { jointOf, laneName } from "./route-lanes.js";
+import { stubForks, countText } from "./route-forks.js";
 
 export const GX0 = 196;
 export const RGT = 44;
@@ -18,6 +19,9 @@ const GAPX = 14;
 const LEADW = 520;
 const LEADMIN = 400;
 const DEFAULT_AR = 1.5;
+const STUB_MIN = 5;
+const STUB_MAX = 11;
+const STUB_GAP = 12;
 
 const isShort = (vh) => vh < 800;
 
@@ -113,6 +117,25 @@ export function strandLayout(D, lanes, q, jh, sc) {
   return { q, s, entry, XE, XJ, EH, EW, minX, items };
 }
 
+// Stub ends of strand S under a junction drawn h tall; the length follows the rest jh.
+export function stubEnds(S, h) {
+  const n = S.stubs.length;
+  const jx = S.layout.XJ;
+  const by = S.y + h / 2 + 2;
+  const len = Math.round(Math.max(STUB_MIN, Math.min(STUB_MAX, 0.35 * S.jh)));
+  return S.stubs.map((f, j) => ({
+    j,
+    key: f.key,
+    label: f.label,
+    count: countText(f),
+    geo: f.geo,
+    jx,
+    by,
+    ex: jx + (j - (n - 1) / 2) * STUB_GAP,
+    ey: by + len,
+  }));
+}
+
 export function mapModel({ D, lanes, visible, open, vw, vh }) {
   const sc = deskScale(vw, vh);
   const d = lanes.length - 1;
@@ -133,6 +156,7 @@ export function mapModel({ D, lanes, visible, open, vw, vh }) {
       y: top + r.c,
       lineW: r.g === 1 ? 1.5 : r.g === 2 ? 1.3 : r.g === 3 ? 1.1 : 1,
       layout: strandLayout(D, lanes, r.q, r.jh, sc),
+      stubs: r.jh >= 20 ? stubForks(D, lanes, r.q) : [],
       frame: r.q === d - 1 && r.jh >= 20,
       label:
         !open || (r.q === 0 && past)

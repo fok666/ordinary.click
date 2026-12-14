@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 
 import { buildRouteData } from "../site/route-data.js";
 import { makeLane } from "../site/route-lanes.js";
-import { MAX_DEPTH, forksFor, countText, startsList } from "../site/route-forks.js";
+import { restoreLanes } from "../site/route-hash.js";
+import { MAX_DEPTH, forksFor, countText, startsList, mapCandidates, stubForks } from "../site/route-forks.js";
 
 const hex = (c) => c.repeat(64);
 
@@ -252,4 +253,177 @@ test("14. startsList drops one-photo and all-photo tags and merges near-duplicat
   assert.equal(ss[0].label, "X / Y");
   assert.equal(ss[0].total, 4);
   assert.equal(ss[0].rank, 3);
+});
+
+// Fixture H (F plus 'hut' on p2 and p5, then p7, p8, p9).
+const H = [
+  api(1, "p1", { tags: ["alps"], collectionId: "c1", latitude: 47.2692, longitude: 11.4041, description: "Hut at dawn #alps" }),
+  api(2, "p2", { tags: ["alps", "snow", "hut"], latitude: 47.27, longitude: 11.405 }),
+  api(3, "p3", { tags: ["snow"] }),
+  api(4, "p4", { tags: ["alps"], collectionId: "c1" }),
+  api(5, "p5", { tags: ["city", "hut"] }),
+  api(6, "p6", { tags: ["snow", "city"] }),
+  api(7, "p7", { tags: ["city", "lake"] }),
+  api(8, "p8", { tags: ["lake", "moss"] }),
+  api(9, "p9", { tags: ["moss"] }),
+];
+
+const SNOW_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1";
+
+test("15. mapCandidates at the root of F returns the four tip-row candidates in total then first order", () => {
+  const D = buildRouteData(F, CATALOG);
+  const L = restoreLanes(D, "/?at=p1")[0];
+  const cs = mapCandidates(D, L);
+  assert.deepEqual(cs.map((c) => c.key), ["t:alps", "t:snow", "c:c1", "t:city"]);
+  assert.deepEqual(labels(cs), ["Alps", "Snow", "Alpine journal", "City"]);
+  assert.deepEqual(cs.map((c) => c.total), [3, 3, 2, 2]);
+  assert.deepEqual(cs.map((c) => c.first), [0, 1, 0, 4]);
+  assert.deepEqual(cs.map((c) => c.geo), [false, false, false, false]);
+});
+
+test("16. mapCandidates in the Snow lane of F returns only City with total 6 and first 2", () => {
+  const D = buildRouteData(F, CATALOG);
+  const lanes = restoreLanes(D, SNOW_HASH);
+  const cs = mapCandidates(D, lanes[2]);
+  assert.equal(cs.length, 1);
+  assert.equal(cs[0].key, "t:city");
+  assert.equal(cs[0].label, "City");
+  assert.equal(cs[0].total, 6);
+  assert.equal(cs[0].first, 2);
+});
+
+test("17. mapCandidates caps at 30 candidates, dropping t31 to t35", () => {
+  const photos = [];
+  const pad = (n) => String(n).padStart(2, "0");
+  for (let n = 1; n <= 36; n++) {
+    const tags = [];
+    if (n <= 35) tags.push("t" + pad(n));
+    if (n >= 2) tags.push("t" + pad(n - 1));
+    photos.push(api(n, "m" + n, { tags }));
+  }
+  const D = buildRouteData(photos, null);
+  const L = restoreLanes(D, "/")[0];
+  const cs = mapCandidates(D, L);
+  assert.equal(cs.length, 30);
+  assert.equal(cs[0].key, "t:t01");
+  assert.equal(cs[0].first, 0);
+  assert.equal(cs[29].key, "t:t30");
+  assert.equal(cs[29].first, 29);
+  const keys = cs.map((c) => c.key);
+  for (let n = 31; n <= 35; n++) assert.ok(!keys.includes("t:t" + n));
+});
+
+test("18. mapCandidates for G2 returns the 25 km then the 1 km geo cluster, flagged geo", () => {
+  const D = buildRouteData(G2, null);
+  const L = restoreLanes(D, "/")[0];
+  const cs = mapCandidates(D, L);
+  assert.equal(cs.length, 2);
+  assert.equal(cs[0].key, "g:" + hex("a") + "@25");
+  assert.equal(cs[0].label, "Within 25 km / O");
+  assert.equal(cs[0].total, 7);
+  assert.equal(cs[0].first, 0);
+  assert.equal(cs[0].geo, true);
+  assert.equal(cs[1].key, "g:" + hex("a") + "@1");
+  assert.equal(cs[1].label, "Within 1 km");
+  assert.equal(cs[1].total, 2);
+  assert.equal(cs[1].first, 0);
+  assert.equal(cs[1].geo, true);
+});
+
+test("19. stubForks on F lists Snow under the Alps junction and nothing under the Snow junction", () => {
+  const D = buildRouteData(F, CATALOG);
+  const lanes = restoreLanes(D, SNOW_HASH);
+  const s0 = stubForks(D, lanes, 0);
+  assert.equal(s0.length, 1);
+  assert.equal(s0[0].key, "t:snow");
+  assert.equal(s0[0].label, "Snow");
+  assert.equal(s0[0].total, 3);
+  assert.equal(s0[0].here, 3);
+  assert.equal(s0[0].geo, false);
+  assert.equal(countText(s0[0]), "3 in all");
+  assert.deepEqual(stubForks(D, lanes, 1), []);
+});
+
+test("20. stubForks on H gives Snow and Hut under Everything and Hut under Alps", () => {
+  const D = buildRouteData(H, CATALOG);
+  const lanes = restoreLanes(D, SNOW_HASH);
+  const s0 = stubForks(D, lanes, 0);
+  assert.deepEqual(labels(s0), ["Snow", "Hut"]);
+  assert.deepEqual(s0.map((f) => f.total), [3, 2]);
+  const s1 = stubForks(D, lanes, 1);
+  assert.deepEqual(labels(s1), ["Hut"]);
+  assert.deepEqual(s1.map((f) => f.total), [4]);
+});
+
+test("21. stubForks keeps the first three forks and leaves out the step the next lane took", () => {
+  const K = [
+    api(1, "p1", { tags: ["alps"], collectionId: "c1", latitude: 47.2692, longitude: 11.4041, description: "Hut at dawn #alps" }),
+    api(2, "p2", { tags: ["alps", "snow", "k1", "k2", "k3"], latitude: 47.27, longitude: 11.405 }),
+    api(3, "p3", { tags: ["snow", "k1"] }),
+    api(4, "p4", { tags: ["alps"], collectionId: "c1" }),
+    api(5, "p5", { tags: ["city", "k2"] }),
+    api(6, "p6", { tags: ["snow", "city", "k3"] }),
+  ];
+  const D = buildRouteData(K, CATALOG);
+  const lanes = restoreLanes(D, "/r/t%3Aalps~p2?at=p2");
+  assert.equal(lanes.length, 2);
+  assert.deepEqual(labels(stubForks(D, lanes, 0)), ["Snow", "K1", "K2"]);
+});
+
+test("22. stubForks leaves out a merged fork that is a near-duplicate of the step taken", () => {
+  const P = F.map((p) => (["p1", "p2", "p4"].includes(p.id) ? { ...p, tags: p.tags.concat(["peaks"]) } : p));
+  const D = buildRouteData(P, CATALOG);
+  const lanes = restoreLanes(D, "/r/t%3Apeaks~p2?at=p2");
+  assert.equal(lanes.length, 2);
+  assert.deepEqual(labels(stubForks(D, lanes, 0)), ["Snow"]);
+});
+
+test("23. mapCandidates orders equal totals by first position, not by label", () => {
+  // Zeta (positions 0, 1) and Alpha (positions 2, 3) tie on total 2; the merge order puts Alpha first.
+  const Z = [
+    api(1, "z1", { tags: ["zeta"] }),
+    api(2, "z2", { tags: ["zeta"] }),
+    api(3, "a1", { tags: ["alpha"] }),
+    api(4, "a2", { tags: ["alpha"] }),
+  ];
+  const D = buildRouteData(Z, null);
+  const cs = mapCandidates(D, restoreLanes(D, "/")[0]);
+  assert.deepEqual(cs.map((c) => c.key), ["t:zeta", "t:alpha"]);
+  assert.deepEqual(cs.map((c) => c.total), [2, 2]);
+  assert.deepEqual(cs.map((c) => c.first), [0, 2]);
+});
+
+test("24. mapCandidates ignores tags that only the flow-on photos outside the lane's set carry", () => {
+  // In H the Snow lane's flow-on photos p5, p7, p8, p9 carry 'lake' and 'moss' together, outside the set.
+  const D = buildRouteData(H, CATALOG);
+  const lanes = restoreLanes(D, SNOW_HASH);
+  const L = lanes[2];
+  assert.ok(L.arr.length > L.setN);
+  const keys = mapCandidates(D, L).map((c) => c.key);
+  assert.deepEqual(keys, ["t:city", "t:hut"]);
+});
+
+test("25. stubForks returns [] for the last strand, which has no next lane", () => {
+  const D = buildRouteData(F, CATALOG);
+  const lanes = restoreLanes(D, SNOW_HASH);
+  assert.deepEqual(stubForks(D, lanes, lanes.length - 1), []);
+  const root = restoreLanes(D, "/?at=p1");
+  assert.deepEqual(stubForks(D, root, 0), []);
+});
+
+test("26. stubForks flags a geo fork under the junction as geo and a tag fork as not geo", () => {
+  const G = [
+    api(1, hex("a"), { tags: ["alps"], latitude: 47.2692, longitude: 11.4041 }),
+    api(2, hex("b"), { tags: ["x"], latitude: 47.271, longitude: 11.406 }),
+    api(3, hex("c"), { tags: ["alps"] }),
+    api(4, hex("d"), { tags: ["x"] }),
+  ];
+  const D = buildRouteData(G, null);
+  const lanes = restoreLanes(D, "/r/t%3Aalps~" + hex("a") + "?at=" + hex("a"));
+  assert.equal(lanes.length, 2);
+  const s = stubForks(D, lanes, 0);
+  assert.equal(s.length, 1);
+  assert.equal(s[0].key, "g:" + hex("a") + "@1");
+  assert.equal(s[0].label, "Within 1 km");
+  assert.equal(s[0].geo, true);
 });

@@ -1,7 +1,9 @@
 // Route map view: paints the route map on the desk canvas and forwards pointer events.
 import { mapModel } from "./route-geometry.js";
-import { hitTest, panelTarget, returnTarget, cursorFor, scrubAt } from "./route-hit.js";
+import { hitTest, panelTarget, returnTarget, forkTarget, cursorFor, scrubAt } from "./route-hit.js";
 import { drawMap } from "./route-draw.js";
+import { mapCandidates } from "./route-forks.js";
+import { noteHtml } from "./route-tiprow.js";
 
 const HEAD = 64;
 const CLOSE_MS = 280;
@@ -11,10 +13,15 @@ const sameTarget = (a, b) => (a && b ? a.lane === b.lane && a.i === b.i : a === 
 export function createMapView({ doc, win, D, state, env, colors, onHover, onOpenChange = () => {} } = {}) {
   const canvas = doc.getElementById("route-map");
   const maphit = doc.getElementById("route-maphit");
+  const box = doc.getElementById("route-fnote-box");
   const ctx = canvas.getContext("2d");
   let C = colors;
   let M = null; // the painted model
   let frame = null;
+  let pf = { branches: [], dropped: [] }; // the last painted frame's branches and dropped forks
+  let noteOpen = false;
+  let noteWritten = "";
+  const candsOf = new WeakMap();
   let opened = false;
   let closeTimer = null;
   let pointer = null;
@@ -27,17 +34,41 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
   const isOpen = () => !state.autoHide || opened;
 
   // drawMap reads photos through M.D, which mapModel does not carry
-  const model = () => ({
-    ...mapModel({
+  const model = () => {
+    const lanes = state.lanes;
+    const lane = lanes[lanes.length - 1];
+    if (!candsOf.has(lane)) candsOf.set(lane, mapCandidates(D, lane));
+    return {
+      ...mapModel({
+        D,
+        lanes,
+        visible: state.visibleStrands(),
+        open: isOpen(),
+        vw: win.innerWidth,
+        vh: win.innerHeight,
+      }),
       D,
-      lanes: state.lanes,
-      visible: state.visibleStrands(),
-      open: isOpen(),
-      vw: win.innerWidth,
-      vh: win.innerHeight,
-    }),
-    D,
-  });
+      cands: candsOf.get(lane),
+    };
+  };
+
+  const hitAt = (m, x, y) => hitTest(m, x, y, { branches: pf.branches });
+
+  const inNote = (ev) => !!(ev.target && ev.target.closest && ev.target.closest("#route-fnote-box"));
+
+  function writeNote() {
+    if (!M) return;
+    const html = noteHtml(pf.dropped, noteOpen, M.d, M.lanes[M.d]);
+    if (html === noteWritten) return;
+    noteWritten = html;
+    box.innerHTML = html;
+  }
+
+  function closeNote() {
+    if (!noteOpen) return;
+    noteOpen = false;
+    writeNote();
+  }
 
   const painted = () => M || model();
 
@@ -85,19 +116,30 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
     if (canvas.height !== h) canvas.height = h;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, vw, vh - HEAD);
-    if (pointer) setHover(hitTest(M, pointer[0], pointer[1]));
-    drawMap(ctx, M, C, { hover, img });
+    if (pointer) setHover(hitAt(M, pointer[0], pointer[1]));
+    const f = drawMap(ctx, M, C, { hover, img });
+    pf = { branches: (f && f.branches) || [], dropped: (f && f.dropped) || [] };
+    writeNote();
     maphit.style.top = M.top + "px";
     maphit.style.height = M.maph + "px";
   }
 
   function draw(reason) {
     if (dead) return;
-    if (reason === "structure") clearHover();
+    if (reason === "structure") {
+      clearHover();
+      pf.branches = [];
+      closeNote();
+    }
     if (frame == null) frame = env.raf.request(paint);
   }
 
   const onMove = (ev) => {
+    if (inNote(ev)) {
+      clearHover();
+      draw();
+      return;
+    }
     const [x, y] = xy(ev);
     pointer = [x, y];
     const m = painted();
@@ -105,13 +147,15 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
       state.setFocus(scrubAt(m, x, m.top + 1));
       return;
     }
-    setHover(hitTest(m, x, y));
+    setHover(hitAt(m, x, y));
     draw();
   };
   const onDown = (ev) => {
-    if (ev.button !== 0) return;
+    if (ev.button !== 0 || inNote(ev)) return;
     const [x, y] = xy(ev);
-    const k = scrubAt(painted(), x, y);
+    const m = painted();
+    if (forkTarget(hitAt(m, x, y))) return;
+    const k = scrubAt(m, x, y);
     if (k == null) return;
     dragging = true;
     state.setFocus(k);
@@ -134,14 +178,31 @@ export function createMapView({ doc, win, D, state, env, colors, onHover, onOpen
       closeTimer = env.clock.setTimeout(() => {
         closeTimer = null;
         opened = false;
+        closeNote();
         onOpenChange();
         draw();
       }, CLOSE_MS);
     }
   };
   const onClick = (ev) => {
+    if (inNote(ev)) {
+      if (ev.target.closest("[data-fnote]")) {
+        noteOpen = !noteOpen;
+        writeNote();
+        return;
+      }
+      const f = ev.target.closest("[data-fork]");
+      if (f) state.fork(+f.dataset.li, +f.dataset.i, f.dataset.fork);
+      return;
+    }
     const [x, y] = xy(ev);
-    const r = returnTarget(state.lanes, hitTest(painted(), x, y));
+    const hit = hitAt(painted(), x, y);
+    const f = forkTarget(hit);
+    if (f) {
+      state.fork(f.lane, f.i, f.key);
+      return;
+    }
+    const r = returnTarget(state.lanes, hit);
     if (r) state.returnTo(r.lane, r.k);
   };
 

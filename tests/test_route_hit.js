@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
 import { mapModel } from "../site/route-geometry.js";
-import { hitTest, panelTarget, returnTarget, cursorFor, scrubAt } from "../site/route-hit.js";
+import { hitTest, panelTarget, returnTarget, cursorFor, scrubAt, forkTarget } from "../site/route-hit.js";
 
 // n-th photo listed (1-based) is created 86400 s before the previous one.
 const at = (n) => 1765000000 - 86400 * (n - 1);
@@ -304,4 +304,128 @@ test("17. an entry echo's hit box is as wide as its own photo: narrow for a port
   assert.ok(!isEcho(pano, 496 + 43), "panorama: 43 px right is outside");
   assert.ok(!isEcho(pano, 496 - 43), "panorama: 43 px left is outside");
   hitIs(hitTest(pano, 496 + 41, 737), { kind: "echo", strand: 1, lane: 0, k: 1, i: pano.lanes[0].arr[1] });
+});
+
+// Fixture H (F plus 'hut' on p2 and p5, then p7, p8, p9).
+const H = [
+  api(1, "p1", { tags: ["alps"], collectionId: "c1", latitude: 47.2692, longitude: 11.4041, description: "Hut at dawn #alps" }),
+  api(2, "p2", { tags: ["alps", "snow", "hut"], latitude: 47.27, longitude: 11.405 }),
+  api(3, "p3", { tags: ["snow"] }),
+  api(4, "p4", { tags: ["alps"], collectionId: "c1" }),
+  api(5, "p5", { tags: ["city", "hut"] }),
+  api(6, "p6", { tags: ["snow", "city"] }),
+  api(7, "p7", { tags: ["city", "lake"] }),
+  api(8, "p8", { tags: ["lake", "moss"] }),
+  api(9, "p9", { tags: ["moss"] }),
+];
+const DH = buildRouteData(H, CATALOG);
+const idxH = (id) => DH.idx.get(id);
+const SNOW_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1";
+const buildH = () => mapModel({ D: DH, lanes: restoreLanes(DH, SNOW_HASH), visible: [0, 1], open: true, vw: 1440, vh: 900 });
+
+test("18. a junction stub is a hit that names its fork lane and photo; it gives no panel, no return, a pointer and a fork target", () => {
+  const M = buildM2a();
+  const hit = hitTest(M, 496, 804);
+  hitIs(hit, { kind: "stub", strand: 0, lane: 0, j: 0, i: idx("p2"), key: "t:snow" });
+  assert.equal(panelTarget(hit), null);
+  assert.equal(returnTarget(M.lanes, hit), null);
+  assert.equal(cursorFor(hit), "pointer");
+  assert.deepEqual(forkTarget(hit), { lane: 0, i: idx("p2"), key: "t:snow" });
+});
+
+test("19. a closed map has no stub hits anywhere around its Everything row", () => {
+  const D0 = buildRouteData(F, CATALOG);
+  const M = mapModel({ D: D0, lanes: restoreLanes(D0, SNOW_HASH), visible: [0, 1], open: false, vw: 1440, vh: 900 });
+  const all = M.strands.find((S) => S.q === 0);
+  for (let x = 480; x <= 512; x++) {
+    for (let y = Math.floor(all.y); y <= Math.ceil(all.y) + 20; y++) {
+      const hit = hitTest(M, x, y);
+      assert.notEqual(hit && hit.kind, "stub", `stub hit at (${x}, ${y})`);
+    }
+  }
+});
+
+test("20. a stub's box is cut at the midpoint to the strand below", () => {
+  const M = buildH();
+  const inside = hitTest(M, 796, 773);
+  hitIs(inside, { kind: "stub", strand: 1, lane: 1, j: 0, i: idxH("p2"), key: "t:hut" });
+  // The Alps stub ends at y 771; the Everything row is at 775.5, so the box stops at 773.25.
+  const below = hitTest(M, 796, 774);
+  hitIs(below, { kind: "photo", strand: 0, lane: 0, k: 8, i: idxH("p9") });
+});
+
+test("21. a tip-row branch box is a hit that names its fork lane and photo; no branches, no hit", () => {
+  const M = build("/?at=p1", []);
+  const branches = [{ key: "t:alps", i: idx("p1"), lane: 0, x1: 193, x2: 253.1, y1: 794, y2: 812 }];
+  const hit = hitTest(M, 220, 806, { branches });
+  hitIs(hit, { kind: "branch", lane: 0, i: idx("p1"), key: "t:alps" });
+  assert.equal(panelTarget(hit), null);
+  assert.equal(returnTarget(M.lanes, hit), null);
+  assert.equal(cursorFor(hit), "pointer");
+  assert.deepEqual(forkTarget(hit), { lane: 0, i: idx("p1"), key: "t:alps" });
+  assert.equal(hitTest(M, 260, 806, { branches }), null);
+  assert.equal(hitTest(M, 220, 806), null);
+});
+
+test("22. hit priority: stub over fold marker over branch over divider tick", () => {
+  const M = buildM2a();
+  const branches = [{ key: "t:city", i: idx("p6"), lane: 2, x1: 360, x2: 400, y1: 660, y2: 680 }];
+  hitIs(hitTest(M, 378, 670, { branches }), { kind: "branch", lane: 2, i: idx("p6"), key: "t:city" });
+
+  M.markers.push({ x: 378, y: 670, lane: 0, k: 1, i: idx("p2") });
+  hitIs(hitTest(M, 378, 670, { branches }), { kind: "marker", lane: 0, k: 1, i: idx("p2"), x: 378, y: 670 });
+
+  M.markers.push({ x: 496, y: 804, lane: 0, k: 1, i: idx("p2") });
+  hitIs(hitTest(M, 496, 804, { branches }), { kind: "stub", strand: 0, lane: 0, j: 0, i: idx("p2"), key: "t:snow" });
+});
+
+const isStub = (hit) => Boolean(hit) && hit.kind === "stub";
+
+test("23. a stub's box spans exactly 9 px each way around its end and no further", () => {
+  // Fixture F's only stub ends at (496, 804) with no strand below, so its box is [487, 505] x [795, 813].
+  const M = buildM2a();
+  for (const [x, y] of [[496, 804], [487, 804], [505, 804], [496, 795], [496, 813], [487, 795], [505, 813]]) {
+    assert.ok(isStub(hitTest(M, x, y)), `stub expected at (${x}, ${y})`);
+  }
+  for (const [x, y] of [[486, 804], [506, 804], [496, 794], [496, 814], [486, 794], [506, 814]]) {
+    assert.ok(!isStub(hitTest(M, x, y)), `no stub expected at (${x}, ${y})`);
+  }
+});
+
+test("24. a stub's box bottom is its end plus 9 when the strand below is far, the midpoint when it is near, and uncut when it is not below", () => {
+  const stubAt = (M, y) => isStub(hitTest(M, 796, y));
+  // Alps stub ends at y 771, box [762, 780] unless cut by the strand below.
+  const far = buildH();
+  far.strands[1].y = 900;
+  assert.ok(stubAt(far, 780), "far below: bottom edge ey + 9 hits");
+  assert.ok(!stubAt(far, 781), "far below: nothing past ey + 9");
+  assert.ok(stubAt(far, 762), "top edge ey - 9 hits");
+  assert.ok(!stubAt(far, 761), "nothing above ey - 9");
+  const near = buildH();
+  near.strands[1].y = 775.5;
+  assert.ok(stubAt(near, 773.25), "near below: bottom edge is the midpoint");
+  assert.ok(!stubAt(near, 773.5), "near below: nothing past the midpoint");
+  const mid = buildH();
+  mid.strands[1].y = 785;
+  assert.ok(stubAt(mid, 778), "midpoint 778 is nearer than ey + 9 = 780");
+  assert.ok(!stubAt(mid, 778.5), "nothing past the midpoint 778");
+  const notBelow = buildH();
+  notBelow.strands[1].y = 700;
+  assert.ok(stubAt(notBelow, 780), "a strand not below does not cut the box");
+  assert.ok(!stubAt(notBelow, 781), "uncut box still ends at ey + 9");
+});
+
+test("25. a branch box holds its own edges and nothing outside them", () => {
+  const M = build("/?at=p1", []);
+  const branches = [{ key: "t:alps", i: idx("p1"), lane: 0, x1: 193, x2: 253, y1: 794, y2: 812 }];
+  const isBranch = (x, y) => {
+    const hit = hitTest(M, x, y, { branches });
+    return Boolean(hit) && hit.kind === "branch";
+  };
+  for (const [x, y] of [[193, 794], [253, 794], [193, 812], [253, 812], [193, 803], [253, 803], [220, 794], [220, 812]]) {
+    assert.ok(isBranch(x, y), `branch expected at (${x}, ${y})`);
+  }
+  for (const [x, y] of [[192.5, 803], [253.5, 803], [220, 793.5], [220, 812.5]]) {
+    assert.ok(!isBranch(x, y), `no branch expected at (${x}, ${y})`);
+  }
 });

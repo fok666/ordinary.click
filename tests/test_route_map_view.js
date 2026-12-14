@@ -962,3 +962,249 @@ test("the hit box follows the painted map: 734/82 closed, 652/164 open, the open
   assert.deepEqual(closed, ["734px", "82px"]);
   assert.deepEqual(open, ["652px", "164px"]);
 });
+
+// ---------- integration: junction stubs, tip-row branches and the fork note (route-map-extras) ----------
+
+const SNOW_P1 = "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1";
+const laneNames = (t) => t.state.lanes.map((L) => laneName(D, L));
+const noteBox = (t) => t.doc.getElementById("route-fnote-box");
+const NOTE_CLOSED =
+  '<button type="button" class="route-note" data-fnote="1" aria-expanded="false">Alpine journal 2 · all forks</button>';
+// A target whose closest() answers the note's selectors; `fork` is the [data-fork] dataset, if any.
+const noteTarget = ({ fnote = false, fork = null } = {}) => ({
+  closest: (sel) => {
+    if (sel === "#route-fnote-box") return {};
+    if (sel === "[data-fnote]") return fnote ? {} : null;
+    if (sel === "[data-fork]") return fork ? { dataset: fork } : null;
+    return null;
+  },
+});
+
+test("integration: a stub hover shows its label and pointer cursor without a panel change, and a click forks at the junction photo", () => {
+  // GIVEN fixture F's map view on the Snow lane, painted
+  const t = mount(SNOW_P1);
+  t.paint();
+  // WHEN the pointer moves onto the Everything stub 'Snow', a frame is painted, then it clicks
+  t.maphit.dispatch("pointermove", at64(496, 804));
+  const rec = t.paint();
+  // THEN the cursor is a pointer, onHover was not called and the label is drawn
+  assert.equal(t.maphit.style.cursor, "pointer");
+  assert.deepEqual(t.hovers, []);
+  assert.ok(has(rec, "fillText", ["Snow  3 in all", 511, 794]), "stub label");
+  t.maphit.dispatch("click", at64(496, 804));
+  assert.deepEqual(laneNames(t), ["Everything", "Snow"]);
+  assert.equal(t.state.focusId(), "p2");
+  assert.deepEqual(t.history.pushes, ["#/r/t%3Asnow~p2?at=p2"]);
+});
+
+test("integration: a tip-row branch click on the root lane forks that lane at the branch photo", () => {
+  // GIVEN fixture F's map view on the root lane, painted
+  const t = mount("/");
+  t.paint();
+  // WHEN the Alps branch is clicked
+  t.maphit.dispatch("click", at64(220, 806));
+  // THEN the lanes are Everything -> Alps, focused on p1
+  assert.deepEqual(laneNames(t), ["Everything", "Alps"]);
+  assert.equal(t.state.focusId(), "p1");
+  assert.deepEqual(t.history.pushes, ["#/r/t%3Aalps~p1?at=p1"]);
+});
+
+test("integration: pressing a branch or a stub starts no scrub; the branch click forks", () => {
+  // GIVEN the root-lane view, painted
+  const t = mount("/");
+  t.paint();
+  // WHEN a primary pointerdown lands on the Snow branch, the pointer moves along, 250 ms pass, then it clicks
+  t.maphit.dispatch("pointerdown", at64(420, 806));
+  t.maphit.dispatch("pointermove", at64(600, 780));
+  t.clock.advance(250);
+  // THEN no focus changed
+  assert.equal(t.state.focusId(), "p1");
+  assert.deepEqual(t.history.replaces, []);
+  t.maphit.dispatch("click", at64(420, 806));
+  assert.deepEqual(laneNames(t), ["Everything", "Snow"]);
+  assert.equal(t.state.focusId(), "p2");
+  assert.deepEqual(t.history.pushes, ["#/r/t%3Asnow~p2?at=p2"]);
+  // AND on the Snow lane a press on the Everything stub starts no scrub
+  const u = mount(SNOW_P1);
+  u.paint();
+  u.maphit.dispatch("pointerdown", at64(496, 804));
+  u.maphit.dispatch("pointermove", at64(600, 680));
+  u.clock.advance(250);
+  assert.equal(u.state.focusId(), "p1");
+  assert.deepEqual(u.history.replaces, []);
+});
+
+test("integration: a hovered tick moves no branch hit box, so a click inside the City branch forks it", () => {
+  // GIVEN fixture F's map view on the Snow lane, painted
+  const t = mount("/r/t%3Aalps~p2/t%3Asnow~p2?at=p1");
+  t.paint();
+  // WHEN the pointer moves onto the tick at (376, 670), a frame is painted, then (580, 698) is clicked
+  t.maphit.dispatch("pointermove", at64(376, 670));
+  t.paint();
+  t.maphit.dispatch("click", at64(580, 698));
+  // THEN City is forked from the Snow lane at p6
+  assert.deepEqual(laneNames(t), ["Everything", "Alps", "Snow", "City"]);
+  assert.equal(t.state.focusId(), "p6");
+  assert.deepEqual(t.history.pushes, ["#/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6?at=p6"]);
+});
+
+test("integration: the note box is written once for a dropped fork and never when nothing was dropped", () => {
+  // GIVEN the root view and a Snow-lane view, each painted three times
+  const root = mount("/");
+  const snow = mount(SNOW_P1);
+  for (let n = 0; n < 3; n++) {
+    root.paint();
+    snow.paint();
+  }
+  // THEN the root note was written once with the closed button and the Snow box never
+  assert.equal(noteBox(root).writes.length, 1);
+  assert.equal(noteBox(root).innerHTML, NOTE_CLOSED);
+  assert.equal(noteBox(snow).writes.length, 0);
+  assert.equal(noteBox(snow).innerHTML, "");
+});
+
+test("integration: the note toggles open, a list item forks, and the list is gone after the next paint", () => {
+  // GIVEN the painted root view
+  const t = mount("/");
+  t.paint();
+  // WHEN the note button is clicked
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fnote: true }) });
+  // THEN the list is open and nothing was forked
+  const open = noteBox(t).innerHTML;
+  assert.match(open, /Alpine journal 2 · hide/);
+  assert.match(open, /aria-expanded="true"/);
+  assert.equal((open.match(/class="route-fitem"/g) || []).length, 1);
+  assert.match(open, /data-fork="c:c1" data-li="0" data-i="0">Alpine journal<span>2 in all<\/span>/);
+  assert.equal(t.state.focusId(), "p1");
+  assert.deepEqual(t.history.pushes, []);
+  // WHEN the note button is clicked a second time
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fnote: true }) });
+  // THEN the list is closed again and nothing was forked
+  assert.equal(noteBox(t).innerHTML, NOTE_CLOSED);
+  assert.match(noteBox(t).innerHTML, /aria-expanded="false"/);
+  assert.ok(!noteBox(t).innerHTML.includes("route-fmore"));
+  assert.deepEqual(t.history.pushes, []);
+  // WHEN it is opened once more and the list item is clicked and a frame is painted
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fnote: true }) });
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fork: { fork: "c:c1", li: "0", i: "0" } }) });
+  assert.deepEqual(laneNames(t), ["Everything", "Alpine journal"]);
+  assert.equal(t.state.focusId(), "p1");
+  assert.deepEqual(t.history.pushes, ["#/r/c%3Ac1~p1?at=p1"]);
+  t.paint();
+  // THEN the box holds no list
+  assert.ok(!noteBox(t).innerHTML.includes("route-fmore"));
+});
+
+test("integration: events inside the note reach no canvas hit, scrub or fork", () => {
+  // GIVEN the Snow lane view with a hovered strand photo reported to onHover
+  const t = mount(SNOW_P1);
+  t.paint();
+  t.maphit.dispatch("pointermove", at64(854.03, 737));
+  t.paint();
+  assert.deepEqual(t.hovers, [{ lane: 1, i: idx("p1") }]);
+  const target = noteTarget();
+  // WHEN a pointerdown on the scrub row, a pointermove and a click on the stub all come from inside the note
+  t.maphit.dispatch("pointerdown", { ...at64(1000, 662), target });
+  t.clock.advance(250);
+  assert.equal(t.state.focusId(), "p1");
+  assert.deepEqual(t.history.replaces, []);
+  t.maphit.dispatch("pointermove", { ...at64(600, 700), target });
+  assert.deepEqual(t.hovers.at(-1), null);
+  assert.equal(t.maphit.style.cursor, "default");
+  t.maphit.dispatch("click", { ...at64(496, 804), target });
+  // THEN nothing forked
+  assert.deepEqual(t.history.pushes, []);
+});
+
+test("integration: pointing at the open list in auto-hide keeps the map open and the list unchanged", () => {
+  // GIVEN the root view in auto-hide, entered, painted and its note opened
+  const t = mount("/", { auto: true });
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  t.paint();
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fnote: true }) });
+  assert.match(noteBox(t).innerHTML, /route-fmore/);
+  // WHEN the pointer moves over a list item and 280 ms pass
+  t.maphit.dispatch("pointermove", { ...at64(600, 700), target: noteTarget() });
+  t.clock.advance(280);
+  // THEN the map stayed open, nothing was hovered and the list is still there
+  assert.deepEqual(t.opens, [true]);
+  assert.deepEqual(t.hovers, []);
+  assert.equal(t.maphit.style.cursor, "default");
+  assert.match(noteBox(t).innerHTML, /route-fmore/);
+});
+
+test("integration: the auto-hide close timer closes the open list", () => {
+  // GIVEN the root view in auto-hide with the list open
+  const t = mount("/", { auto: true });
+  t.maphit.dispatch("pointerenter", at64(600, 700));
+  t.paint();
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fnote: true }) });
+  assert.match(noteBox(t).innerHTML, /route-fmore/);
+  // WHEN the pointer leaves and 280 ms pass
+  t.maphit.dispatch("pointerleave", at64(600, 700));
+  t.clock.advance(280);
+  // THEN the map closed and the note is the closed button
+  assert.deepEqual(t.opens, [true, false]);
+  assert.ok(!noteBox(t).innerHTML.includes("route-fmore"));
+  assert.equal(noteBox(t).innerHTML, NOTE_CLOSED);
+});
+
+test("integration: draw('structure') closes the list and clears the branch boxes", () => {
+  // GIVEN the painted root view with the list open
+  const t = mount("/");
+  t.paint();
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fnote: true }) });
+  assert.match(noteBox(t).innerHTML, /route-fmore/);
+  // WHEN draw('structure') runs and (220, 806) is clicked before any paint
+  t.view.draw("structure");
+  t.maphit.dispatch("click", at64(220, 806));
+  // THEN nothing forked, and after the flush the box holds no list
+  assert.deepEqual(t.history.pushes, []);
+  t.raf.flush();
+  assert.ok(!noteBox(t).innerHTML.includes("route-fmore"));
+});
+
+test("integration: a dropped fork on a deeper lane forwards its own lane and photo index through the list", () => {
+  // GIVEN the Snow lane (lane 2 of 3) on a 700 px wide desk, where the City branch no longer fits the tip row
+  const t = mount(SNOW_P1);
+  t.win.innerWidth = 700;
+  t.paint();
+  assert.equal(t.state.lanes.length, 3);
+  // WHEN the note is opened
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fnote: true }) });
+  // THEN the item carries the deepest lane (2) and the photo index of City's first photo, p6 (5), not 0
+  const open = noteBox(t).innerHTML;
+  assert.equal(idx("p6"), 5);
+  assert.match(open, /data-fork="t:city" data-li="2" data-i="5">City<span>6 in all<\/span>/);
+  // WHEN the item is clicked with the attributes the browser would report
+  const m = /data-fork="([^"]+)" data-li="(\d+)" data-i="(\d+)"/.exec(open);
+  t.maphit.dispatch("click", { ...at64(0, 0), target: noteTarget({ fork: { fork: m[1], li: m[2], i: m[3] } }) });
+  // THEN City forks from the Snow lane at p6
+  assert.deepEqual(laneNames(t), ["Everything", "Alps", "Snow", "City"]);
+  assert.equal(t.state.focusId(), "p6");
+  assert.deepEqual(t.history.pushes, ["#/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6?at=p6"]);
+});
+
+test("integration: the lane's fork candidates are computed once per structure change, not on every paint", () => {
+  // GIVEN a map view whose data counts photo-key lookups (stubs also look keys up on every paint)
+  let lookups = 0;
+  const counting = { ...D, keysOfPhoto: (i) => (lookups++, D.keysOfPhoto(i)) };
+  const t = mount(SNOW_P1, { make: (o) => createMapView({ ...o, D: counting }) });
+  const perPaint = () => {
+    const before = lookups;
+    t.paint();
+    return lookups - before;
+  };
+  // WHEN three frames are painted on the same lane
+  const first = perPaint();
+  const second = perPaint();
+  const third = perPaint();
+  // THEN only the first builds the lane's candidates: later frames do the same, smaller amount of lookups
+  assert.equal(second, third);
+  assert.ok(first > second, `first paint ${first} builds the candidates, later paints ${second} reuse them`);
+  // WHEN the lanes change, the next frame builds the new lane's candidates once
+  t.state.fork(2, idx("p6"), "t:city");
+  const forked = perPaint();
+  const after = perPaint();
+  assert.ok(forked > after, `forked paint ${forked} builds, next paint ${after} reuses`);
+});

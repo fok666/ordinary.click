@@ -19,6 +19,7 @@ import {
   mainGeom,
   strandLayout,
   mapModel,
+  stubEnds,
   mainTrack,
   trackFocus,
   scrollFocus,
@@ -819,4 +820,118 @@ test("38. scrollFocus on the root lane at scrollLeft 0 returns photo 0 through t
   const T = mainTrack(root, 608, 680, true, D);
   near(T.pw[0], 912);
   assert.equal(scrollFocus(T, 0, 680, 0, true), 0);
+});
+
+// Fixture H (F plus 'hut' on p2 and p5, then p7, p8, p9).
+const H = [
+  api(1, "p1", { tags: ["alps"], collectionId: "c1", latitude: 47.2692, longitude: 11.4041, description: "Hut at dawn #alps" }),
+  api(2, "p2", { tags: ["alps", "snow", "hut"], latitude: 47.27, longitude: 11.405 }),
+  api(3, "p3", { tags: ["snow"] }),
+  api(4, "p4", { tags: ["alps"], collectionId: "c1" }),
+  api(5, "p5", { tags: ["city", "hut"] }),
+  api(6, "p6", { tags: ["snow", "city"] }),
+  api(7, "p7", { tags: ["city", "lake"] }),
+  api(8, "p8", { tags: ["lake", "moss"] }),
+  api(9, "p9", { tags: ["moss"] }),
+];
+
+const buildH = () => buildRouteData(H, CATALOG);
+const MOSS_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6/t%3Alake~p7/t%3Amoss~p8?at=p9";
+const strandOf = (M, q) => M.strands.find((s) => s.q === q);
+
+test("41. mapModel gives the open Everything strand one Snow stub and the Alps strand none", () => {
+  const D = buildF();
+  const lanes = restoreLanes(D, SNOW_PATH);
+  const M = mapModel({ D, lanes, visible: [0, 1], open: true, vw: 1440, vh: 900 });
+  const every = strandOf(M, 0);
+  assert.equal(every.stubs.length, 1);
+  assert.equal(every.stubs[0].key, "t:snow");
+  assert.equal(every.stubs[0].label, "Snow");
+  assert.equal(every.stubs[0].total, 3);
+  assert.deepEqual(strandOf(M, 1).stubs, []);
+});
+
+test("42. mapModel gives no stubs on a closed map or on strands whose rest jh is under 20", () => {
+  const D = buildF();
+  const closed = mapModel({ D, lanes: restoreLanes(D, SNOW_PATH), visible: [0, 1], open: false, vw: 1440, vh: 900 });
+  assert.equal(closed.strands.length, 2);
+  for (const S of closed.strands) {
+    assert.equal(S.jh, 4);
+    assert.deepEqual(S.stubs, []);
+  }
+  const DH = buildH();
+  const moss = mapModel({ D: DH, lanes: restoreLanes(DH, MOSS_HASH), visible: [0, 1, 2, 3, 4], open: true, vw: 1440, vh: 900 });
+  near(strandOf(moss, 1).jh, 17);
+  near(strandOf(moss, 0).jh, 13);
+  assert.deepEqual(strandOf(moss, 1).stubs, []);
+  assert.deepEqual(strandOf(moss, 0).stubs, []);
+});
+
+test("43. stubEnds places the Everything strand's Snow stub under its junction", () => {
+  const D = buildF();
+  const lanes = restoreLanes(D, SNOW_PATH);
+  const M = mapModel({ D, lanes, visible: [0, 1], open: true, vw: 1440, vh: 900 });
+  const every = strandOf(M, 0);
+  assert.deepEqual(stubEnds(every, 31), [
+    { j: 0, key: "t:snow", label: "Snow", count: "3 in all", geo: false, jx: 496, by: 793, ex: 496, ey: 804 },
+  ]);
+  assert.deepEqual(stubEnds(strandOf(M, 1), 42), []);
+});
+
+test("44. stubEnds on fixture H fans two stubs 12 px apart and moves with the junction height", () => {
+  const D = buildH();
+  const M = mapModel({ D, lanes: restoreLanes(D, SNOW_PATH), visible: [0, 1], open: true, vw: 1440, vh: 900 });
+  const every = strandOf(M, 0);
+  const alps = strandOf(M, 1);
+  const e = stubEnds(every, 31);
+  assert.equal(e.length, 2);
+  assert.deepEqual(e.map((x) => x.label), ["Snow", "Hut"]);
+  matches(e, [
+    { j: 0, label: "Snow", ex: 490, ey: 804 },
+    { j: 1, label: "Hut", ex: 502, ey: 804 },
+  ]);
+  const a42 = stubEnds(alps, 42);
+  assert.equal(a42.length, 1);
+  matches(a42, [{ label: "Hut", jx: 796, by: 760, ex: 796, ey: 771 }]);
+  const a64 = stubEnds(alps, 64);
+  assert.equal(a64.length, 1);
+  matches(a64, [{ label: "Hut", jx: 796, by: 771, ex: 796, ey: 782 }]);
+});
+
+const STUB_DEEP_HASH = "/r/t%3Aalps~p2/t%3Asnow~p2/t%3Ahut~p2?at=p2";
+
+test("45. mapModel keeps stubs on a strand at rest jh 23 and drops them at jh 17", () => {
+  const D = buildH();
+  const M = mapModel({ D, lanes: restoreLanes(D, STUB_DEEP_HASH), visible: [0, 1, 2], open: true, vw: 1440, vh: 900 });
+  const third = strandOf(M, 0);
+  near(third.jh, 23);
+  assert.deepEqual(third.stubs.map((f) => f.key), ["t:snow", "t:hut"]);
+  const moss = mapModel({ D, lanes: restoreLanes(D, MOSS_HASH), visible: [0, 1, 2, 3, 4], open: true, vw: 1440, vh: 900 });
+  near(strandOf(moss, 2).jh, 23);
+  near(strandOf(moss, 1).jh, 17);
+  assert.deepEqual(strandOf(moss, 1).stubs, []);
+});
+
+test("46. stubEnds length is round(0.35 * rest jh) clamped to 5..11, not a constant", () => {
+  const D = buildH();
+  const M = mapModel({ D, lanes: restoreLanes(D, STUB_DEEP_HASH), visible: [0, 1, 2], open: true, vw: 1440, vh: 900 });
+  const S = strandOf(M, 0);
+  const lenAt = (jh, h) => {
+    const [e] = stubEnds({ ...S, jh }, h);
+    return e.ey - e.by;
+  };
+  assert.equal(lenAt(23, 23), 8);
+  assert.equal(stubEnds(S, 23)[0].ey - stubEnds(S, 23)[0].by, 8);
+  // The length follows S.jh (rest), not the drawn height h.
+  assert.equal(lenAt(23, 64), 8);
+  assert.equal(lenAt(20, 20), 7);
+  assert.equal(lenAt(21, 21), 7);
+  assert.equal(lenAt(22, 22), 8);
+  assert.equal(lenAt(25, 25), 9);
+  assert.equal(lenAt(28, 28), 10);
+  assert.equal(lenAt(31, 31), 11);
+  assert.equal(lenAt(42, 42), 11);
+  assert.equal(lenAt(14, 14), 5);
+  assert.equal(lenAt(10, 10), 5);
+  near(stubEnds(S, 23)[0].by, S.y + 23 / 2 + 2);
 });

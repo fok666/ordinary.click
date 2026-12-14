@@ -3,6 +3,8 @@
 // Pure, DOM-free hit test over the map model from route-geometry. One typed
 // target serves hover and click alike, so the panel and the return agree.
 
+import { stubEnds } from "./route-geometry.js";
+
 function markerHit(M, x, y) {
   let best = null;
   let bestD = Infinity;
@@ -14,6 +16,27 @@ function markerHit(M, x, y) {
     best = { kind: "marker", lane: m.lane, k: m.k, i: m.i, x: m.x, y: m.y };
   }
   return best;
+}
+
+function stubHit(M, x, y) {
+  for (let n = 0; n < M.strands.length; n++) {
+    const S = M.strands[n];
+    if (!S.stubs.length) continue;
+    const next = M.strands[n + 1];
+    for (const e of stubEnds(S, S.jh)) {
+      const bottom = next && e.ey < next.y ? Math.min(e.ey + 9, (e.ey + next.y) / 2) : e.ey + 9;
+      if (x < e.ex - 9 || x > e.ex + 9 || y < e.ey - 9 || y > bottom) continue;
+      return { kind: "stub", strand: S.q, lane: S.q, j: e.j, i: M.lanes[S.q].arr[S.layout.s], key: e.key };
+    }
+  }
+  return null;
+}
+
+function branchHit(branches, x, y) {
+  for (const b of branches) {
+    if (x >= b.x1 && x <= b.x2 && y >= b.y1 && y <= b.y2) return { kind: "branch", lane: b.lane, i: b.i, key: b.key };
+  }
+  return null;
 }
 
 function tickHit(M, x, y) {
@@ -74,8 +97,15 @@ function strandHit(M, x, y) {
 // Hits that stand for a photo: the panel describes it and a click returns to it.
 const isPhotoHit = (hit) => hit.kind === "photo" || hit.kind === "echo" || hit.kind === "marker";
 
-export function hitTest(M, x, y) {
-  return markerHit(M, x, y) || tickHit(M, x, y) || echoHit(M, x, y) || strandHit(M, x, y);
+export function hitTest(M, x, y, { branches = [] } = {}) {
+  return (
+    stubHit(M, x, y) ||
+    markerHit(M, x, y) ||
+    branchHit(branches, x, y) ||
+    tickHit(M, x, y) ||
+    echoHit(M, x, y) ||
+    strandHit(M, x, y)
+  );
 }
 
 export function panelTarget(hit) {
@@ -90,8 +120,12 @@ export function returnTarget(lanes, hit) {
   return null;
 }
 
+export function forkTarget(hit) {
+  return hit && (hit.kind === "stub" || hit.kind === "branch") ? { lane: hit.lane, i: hit.i, key: hit.key } : null;
+}
+
 export function cursorFor(hit) {
-  return hit && isPhotoHit(hit) ? "pointer" : "default";
+  return hit && (isPhotoHit(hit) || forkTarget(hit)) ? "pointer" : "default";
 }
 
 export function scrubAt(M, x, y) {

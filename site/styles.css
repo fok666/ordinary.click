@@ -1362,9 +1362,25 @@ body:not(.is-route) .route-help { display: none; }
 
 #route-phone { display: none; }
 
+#route-fnote-box { position: absolute; right: 44px; top: 4px; z-index: 4; }
+.route-note { font: 10px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); white-space: nowrap; cursor: pointer; }
+.route-note:hover { color: var(--fg); }
+.route-fmore {
+  position: absolute; right: 0; width: 340px; max-height: 50vh; overflow-y: auto; background: var(--bg);
+  border: 1px solid var(--border-strong); box-shadow: 0 20px 40px -24px rgba(50,35,20,.5); padding: 6px 14px;
+  scrollbar-width: none; bottom: 100%;
+}
+.route-fitem {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%;
+  border-top: 1px solid var(--border-strong); padding: 7px 0; font: 15px/1.25 var(--serif); min-width: 0;
+}
+.route-fitem:first-child { border-top: 0; }
+.route-fitem span { font: 11px var(--route-mono); color: var(--muted); white-space: nowrap; }
+
 @media (hover: hover) and (pointer: fine) {
   #route-panel .exit:hover .en { font-style: italic; }
   #route-desk .start:hover .lbl { font-style: italic; }
+  .route-fitem:hover { font-style: italic; }
 }
 
 #route[data-state] .route-menu-wrap { margin-left: auto; }

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { buildRouteData } from "../site/route-data.js";
 import { restoreLanes } from "../site/route-hash.js";
 import { mapModel } from "../site/route-geometry.js";
+import { mapCandidates } from "../site/route-forks.js";
 import { MONO, alpha, themeColors, fitText, tickLabel, drawMap, drawStrip } from "../site/route-draw.js";
 
 // n-th photo listed (1-based) is created 86400 s before the previous one.
@@ -46,6 +47,15 @@ const buildM2b = () => build("/r/t%3Aalps~p2/t%3Asnow~p2?at=p3", [0]);
 const buildM2c = () => build("/r/t%3Aalps~p2/t%3Asnow~p2?at=p5", [0]);
 const buildM3 = () => build("/r/t%3Aalps~p2/t%3Asnow~p2/t%3Acity~p6?at=p6", [0, 2]);
 const buildM1 = () => build("/r/t%3Aalps~p2?at=p2", [0]);
+// A model with the tip-row fork candidates of its current lane, as the map view attaches them.
+const withCands = (hash, visible, open = true) => {
+  const lanes = restoreLanes(D, hash);
+  const M = mapModel({ D, lanes, visible, open, vw: 1440, vh: 900 });
+  M.cands = mapCandidates(D, lanes[M.d]);
+  return M;
+};
+const buildM2aC = () => withCands("/r/t%3Aalps~p2/t%3Asnow~p2?at=p1", [0, 1]);
+const buildRootC = () => withCands("/?at=p1", [0]);
 const buildML = () => build("/r/c%3Ac1~p1?at=p1", [0], true, DL);
 
 const DARK_TOKENS = {
@@ -77,6 +87,9 @@ const TICK_PAST = "rgba(163, 156, 146, 0.45)";
 const MONO_10_5 = '10.5px ui-monospace, "SF Mono", Menlo, monospace';
 const SERIF_14 = "14px Georgia, serif";
 const SERIF_13 = "13px Georgia, serif";
+const SERIF_12 = "12px Georgia, serif";
+const JOIN_12 = "italic 12px Georgia, serif";
+const TAU = Math.PI * 2;
 
 // Recording fake 2D context: properties, a save/restore stack and a deterministic measureText.
 function makeCtx(font = "10px serif") {
@@ -153,8 +166,8 @@ const imgLoaded = () => {
 
 function draw(M, { hover = null, img = imgNone() } = {}) {
   const ctx = makeCtx();
-  drawMap(ctx, M, C, { hover, img });
-  return { rec: ctx.rec, img, ctx };
+  const frame = drawMap(ctx, M, C, { hover, img });
+  return { rec: ctx.rec, img, ctx, frame };
 }
 
 // Arguments within eps for numbers, strictly otherwise. drawImage ignores its image argument.
@@ -385,10 +398,11 @@ test("10. the join tick, its knocked-out label and the position marker are drawn
   const tick = must(rec, "fillRect", [735.5, 706, 1, 14], "join tick");
   assert.equal(tick.state.fillStyle, INK);
 
-  const iKnock = indexOf(rec, "fillRect", [737, 687, 153, 14]);
+  const iKnock = indexOf(rec, "fillRect", [737, 687, 81, 14]);
   assert.ok(iKnock >= 0, "knock-out rect is drawn");
   assert.equal(rec[iKnock].state.fillStyle, WALL);
-  const iText = indexOf(rec, "fillText", ["Back into Everything", 741, 698]);
+  assert.equal(findAll(rec, "fillText", ["Back into Everything", 741, 698]).length, 0, "the full join label collides with the note area and is not drawn");
+  const iText = indexOf(rec, "fillText", ["Everything", 741, 698]);
   assert.ok(iText >= 0, "join label is drawn");
   assert.ok(iKnock < iText, "knock-out precedes the label");
   assert.equal(rec[iText].state.font, "italic 12px Georgia, serif");
@@ -423,7 +437,10 @@ test("11. hovering a photo, an echo or a marker highlights it; ticks and gutters
 
   const tick = draw(M2a, { hover: { kind: "tick", mi: 1 }, img: imgLoaded() }).rec;
   const gutter = draw(M2a, { hover: { kind: "gutter", lane: 1 }, img: imgLoaded() }).rec;
-  assert.deepEqual(tick, none);
+  const floating = must(tick, "fillText", ["More Snow · 2", 381, 665], "hovered tick label");
+  assert.equal(floating.state.fillStyle, INK, "a hovered tick draws its label in ink");
+  assert.ok(findAll(tick, "fillRect", [377, 653, 89.9, 16]).length > 0, "a hovered tick knocks out its floating label");
+  assert.equal(findAll(none, "fillRect", [377, 653, 89.9, 16]).length, 0, "no floating label without a hover");
   assert.deepEqual(gutter, none);
 
   const M3 = buildM3();
@@ -510,7 +527,7 @@ test("15. divider tick labels outside the join: mono muted text on a knock-out, 
   const expected = [
     ["Snow in Alps · 1", 196],
     ["More Snow · 2", 376],
-    ["Rest of Alps · 2", 736],
+    ["Rest of Alps", 736],
   ];
   for (const [label, x] of expected) {
     const iText = indexOf(rec, "fillText", [label, x + 5, M.top + 13]);
@@ -522,6 +539,7 @@ test("15. divider tick labels outside the join: mono muted text on a knock-out, 
     assert.ok(iKnock >= 0 && iKnock < iText, `knock-out of ${label} precedes it`);
     assert.equal(rec[iKnock].state.fillStyle, WALL);
   }
+  assert.equal(findAll(rec, "fillText", ["Rest of Alps · 2", 741, M.top + 13]).length, 0, "the count form no longer fits beside the note area");
   // The join tick (maxW < 40) has no label: no empty text and no knock-out for it.
   assert.equal(rec.filter((r) => r.op === "fillText" && r.args[0] === "").length, 0, "no empty label is drawn");
   assert.equal(findAll(rec, "fillRect", [1097, M.top + 2, 9, 14]).length, 0, "no knock-out for an empty label");
@@ -654,4 +672,254 @@ test("21. drawStrip draws the 1x6 ink tick above the junction photo only when th
 
   const without = strip(stripRow(null), imgNone()).rec;
   assert.equal(without.filter((r) => r.op === "fillRect" && r.args[2] === 1 && r.args[3] === 6).length, 0, "no tick without row.tick");
+});
+
+// Index of the first record after `from` of the given op and args, or -1.
+const indexAfter = (rec, from, op, args, eps = 0.01) => {
+  const i = rec.slice(from + 1).findIndex((r) => r.op === op && argsMatch(r, args, eps));
+  return i < 0 ? -1 : from + 1 + i;
+};
+const near = (a, b, eps = 0.001) => typeof a === "number" && Math.abs(a - b) <= eps;
+
+// A stub or branch stem: beginPath, moveTo(first), lineTo each next point, then the stroke that follows.
+function mustPath(rec, points, what) {
+  const [start, ...rest] = points;
+  const iMove = rec.findIndex((r, n) => r.op === "moveTo" && argsMatch(r, start, 0.01) && rec[n - 1] && rec[n - 1].op === "beginPath");
+  assert.ok(iMove >= 0, `${what}: expected beginPath then moveTo(${start.join(", ")})`);
+  let at = iMove;
+  for (const p of rest) {
+    assert.ok(rec[at + 1] && rec[at + 1].op === "lineTo" && argsMatch(rec[at + 1], p, 0.01), `${what}: expected lineTo(${p.join(", ")}) next, got ${JSON.stringify(rec[at + 1] && [rec[at + 1].op, rec[at + 1].args])}`);
+    at++;
+  }
+  const stroke = after(rec, at, "stroke");
+  assert.ok(stroke, `${what}: the path is stroked`);
+  return stroke;
+}
+
+test("22. every drawn strand's junction stubs are short ink lines ending in a dot, none when closed", () => {
+  const open = draw(buildM2a()).rec;
+  const stroke = mustPath(open, [[496, 793], [496, 804]], "Everything stub");
+  assert.equal(stroke.state.strokeStyle, INK);
+  assert.equal(stroke.state.lineWidth, 1);
+  assert.equal(stroke.state.globalAlpha, 0.8);
+  assert.deepEqual(stroke.state.dash, []);
+  const dot = mustArc(open, 496, 804, 2, "stub end dot");
+  assert.ok(dot.fill, "the stub end is filled");
+  assert.equal(dot.fill.state.fillStyle, INK);
+  assert.equal(dot.fill.state.globalAlpha, 0.8);
+  assert.ok(find(open, "arc", [496, 804, 2, 0, TAU]), "the dot is a full circle");
+  assert.equal(findAll(open, "moveTo", [796, 760]).length, 0, "the Alps junction has no stub");
+
+  const closed = draw(buildM2z()).rec;
+  assert.equal(closed.filter((r) => r.op === "lineTo").length, 0, "a closed map draws no stub and no branch");
+});
+
+test("23. a hovered stub shows its label and count on a knock-out beside its end", () => {
+  const hover = { kind: "stub", strand: 0, lane: 0, j: 0, i: idx("p2"), key: "t:snow" };
+  const { rec } = draw(buildM2a(), { hover });
+  const iKnock = indexOf(rec, "fillRect", [507, 781, 120.8, 18]);
+  assert.ok(iKnock >= 0, "the stub label knock-out is drawn");
+  assert.equal(rec[iKnock].state.fillStyle, WALL);
+  const iText = indexAfter(rec, iKnock, "fillText", ["Snow  3 in all", 511, 794]);
+  assert.ok(iText >= 0, "the stub label follows its knock-out");
+  assert.equal(rec[iText].state.font, SERIF_12);
+  assert.equal(rec[iText].state.fillStyle, INK);
+
+  const none = draw(buildM2a()).rec;
+  assert.equal(findAll(none, "fillText", ["Snow  3 in all", 511, 794]).length, 0, "no stub label without a hover");
+});
+
+test("24. a geo fork stub is dashed 2 2", () => {
+  const M = buildM2a();
+  const geo = { key: "g:" + "a".repeat(64) + "@25", label: "Within 25 km", total: 3, here: 3, geo: true };
+  const Mg = { ...M, strands: M.strands.map((S) => (S.q === 0 ? { ...S, stubs: [geo] } : S)) };
+  const { rec } = draw(Mg);
+  const stroke = mustPath(rec, [[496, 793], [496, 804]], "geo stub");
+  assert.deepEqual(stroke.state.dash, [2, 2]);
+});
+
+test("25. root lane branches: stem, knock-out, label and count on the tip row, largest first, the rest dropped", () => {
+  const M = buildRootC();
+  const { rec, frame } = draw(M);
+
+  const stroke = mustPath(rec, [[196, 788], [196, 806], [202, 806]], "Alps stem");
+  assert.equal(stroke.state.strokeStyle, INK);
+  assert.ok(near(stroke.state.lineWidth, 2.4556), `stem width ${stroke.state.lineWidth}`);
+  assert.deepEqual(stroke.state.dash, []);
+
+  const iKnock = indexOf(rec, "fillRect", [200, 795, 53.1, 16]);
+  assert.ok(iKnock >= 0, "the Alps label knock-out is drawn");
+  assert.equal(rec[iKnock].state.fillStyle, WALL);
+  const label = must(rec, "fillText", ["Alps", 203, 810], "Alps label");
+  assert.equal(label.state.font, SERIF_12);
+  assert.equal(label.state.fillStyle, INK);
+  const count = must(rec, "fillText", ["3", 239.8, 810], "Alps count");
+  assert.equal(count.state.font, MONO_10_5);
+  assert.equal(count.state.fillStyle, MUTED);
+  must(rec, "fillText", ["Snow", 383, 810], "Snow label");
+  must(rec, "fillText", ["City", 923, 810], "City label");
+  assert.equal(rec.filter((r) => r.op === "fillText" && String(r.args[0]).includes("Alpine journal")).length, 0, "the dropped fork is not drawn");
+
+  assert.deepEqual(frame.dropped.map((c) => c.key), ["c:c1"]);
+  assert.equal(frame.branches.length, 3);
+  const b = frame.branches[0];
+  assert.equal(b.key, "t:alps");
+  assert.equal(b.label, "Alps");
+  assert.equal(b.total, 3);
+  assert.equal(b.lane, 0);
+  assert.equal(b.i, idx("p1"));
+  assert.ok(near(b.x1, 193) && near(b.x2, 253.1) && near(b.y1, 794) && near(b.y2, 812), `hit box ${b.x1}, ${b.x2}, ${b.y1}, ${b.y2}`);
+});
+
+test("26. a branch on a deeper lane sits where it fits and nothing is dropped", () => {
+  const { rec, frame } = draw(buildM2aC());
+  const stroke = mustPath(rec, [[556, 680], [556, 698], [562, 698]], "City stem");
+  assert.equal(stroke.state.strokeStyle, INK);
+  const label = must(rec, "fillText", ["City", 563, 702], "City label");
+  assert.equal(label.state.font, SERIF_12);
+  assert.equal(label.state.fillStyle, INK);
+  const count = must(rec, "fillText", ["6", 599.8, 702], "City count");
+  assert.equal(count.state.font, MONO_10_5);
+  assert.equal(count.state.fillStyle, MUTED);
+  assert.deepEqual(frame.dropped, []);
+  assert.equal(frame.branches.length, 1);
+  assert.equal(frame.branches[0].key, "t:city");
+});
+
+test("27. a geo branch is labelled in mono and its stem is dashed 3 3", () => {
+  const M = buildRootC();
+  M.cands = [{ key: "g:" + "a".repeat(64) + "@25", label: "Within 25 km", total: 3, here: 3, first: 0, geo: true }];
+  const { rec } = draw(M);
+  const label = must(rec, "fillText", ["Within 25 km", 203, 810], "geo label");
+  assert.equal(label.state.font, MONO_10_5);
+  assert.equal(label.state.fillStyle, INK);
+  const stroke = mustPath(rec, [[196, 788], [196, 806], [202, 806]], "geo stem");
+  assert.deepEqual(stroke.state.dash, [3, 3]);
+});
+
+test("27b. a branch at the right edge sits left of its stem: the stem foot and label go left", () => {
+  const M = buildRootC();
+  M.cands = [{ key: "t:alps", label: "Alps", total: 3, here: 3, first: 5 }];
+  const { rec, frame } = draw(M);
+  // xs = 1096 (the last photo); w = 28.8 + 6.3 + 12 = 47.1, so lx = 1096 - 7 - 47.1.
+  mustPath(rec, [[1096, 788], [1096, 806], [1090, 806]], "left stem");
+  assert.equal(findAll(rec, "lineTo", [1102, 806]).length, 0, "the stem foot does not point right");
+  must(rec, "fillText", ["Alps", 1041.9, 810], "left label");
+  assert.equal(frame.branches.length, 1);
+});
+
+test("28. a hovered divider tick draws its full label in ink over the branches, the branches unchanged", () => {
+  const M = buildM2aC();
+  const plain = draw(M);
+  const hovered = draw(M, { hover: { kind: "tick", mi: 1 } });
+  const { rec } = hovered;
+
+  const iCity = indexOf(rec, "fillText", ["City", 563, 702]);
+  assert.ok(iCity >= 0, "the City branch label is drawn");
+  const iKnock = indexAfter(rec, iCity, "fillRect", [377, 653, 89.9, 16]);
+  assert.ok(iKnock >= 0, "the floating label knock-out follows the branches");
+  assert.equal(rec[iKnock].state.fillStyle, WALL);
+  const iText = indexAfter(rec, iKnock, "fillText", ["More Snow · 2", 381, 665]);
+  assert.ok(iText >= 0, "the full label follows its knock-out");
+  assert.equal(rec[iText].state.font, MONO_10_5);
+  assert.equal(rec[iText].state.fillStyle, INK);
+
+  const muted = rec.filter((r) => r.op === "fillText" && r.state.fillStyle === MUTED && String(r.args[0]).startsWith("More Snow"));
+  assert.equal(muted.length, 0, "the hovered tick's muted label is not drawn");
+  assert.equal(findAll(rec, "fillText", ["More Snow", 381, 665]).length, 0, "no short form of the hovered label");
+  must(rec, "fillText", ["Snow in Alps · 1", 201, 665], "the other tick labels stay");
+  assert.deepEqual(hovered.frame.branches, plain.frame.branches);
+  assert.equal(hovered.frame.branches.length, 1);
+});
+
+test("29. the join tick's hovered label is the full 'Back into Everything' in italic ink", () => {
+  const { rec } = draw(buildM1(), { hover: { kind: "tick", mi: 0 } });
+  const iKnock = indexOf(rec, "fillRect", [737, 686, 152, 16]);
+  assert.ok(iKnock >= 0, "the join hover knock-out is drawn");
+  assert.equal(rec[iKnock].state.fillStyle, WALL);
+  const iText = indexAfter(rec, iKnock, "fillText", ["Back into Everything", 741, 698]);
+  assert.ok(iText >= 0, "the full join label follows its knock-out");
+  assert.equal(rec[iText].state.font, JOIN_12);
+  assert.equal(rec[iText].state.fillStyle, INK);
+});
+
+test("30. a hovered fold marker shows its lane name and set size beside it, flipped left near the right edge", () => {
+  const M3 = buildM3();
+  const { rec } = draw(M3, { hover: { kind: "marker", lane: 1, k: 0, i: idx("p2"), x: 533.5, y: 767 } });
+  const iKnock = indexOf(rec, "fillRect", [537.5, 758, 53.1, 18]);
+  assert.ok(iKnock >= 0, "the marker label knock-out is drawn");
+  assert.equal(rec[iKnock].state.fillStyle, WALL);
+  const name = must(rec, "fillText", ["Alps", 541.5, 771], "marker lane name");
+  assert.equal(name.state.font, SERIF_12);
+  assert.equal(name.state.fillStyle, INK);
+  const size = must(rec, "fillText", ["3", 578.3, 771], "marker set size");
+  assert.equal(size.state.font, MONO_10_5);
+  assert.equal(size.state.fillStyle, MUTED);
+  const hm = mustArc(rec, 533.5, 767, 2.6, "hovered marker");
+  assert.equal(hm.stroke.state.strokeStyle, INK);
+
+  const marker = { x: 1080, y: 767, lane: 1, k: 0, i: idx("p2") };
+  const Mr = { ...M3, markers: [...M3.markers, marker] };
+  const right = draw(Mr, { hover: { kind: "marker", ...marker } }).rec;
+  must(right, "fillRect", [1022.9, 758, 53.1, 18], "flipped knock-out");
+  must(right, "fillText", ["Alps", 1026.9, 771], "flipped lane name");
+});
+
+test("31. without candidates drawMap returns no branches and no dropped forks", () => {
+  const { frame } = draw(buildM2a());
+  assert.deepEqual(frame, { branches: [], dropped: [] });
+});
+
+// Two plain forks on the Everything strand, as a junction with two other forks would carry.
+const forkOf = (key, label, total) => ({ key, label, total, here: total, geo: false });
+const withStubs = (M, stubs, layout = {}) => ({
+  ...M,
+  strands: M.strands.map((S) => (S.q === 0 ? { ...S, stubs, layout: { ...S.layout, ...layout } } : S)),
+});
+
+test("32. a hovered second stub is labelled with its own fork, not the first", () => {
+  const M = withStubs(buildM2a(), [forkOf("t:snow", "Snow", 3), forkOf("t:hut", "Hut", 2)]);
+  const hover = { kind: "stub", strand: 0, lane: 0, j: 1, i: idx("p2"), key: "t:hut" };
+  const { rec } = draw(M, { hover });
+  // Stub 1 of 2 ends at x 496 + 6 and y 804; its label sits 15 px right and 11 px above.
+  const text = must(rec, "fillText", ["Hut  2 in all", 517, 794], "second stub label");
+  assert.equal(text.state.font, SERIF_12);
+  assert.equal(text.state.fillStyle, INK);
+  must(rec, "fillRect", [513, 781, 113.6, 18], "second stub knock-out");
+  assert.equal(findAll(rec, "fillText", ["Snow  3 in all", 505, 794]).length, 0, "the first stub's label is not drawn");
+  assert.equal(rec.filter((r) => r.op === "fillText" && String(r.args[0]).startsWith("Snow  ")).length, 0, "no first-stub label at all");
+});
+
+test("33. a hovered stub near the right edge flips its label to the left of the stub", () => {
+  const M = withStubs(buildM2a(), [forkOf("t:snow", "Snow", 3)], { XJ: 1070 });
+  const hover = { kind: "stub", strand: 0, lane: 0, j: 0, i: idx("p2"), key: "t:snow" };
+  const { rec } = draw(M, { hover });
+  // tw = 14 chars x 7.2 + 12 = 112.8; 1070 + 15 + 112.8 passes GX1 (1096), so lx = 1070 - 15 - 112.8.
+  must(rec, "fillRect", [938.2, 781, 120.8, 18], "flipped stub knock-out");
+  const text = must(rec, "fillText", ["Snow  3 in all", 942.2, 794], "flipped stub label");
+  assert.equal(text.state.fillStyle, INK);
+  assert.equal(findAll(rec, "fillText", ["Snow  3 in all", 1085, 794]).length, 0, "not drawn to the right");
+});
+
+test("34. a branch's line width scales with the data's photo count, not a fixed one", () => {
+  const stemWidth = (data) => {
+    const M = buildRootC();
+    M.D = data;
+    const { rec } = draw(M);
+    return mustPath(rec, [[196, 788], [196, 806], [202, 806]], "Alps stem").state.lineWidth;
+  };
+  // Alps holds 3 photos: 0.9 + 2.2 x sqrt(3 / N).
+  assert.ok(near(stemWidth(D), 2.4556), "N 6");
+  assert.ok(near(stemWidth({ ...D, N: 12 }), 2), "N 12");
+  assert.ok(near(stemWidth({ ...D, N: 3 }), 3.1 > 2.5 ? 2.5 : 3.1), "N 3 caps at 2.5");
+});
+
+test("35. a hovered marker names its lane from the data, not from the step key", () => {
+  const M = { ...buildML(), D: DL };
+  const hover = { kind: "marker", lane: 1, k: 0, i: idx("p1"), x: 300, y: 400 };
+  const { rec } = draw(M, { hover });
+  const name = rec.find((r) => r.op === "fillText" && r.state.fillStyle === INK && r.args[1] === 308 && r.args[2] === 404);
+  assert.ok(name, "the lane name is drawn beside the marker");
+  assert.equal(name.args[0], "Alpine journal of the long winter");
+  assert.equal(name.state.font, SERIF_12);
 });
