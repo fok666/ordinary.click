@@ -35,6 +35,12 @@ import {
   cleanPost,
   cleanUploadTarget,
   previewSrc,
+  archiveNameOk,
+  indexFailureText,
+  previewFailure,
+  rememberPreview,
+  uploadForm,
+  runImport,
 } from "./ig-archive.js";
 
 const $ = (id) => document.getElementById(id);
@@ -725,9 +731,8 @@ async function deleteTag(name, control) {
 // ---------------------------------------------------------------------------
 const IG_STATE_LABELS = { new: "New", imported: "Imported", skipped: "Skipped", removed: "Removed" };
 const IG_COUNT_KEYS = ["new", "imported", "skipped", "removed", "unavailable"];
-const IG_RESULT_STATUSES = new Set(["imported", "already", "skipped", "removed", "error"]);
-const IG_PREVIEW_NOTES = { 404: "Not in uploaded zips", 413: "Too large to preview", 415: "Not a supported image" };
 const IG_MAX_PREVIEWS = 4;
+const IG_PREVIEW_CACHE = PAGE_SIZE; // previews kept (base64 data URLs up to ~5.3 MB each); older ones reload when seen again
 
 let igModal = null; // created on first open, so pages without the archive modal never touch it
 let igArchives = [];
@@ -737,15 +742,15 @@ let igPosts = []; // cleaned posts of the loaded pages, shaped for createSelecti
 let igTotal = 0;
 let igNextOffset = 0;
 let igCounts = null;
-let igIndexWarnings = [];
+let igIndexFailure = ""; // why the last index write was refused (503), until the next index succeeds
 let igZipRows = [];
 let igGen = 0; // bumped when the open archive changes; stale responses are dropped
 let igLoadSeq = 0;
 let igSearchTimer = null;
 let igObserver = null;
 let igPreviewQueue = [];
-let igPreviewsInFlight = 0;
-const igPreviews = new Map(); // mediaId -> {src} | {note}
+const igPreviewsLoading = new Set(); // `${igGen}:${mediaId}` of requests in flight
+const igPreviews = new Map(); // mediaId -> {src} | {note} (final notes only), see rememberPreview
 const igSelection = createSelection();
 
 // Error text from the route's {error} body when present.
@@ -788,7 +793,7 @@ async function newArchive() {
   if (!requireSession()) return;
   const name = (prompt("Archive name (for example: Instagram 2025)") ?? "").trim();
   if (!name) return;
-  if (name.length > 120) {
+  if (!archiveNameOk(name)) {
     showBanner($("dashboard-error"), "Archive names are 1 to 120 characters.");
     return;
   }
@@ -810,7 +815,7 @@ function resetIgView() {
   igTotal = 0;
   igNextOffset = 0;
   igCounts = null;
-  igIndexWarnings = [];
+  igIndexFailure = "";
   igZipRows = [];
   igSelection.clear();
   igPreviews.clear();
@@ -929,13 +934,15 @@ async function loadArchivePage(reset) {
   renderIgView();
 }
 
+const igNoteThumb = (note) => `<div class="ig-thumb"><p class="photo-status">${esc(note)}</p></div>`;
+
 function igThumbHtml(p) {
   if (!p.available) return `<p class="photo-status">Not in uploaded zips</p>`;
   const cached = igPreviews.get(p.mediaId);
   if (!cached) return `<div class="ig-thumb" data-media="${esc(p.mediaId)}" data-pending="1"><p class="photo-status">Loading preview…</p></div>`;
   return cached.src
     ? `<div class="ig-thumb"><img src="${esc(cached.src)}" alt="${esc(p.caption || "Instagram post")}" /></div>`
-    : `<div class="ig-thumb"><p class="photo-status">${esc(cached.note)}</p></div>`;
+    : igNoteThumb(cached.note);
 }
 
 function igCardHtml(p, i) {
@@ -975,11 +982,11 @@ function renderZipRows() {
 }
 
 function igWarningText() {
-  const lines = [];
-  if (igCounts?.unavailable) {
-    lines.push(`${igCounts.unavailable} posts reference media not in the uploaded zips; add the missing part and re-index`);
+  const lines = igIndexFailure ? [igIndexFailure.replace(/\.$/, "")] : [];
+  if (igArchive.unresolved) {
+    lines.push(`${igArchive.unresolved} posts reference media not in the uploaded zips; add the missing part and re-index`);
   }
-  for (const w of igIndexWarnings) if (!lines.includes(w)) lines.push(w);
+  for (const w of igArchive.warnings ?? []) if (!lines.includes(w)) lines.push(w);
   return lines.join(". ");
 }
 
@@ -1041,32 +1048,33 @@ function observePreviews() {
 }
 
 function queuePreview(mediaId) {
-  if (igPreviews.has(mediaId) || igPreviewQueue.includes(mediaId)) return;
+  if (igPreviews.has(mediaId) || igPreviewQueue.includes(mediaId) || igPreviewsLoading.has(`${igGen}:${mediaId}`)) return;
   igPreviewQueue.push(mediaId);
   pumpPreviews();
 }
 
 function pumpPreviews() {
-  while (igArchive && igPreviewsInFlight < IG_MAX_PREVIEWS && igPreviewQueue.length) {
+  while (igArchive && igPreviewsLoading.size < IG_MAX_PREVIEWS && igPreviewQueue.length) {
     const mediaId = igPreviewQueue.shift();
-    const gen = igGen;
-    igPreviewsInFlight += 1;
+    const key = `${igGen}:${mediaId}`;
+    igPreviewsLoading.add(key);
     fetchAuthed(igPath(`/media/${encodeURIComponent(mediaId)}`))
       .then((r) => {
         const src = previewSrc(r);
-        return src ? { src } : { note: "Not a supported image" };
+        return src ? { src, final: true } : { note: "Not a supported image", final: true };
       })
       .catch((err) => {
         if (isUnauthorized(err)) expireSession();
-        return { note: IG_PREVIEW_NOTES[err?.status] || "No preview" };
+        return previewFailure(err);
       })
-      .then((value) => {
-        igPreviewsInFlight -= 1;
-        if (gen === igGen) {
-          igPreviews.set(mediaId, value);
+      .then(({ final, ...value }) => {
+        igPreviewsLoading.delete(key);
+        if (key === `${igGen}:${mediaId}`) {
+          // A transient failure is not cached: the card asks again on its next render.
+          if (final) rememberPreview(igPreviews, mediaId, value, IG_PREVIEW_CACHE);
           const slot = $("ig-grid").querySelector?.(`.ig-thumb[data-media="${mediaId}"]`);
           const post = igPosts.find((p) => p.mediaId === mediaId);
-          if (slot && post) slot.outerHTML = igThumbHtml(post);
+          if (slot && post) slot.outerHTML = final ? igThumbHtml(post) : igNoteThumb(value.note);
         }
         pumpPreviews();
       });
@@ -1076,7 +1084,11 @@ function pumpPreviews() {
 const igSelectedIds = () => igSelection.selected(igPosts).map((p) => p.mediaId);
 
 async function igUploadZips(files) {
-  if (!igArchive || igModal.busy || !requireSession()) return;
+  if (!igArchive || !requireSession()) return;
+  if (igModal.busy) {
+    showBanner($("ig-banner"), "Another job is still running; pick the zips again when it finishes.");
+    return;
+  }
   const { ok, errors } = validateZipFiles(files);
   for (const e of errors) igZipRows.push({ file: { name: e.name }, state: "fail", message: e.message });
   const rows = ok.map((file) => ({ file, state: "queued", zipId: null }));
@@ -1090,6 +1102,7 @@ async function igRunZipRows(rows) {
   if (igModal.busy) return;
   const gen = igGen;
   igModal.setBusy(true);
+  $("ig-zip-input").disabled = true;
   let added = 0;
   let expired = false;
   for (const row of rows) {
@@ -1101,6 +1114,7 @@ async function igRunZipRows(rows) {
     if (r === "added") added += 1;
   }
   igModal.setBusy(false);
+  $("ig-zip-input").disabled = false;
   if (expired) {
     expireSession();
     return;
@@ -1119,10 +1133,7 @@ async function igUploadZip(row) {
     if (!row.zipId) {
       const target = cleanUploadTarget(await fetchAuthed(igPath("/zips"), jsonRequest("POST", meta)));
       if (!target) throw new Error("invalid upload target from server");
-      const form = new FormData();
-      for (const [k, v] of Object.entries(target.fields)) form.append(k, v);
-      form.append("file", row.file);
-      const res = await fetch(target.url, { method: "POST", body: form });
+      const res = await fetch(target.url, { method: "POST", body: uploadForm(target.fields, row.file) });
       if (!res.ok) throw new Error(`Upload failed: ${res.status} ${res.statusText}`);
       row.zipId = target.zipId;
     }
@@ -1157,7 +1168,7 @@ async function igReindex(control) {
     "Indexing…",
     async () => {
       const out = await fetchAuthed(igPath("/index"), jsonRequest("POST", {}));
-      igIndexWarnings = (Array.isArray(out?.warnings) ? out.warnings : []).filter((w) => typeof w === "string");
+      igIndexFailure = "";
       const posts = Number.isInteger(out?.postCount) ? out.postCount : 0;
       message = `Indexed ${plural(posts, "post")}.`;
     },
@@ -1168,13 +1179,9 @@ async function igReindex(control) {
       expireSession();
       return;
     }
-    const body = r.error?.body;
-    if (r.error?.status === 503 && body?.written === false) {
-      const zips = Array.isArray(body.zips) ? body.zips : [];
-      const failed = zips.filter((z) => z?.ok === false);
-      const reasons = [...new Set(failed.map((z) => String(z.error || "read failed")))];
-      message = `Index not written (${String(body.reason)}): ${failed.length} of ${zips.length} zips failed` +
-        (reasons.length ? ` (${reasons.join(", ")})` : "") + ". The previous index is kept; retry Re-index.";
+    if (r.error?.status === 503 && r.error.body?.written === false) {
+      igIndexFailure = indexFailureText(r.error.body);
+      message = igIndexFailure;
     } else {
       message = `Index failed: ${apiError(r.error)}`;
     }
@@ -1207,28 +1214,7 @@ async function igImport(control) {
   const r = await runBusy(
     control,
     "Importing…",
-    async () => {
-      for (const chunk of chunkIds(ids, 10)) {
-        let pending = chunk;
-        // Ids cut off by the server deadline are retried while each round makes progress.
-        while (pending.length) {
-          const out = await fetchAuthed(igPath("/import"), jsonRequest("POST", { ...base, mediaIds: pending }));
-          const got = (Array.isArray(out?.results) ? out.results : []).filter(
-            (x) => pending.includes(x?.mediaId) && IG_RESULT_STATUSES.has(x?.status),
-          );
-          for (const mid of pending) {
-            if (!got.some((x) => x.mediaId === mid)) got.push({ mediaId: mid, status: "error", reason: "no result" });
-          }
-          const late = got.filter((x) => x.status === "error" && x.reason === "deadline");
-          if (late.length === pending.length) {
-            results.push(...late);
-            break;
-          }
-          results.push(...got.filter((x) => !late.includes(x)));
-          pending = late.map((x) => x.mediaId);
-        }
-      }
-    },
+    () => runImport(ids, (pending) => fetchAuthed(igPath("/import"), jsonRequest("POST", { ...base, mediaIds: pending })), { results }),
     (b) => igModal.setBusy(b),
   );
   if (!r.ok && isUnauthorized(r.error)) {
@@ -1277,7 +1263,7 @@ async function igDeleteArchive(control) {
   const a = igArchive;
   const c = igCounts;
   const note = c
-    ? `${plural(c.new + c.unavailable + c.skipped, "post")} of this archive are not imported.`
+    ? `${plural(c.new + c.unavailable + c.skipped + c.removed, "post")} of this archive are not in the gallery.`
     : "This archive is not indexed.";
   const typed = prompt(`${note} Imported photos stay in the gallery.\nType the archive name "${a.name}" to delete the archive and its zips.`);
   if (typed === null) return;

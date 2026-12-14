@@ -720,7 +720,8 @@ def list_posts(store, catalog, archive_id, query):
             out["photoId"] = item["photoId"]
         matched.append(out)
     info = {"id": archive_id, "name": archive["name"], "zipCount": len(catalog.list_zips(archive_id)),
-            "postCount": doc["postCount"], "indexedAt": archive["indexedAt"], "counts": counts}
+            "postCount": doc["postCount"], "indexedAt": archive["indexedAt"], "counts": counts,
+            "unresolved": doc["unresolved"], "warnings": doc["warnings"]}
     return 200, {"archive": info, "total": len(matched), "offset": offset,
                  "posts": matched[offset:offset + limit]}
 

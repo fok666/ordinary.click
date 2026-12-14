@@ -70,6 +70,7 @@ let caseNo = 0;
 let alerts;
 let nominatim; // requests the in-test Nominatim stub answered, as {url, init}
 let nominatimBody;
+const inflight = new Set(); // dev-server requests admin.js has not finished
 
 function setGlobal(name, value) {
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
@@ -177,7 +178,10 @@ function installEnvironment() {
       return Promise.resolve({ ok: true, status: 200, json: async () => nominatimBody });
     }
     const target = typeof url === "string" && url.startsWith("/") ? origin + url : url;
-    return saved.fetch.value(target, init);
+    const req = saved.fetch.value(target, init);
+    inflight.add(req);
+    req.finally(() => inflight.delete(req)).catch(() => {});
+    return req;
   });
   setGlobal("localStorage", storage());
   setGlobal("sessionStorage", storage());
@@ -219,7 +223,17 @@ beforeEach(async () => {
   installEnvironment();
 });
 
+// admin.js keeps loading (e.g. the archive list after the photo grid) after a test's last assertion;
+// let those requests and their renders finish before the server and fake DOM are torn down.
+async function settle() {
+  for (let i = 0; i < 50 && inflight.size; i++) {
+    await Promise.allSettled([...inflight]);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 afterEach(async () => {
+  await settle();
   await stopServer();
   for (const name of GLOBAL_NAMES) {
     if (saved[name]) Object.defineProperty(globalThis, name, saved[name]);

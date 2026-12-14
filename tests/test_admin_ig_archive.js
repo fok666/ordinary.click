@@ -14,6 +14,12 @@ import {
   cleanPost,
   cleanUploadTarget,
   previewSrc,
+  archiveNameOk,
+  indexFailureText,
+  previewFailure,
+  rememberPreview,
+  uploadForm,
+  runImport,
 } from "../site/admin/ig-archive.js";
 
 const GIB5 = 5368709120;
@@ -104,10 +110,12 @@ test("summarizeState: updated and refused counts with reasons", () => {
 });
 
 test("cleanArchive: keeps valid fields, drops malformed archives", () => {
-  assert.deepEqual(cleanArchive({ id: "f".repeat(32), name: "Export 2025", zipCount: 2, postCount: 3434, indexedAt: 1700000000, extra: 1 }),
-    { id: "f".repeat(32), name: "Export 2025", zipCount: 2, postCount: 3434, indexedAt: 1700000000 });
+  assert.deepEqual(cleanArchive({ id: "f".repeat(32), name: "Export 2025", zipCount: 2, postCount: 3434, indexedAt: 1700000000, extra: 1,
+    unresolved: 12, warnings: ["3 media without an Instagram id were skipped", 7] }),
+    { id: "f".repeat(32), name: "Export 2025", zipCount: 2, postCount: 3434, indexedAt: 1700000000,
+      unresolved: 12, warnings: ["3 media without an Instagram id were skipped"] });
   assert.deepEqual(cleanArchive({ id: "f".repeat(32), name: "x", zipCount: 0, postCount: null, indexedAt: null }),
-    { id: "f".repeat(32), name: "x", zipCount: 0, postCount: null, indexedAt: null });
+    { id: "f".repeat(32), name: "x", zipCount: 0, postCount: null, indexedAt: null, unresolved: null, warnings: [] });
   assert.equal(cleanArchive({ id: "../x", name: "x", zipCount: 0 }), null);
   assert.equal(cleanArchive({ id: "f".repeat(32), name: 5, zipCount: 0 }), null);
   assert.equal(cleanArchive(null), null);
@@ -139,4 +147,119 @@ test("previewSrc: data URL for a supported image type and base64 data only", () 
   assert.equal(previewSrc({ contentType: "text/html", data: "PGI+" }), null);
   assert.equal(previewSrc({ contentType: "image/png", data: "\"><script>" }), null);
   assert.equal(previewSrc(null), null);
+});
+
+test("archiveNameOk: 1 to 120 code points, like the server", () => {
+  assert.equal(archiveNameOk("Instagram 2025"), true);
+  assert.equal(archiveNameOk("📷".repeat(120)), true, "120 emoji are 240 UTF-16 units but 120 code points");
+  assert.equal(archiveNameOk("x".repeat(121)), false);
+  assert.equal(archiveNameOk(""), false);
+});
+
+test("indexFailureText: reason, failed zip count and reasons; a missing reason reads unknown", () => {
+  const t = indexFailureText({ written: false, reason: "zip read failed",
+    zips: [{ zipId: "a", ok: true }, { zipId: "b", ok: false, error: "bad zip" }, { zipId: "c", ok: false }] });
+  assert.equal(t, "Index not written (zip read failed): 2 of 3 zips failed (bad zip, read failed). The previous index is kept; retry Re-index.");
+  assert.match(indexFailureText({ written: false }), /^Index not written \(unknown\): 0 of 0 zips failed\./);
+});
+
+test("previewFailure: 404/413/415 are final with the route's own 404 reason; others are retried later", () => {
+  assert.deepEqual(previewFailure({ status: 404, body: { error: "unknown post" } }), { note: "Unknown post", final: true });
+  assert.deepEqual(previewFailure({ status: 404, body: { error: "not in uploaded zips" } }), { note: "Not in uploaded zips", final: true });
+  assert.deepEqual(previewFailure({ status: 404 }), { note: "Not found", final: true });
+  assert.deepEqual(previewFailure({ status: 413 }), { note: "Too large to preview", final: true });
+  assert.deepEqual(previewFailure({ status: 415 }), { note: "Not a supported image", final: true });
+  for (const err of [{ status: 503 }, { status: 409 }, new TypeError("fetch failed")]) {
+    assert.deepEqual(previewFailure(err), { note: "No preview", final: false });
+  }
+});
+
+test("rememberPreview: keeps at most cap entries, evicting the least recently stored", () => {
+  const m = new Map();
+  for (const k of ["a", "b", "c"]) rememberPreview(m, k, { src: k }, 2);
+  assert.deepEqual([...m.keys()], ["b", "c"]);
+  rememberPreview(m, "b", { src: "b2" }, 2);
+  rememberPreview(m, "d", { src: "d" }, 2);
+  assert.deepEqual([...m.keys()], ["b", "d"]);
+});
+
+test("uploadForm: presigned fields first, file last", () => {
+  const file = new Blob(["zip"]);
+  const form = uploadForm({ key: "k", policy: "p" }, file);
+  assert.deepEqual([...form.keys()], ["key", "policy", "file"]);
+});
+
+const noWait = async () => {};
+const res = (mediaId, status, extra = {}) => ({ mediaId, status, ...extra });
+
+test("runImport: chunks of 10, deadline ids are retried while rounds make progress", async () => {
+  const ids = Array.from({ length: 12 }, (_, i) => String(17900000000000000 + i));
+  const calls = [];
+  let round = 0;
+  const post = async (pending) => {
+    calls.push(pending);
+    round += 1;
+    // first round of chunk 1: the last 4 hit the deadline; second round imports them
+    if (round === 1) return { results: pending.map((m, i) => res(m, i < 6 ? "imported" : "error", i < 6 ? {} : { reason: "deadline" })) };
+    return { results: pending.map((m) => res(m, "imported")) };
+  };
+  const results = await runImport(ids, post, { wait: noWait });
+  assert.deepEqual(calls.map((c) => c.length), [10, 4, 2]);
+  assert.deepEqual(calls[1], ids.slice(6, 10));
+  assert.equal(results.length, 12);
+  assert.ok(results.every((r) => r.status === "imported"));
+});
+
+test("runImport: a round without progress stops with deadline errors; missing and foreign results are dropped", async () => {
+  const ids = ["17900000000000001", "17900000000000002", "17900000000000003"];
+  let calls = 0;
+  const post = async (pending) => {
+    calls += 1;
+    return { results: [
+      res(pending[0], "error", { reason: "deadline" }),
+      res("99999999999", "imported"),
+      res(pending[1], "bogus"),
+    ] };
+  };
+  const results = await runImport(ids, post, { wait: noWait });
+  // id 1 is late, id 2 has an invalid status and id 3 is missing: both get "no result"; id 1 is retried alone, once
+  assert.equal(calls, 2);
+  assert.deepEqual(results.map((r) => [r.mediaId, r.status, r.reason]), [
+    [ids[1], "error", "no result"], [ids[2], "error", "no result"], [ids[0], "error", "deadline"]]);
+});
+
+test("runImport: 5xx and network errors retry the same chunk; success after a retry keeps going", async () => {
+  const ids = ["17900000000000001"];
+  const waits = [];
+  let calls = 0;
+  const post = async (pending) => {
+    calls += 1;
+    if (calls === 1) throw Object.assign(new Error("504 Gateway Timeout"), { status: 504 });
+    if (calls === 2) throw new TypeError("fetch failed");
+    return { results: [res(pending[0], "already")] };
+  };
+  const results = await runImport(ids, post, { wait: async (ms) => void waits.push(ms) });
+  assert.equal(calls, 3);
+  assert.equal(waits.length, 2);
+  assert.deepEqual(results, [res(ids[0], "already")]);
+});
+
+test("runImport: gives up after the retries; 4xx and client errors throw at once with earlier results kept", async () => {
+  const ids = Array.from({ length: 11 }, (_, i) => String(17900000000000000 + i));
+  const results = [];
+  let calls = 0;
+  const failing = async (pending) => {
+    calls += 1;
+    if (calls === 1) return { results: pending.map((m) => res(m, "imported")) };
+    throw Object.assign(new Error("502 Bad Gateway"), { status: 502 });
+  };
+  await assert.rejects(runImport(ids, failing, { results, wait: noWait }), /502/);
+  assert.equal(calls, 4, "first chunk, then the second chunk tried 3 times");
+  assert.equal(results.length, 10);
+
+  for (const err of [Object.assign(new Error("409"), { status: 409 }), Object.assign(new Error("401"), { status: 401 }), new Error("not signed in")]) {
+    let n = 0;
+    await assert.rejects(runImport(ids, async () => { n += 1; throw err; }, { wait: noWait }), err);
+    assert.equal(n, 1, err.message);
+  }
 });

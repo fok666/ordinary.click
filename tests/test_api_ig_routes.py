@@ -587,6 +587,12 @@ class ListingTest(IndexedBase):
         self.assertEqual(sum(archive["counts"].values()), archive["postCount"])
         self.assertEqual((body["total"], body["offset"], len(body["posts"])), (9, 0, 9))
 
+    def test_archive_carries_index_unresolved_and_warnings(self):
+        # the UI warning line needs these after the session that ran the index (counts.unavailable
+        # leaves out imported and skipped posts whose media is missing)
+        archive = self.get()[1]["archive"]
+        self.assertEqual((archive["unresolved"], archive["warnings"]), (2, []))
+
     def test_derived_states_and_post_shape(self):
         posts = {p["mediaId"]: p for p in self.get()[1]["posts"]}
         self.assertEqual({m: posts[m]["state"] for m in posts}, {

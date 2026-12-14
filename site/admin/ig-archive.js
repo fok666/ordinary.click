@@ -101,6 +101,8 @@ export function cleanArchive(a) {
     zipCount: countOrNull(a.zipCount) ?? 0,
     postCount: countOrNull(a.postCount),
     indexedAt: countOrNull(a.indexedAt),
+    unresolved: countOrNull(a.unresolved),
+    warnings: Array.isArray(a.warnings) ? a.warnings.filter((w) => typeof w === "string").slice(0, 20) : [],
   };
 }
 
@@ -136,4 +138,81 @@ export function cleanUploadTarget(t) {
 export function previewSrc(r) {
   if (!r || !PREVIEW_TYPES.has(r.contentType) || typeof r.data !== "string" || !BASE64_RE.test(r.data)) return null;
   return `data:${r.contentType};base64,${r.data}`;
+}
+
+// The server limits names to 120 code points, not UTF-16 units.
+export const archiveNameOk = (name) => name.length > 0 && [...name].length <= 120;
+
+// Text for a refused index write (503 {written:false, reason, zips}).
+export function indexFailureText(body) {
+  const zips = Array.isArray(body?.zips) ? body.zips : [];
+  const failed = zips.filter((z) => z?.ok === false);
+  const reasons = [...new Set(failed.map((z) => String(z.error || "read failed")))];
+  const reason = typeof body?.reason === "string" ? body.reason : "unknown";
+  return `Index not written (${reason}): ${failed.length} of ${zips.length} zips failed` +
+    (reasons.length ? ` (${reasons.join(", ")})` : "") + ". The previous index is kept; retry Re-index.";
+}
+
+const PREVIEW_404_NOTES = { "unknown post": "Unknown post", "not in uploaded zips": "Not in uploaded zips" };
+const PREVIEW_NOTES = { 413: "Too large to preview", 415: "Not a supported image" };
+
+// Placeholder for a failed preview; `final` failures are cached, the rest are requested again later.
+export function previewFailure(err) {
+  if (err?.status === 404) return { note: PREVIEW_404_NOTES[err.body?.error] || "Not found", final: true };
+  if (PREVIEW_NOTES[err?.status]) return { note: PREVIEW_NOTES[err.status], final: true };
+  return { note: "No preview", final: false };
+}
+
+// Map as a small LRU: re-stored keys move to the end, the oldest go past `cap`.
+export function rememberPreview(map, key, value, cap) {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > cap) map.delete(map.keys().next().value);
+}
+
+// Presigned POST body: the policy fields must precede the file.
+export function uploadForm(fields, file) {
+  const form = new FormData();
+  for (const [k, v] of Object.entries(fields)) form.append(k, v);
+  form.append("file", file);
+  return form;
+}
+
+const IMPORT_STATUSES = new Set(["imported", "already", "skipped", "removed", "error"]);
+const transient = (err) => err instanceof TypeError || (Number.isInteger(err?.status) && err.status >= 500);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Imports ids in chunks through post(pending) -> {results}. Ids cut off by the server deadline are
+// retried while each round makes progress. 5xx and network errors retry the same ids (the server
+// import is idempotent); anything else throws at once. Results so far stay in `results`.
+export async function runImport(ids, post, { results = [], size = 10, retries = 2, wait = sleep } = {}) {
+  for (const chunk of chunkIds(ids, size)) {
+    let pending = chunk;
+    while (pending.length) {
+      let out;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          out = await post(pending);
+          break;
+        } catch (err) {
+          if (attempt >= retries || !transient(err)) throw err;
+          await wait(1000 * 2 ** attempt);
+        }
+      }
+      const got = (Array.isArray(out?.results) ? out.results : []).filter(
+        (x) => pending.includes(x?.mediaId) && IMPORT_STATUSES.has(x?.status),
+      );
+      for (const mid of pending) {
+        if (!got.some((x) => x.mediaId === mid)) got.push({ mediaId: mid, status: "error", reason: "no result" });
+      }
+      const late = got.filter((x) => x.status === "error" && x.reason === "deadline");
+      if (late.length === pending.length) {
+        results.push(...late);
+        break;
+      }
+      results.push(...got.filter((x) => !late.includes(x)));
+      pending = late.map((x) => x.mediaId);
+    }
+  }
+  return results;
 }

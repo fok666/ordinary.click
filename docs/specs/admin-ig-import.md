@@ -135,7 +135,7 @@ Archive and zip items are not capped at 50 by a list attribute, so there is no w
 | POST `/archives/<id>/zips` | `{name, size}` | 200 `{zipId, key, url, fields}` (presign, D2) |
 | POST `/archives/<id>/zips/<zipId>/complete` | `{name, size}` | 200 `{zipId, name, size, duplicate}` |
 | POST `/archives/<id>/index` | none | 200 `{written:true, postCount, unresolved, indexedAt, zips:[{zipId, ok:true}], warnings:[]}`; 409 `{error:"archive has no zips"}`; 503 `{written:false, reason:"zip read failed"\|"deadline", zips:[{zipId, ok, error?}]}` |
-| GET `/archives/<id>?status=&q=&offset=&limit=` | query | 200 `{archive:{id,name,zipCount,postCount,indexedAt,counts}, total, offset, posts:[...]}`; 409 (not indexed) |
+| GET `/archives/<id>?status=&q=&offset=&limit=` | query | 200 `{archive:{id,name,zipCount,postCount,indexedAt,counts,unresolved,warnings}, total, offset, posts:[...]}`; 409 (not indexed) |
 | GET `/archives/<id>/media/<mediaId>` | none | 200 `{contentType, data}` (base64); 404 `{error:"unknown post"}`; 404 `{error:"not in uploaded zips"}` (unavailable); 413 `{error:"too large for preview"}`; 415 `{error:"not a supported image"}`; 409 (not indexed) |
 | POST `/archives/<id>/import` | `{mediaIds, tags?, latitude?, longitude?, collectionId?, force?}` | 200 `{results:[{mediaId, status, photoId?, reason?}]}`; 409 (not indexed) |
 | POST `/archives/<id>/state` | `{mediaIds, state}` | 200 `{updated:[mediaId], refused:[{mediaId, reason}]}`; 409 (not indexed) |

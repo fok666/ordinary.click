@@ -457,6 +457,29 @@ test("fetchJSON rejects with the exact message and the numeric status", async ()
   );
 });
 
+test("fetchJSON keeps a JSON error body on err.body and tolerates a non-JSON one", async () => {
+  // GIVEN a route answering 503 with a JSON reason and another answering 502 with an HTML page
+  installFakes({
+    routes: {
+      "/api/a": jsonResponse({ written: false, reason: "deadline" }, 503, "Service Unavailable"),
+      "/api/b": { ok: false, status: 502, statusText: "Bad Gateway", json: async () => { throw new SyntaxError("Unexpected token <"); } },
+    },
+  });
+
+  // WHEN both are fetched
+  // THEN the JSON body lands on err.body and the HTML one leaves err.body unset without a second error
+  await assert.rejects(() => auth.fetchJSON("/api/a"), (err) => {
+    assert.equal(err.status, 503);
+    assert.deepEqual(err.body, { written: false, reason: "deadline" });
+    return true;
+  });
+  await assert.rejects(() => auth.fetchJSON("/api/b"), (err) => {
+    assert.equal(err.message, "502 Bad Gateway");
+    assert.equal(err.body, undefined);
+    return true;
+  });
+});
+
 test("fetchAuthed rejects with the numeric status 401 when the API answers unauthorized", async () => {
   // GIVEN a stored id token and an admin endpoint answering 401 with an empty statusText (HTTP/2)
   installFakes({
