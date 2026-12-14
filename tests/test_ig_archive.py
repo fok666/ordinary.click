@@ -439,6 +439,16 @@ class PostsRecordParserTest(unittest.TestCase):
         self.assertEqual(records, 1)
         self.assertEqual(posts[0]["caption"], "")
 
+    def test_unclosed_cells_close_implicitly(self):
+        # td/tr end tags are optional in HTML: a new td/tr/table end closes the open sibling.
+        rec = posts_record(COVER, caption="Hi", lat="1.5", lng="2.5", created="Jul 4, 2026 9:15 am")
+        rec = rec.replace("</td>", "").replace("</tr>", "").replace("<td", "</td></td><td", 1)
+        posts, _, records, _ = ig_archive.parse_records_html(page(rec))
+        self.assertEqual(records, 1)
+        self.assertEqual((posts[0]["caption"], posts[0]["latitude"], posts[0]["longitude"], posts[0]["takenAt"]),
+                         ("Hi", 1.5, 2.5, "2026-07-04T09:15"))
+        self.assertNotIn("Somewhere", json.dumps(posts))
+
     def test_media_without_id_is_dropped_and_unclosed_record_kept(self):
         rec = posts_record("media/posts/noid.webp", caption="x", children=[(CHILD1, "")])
         posts, dropped, _, _ = ig_archive.parse_records_html(page(rec).rsplit("</div>", 1)[0])

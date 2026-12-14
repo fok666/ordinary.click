@@ -182,7 +182,8 @@ class _BlockParser(html.parser.HTMLParser):
         super().__init__(convert_charrefs=True)
         self.rows_mode = rows
         self.posts, self.dropped, self.records, self.refs = [], 0, 0, 0
-        self.trs, self.tds = [], []  # rows mode: open row cell lists, open cell text buffers
+        self.trs, self.tds = [], []  # rows mode: open rows (level, cells), open cells (level, text)
+        self.tables = 0  # rows mode: table nesting level; td/tr end tags are optional in HTML
         self.block = None  # open block state, or None
         self.depth = 0
         self.divs = []  # capture kind per open div inside the block: "q", "date" or None
@@ -195,7 +196,7 @@ class _BlockParser(html.parser.HTMLParser):
         if self.block is None:
             if tag == "div" and {"pam", "_a6-g"} <= cls:
                 self.block = {"caption": None, "media": [], "q": [], "date": None, "rows": []}
-                self.depth, self.divs, self.trs, self.tds = 1, [], [], []
+                self.depth, self.divs, self.trs, self.tds, self.tables = 1, [], [], [], 0
             return
         b = self.block
         if tag == "div":
@@ -204,10 +205,14 @@ class _BlockParser(html.parser.HTMLParser):
             self.divs.append(kind)
             if kind:
                 self.buf = []
+        elif self.rows_mode and tag == "table":
+            self.tables += 1
         elif self.rows_mode and tag == "tr":
-            self.trs.append([])
+            self._end_cells(True)
+            self.trs.append((self.tables, []))
         elif self.rows_mode and tag == "td":
-            self.tds.append([])
+            self._end_cells(False)
+            self.tds.append((self.tables, []))
         elif tag == "h2" and b["caption"] is None and not self.rows_mode:
             b["caption"], self.in_h2 = [], True
         elif tag == "br" and self.in_h2:
@@ -223,14 +228,10 @@ class _BlockParser(html.parser.HTMLParser):
             return
         if tag == "h2":
             self.in_h2 = False
-        elif tag == "td" and self.tds:
-            text = "".join(self.tds.pop()).strip()
-            if self.trs:
-                self.trs[-1].append(text)
-        elif tag == "tr" and self.trs:
-            cells = self.trs.pop()
-            if len(cells) >= 2:
-                self.block["rows"].append((cells[0], cells[1]))
+        elif self.rows_mode and tag in ("td", "tr", "table"):
+            self._end_cells(tag != "td")
+            if tag == "table":
+                self.tables = max(self.tables - 1, 0)
         elif tag == "div":
             kind = self.divs.pop() if self.divs else None
             if kind and self.buf is not None:
@@ -244,13 +245,24 @@ class _BlockParser(html.parser.HTMLParser):
             if self.depth == 0:
                 self._close()
 
+    def _end_cells(self, row):
+        """Close the open cell (and with row=True the open row) of the current table level."""
+        if self.tds and self.tds[-1][0] == self.tables:
+            text = "".join(self.tds.pop()[1]).strip()
+            if self.trs and self.trs[-1][0] == self.tables:
+                self.trs[-1][1].append(text)
+        if row and self.trs and self.trs[-1][0] == self.tables:
+            cells = self.trs.pop()[1]
+            if len(cells) >= 2:
+                self.block["rows"].append((cells[0], cells[1]))
+
     def handle_data(self, data):
         if self.block is None:
             return
         if self.in_h2:
             self.block["caption"].append(data)
         if self.tds:
-            self.tds[-1].append(data)
+            self.tds[-1][1].append(data)
         if self.buf is not None:
             self.buf.append(data)
 
