@@ -18,7 +18,16 @@ const NINE = [
   { href: "#/map", text: "Map", hidden: false },
 ];
 
-const text = (html) => html.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+// Strip tags until none are left, so a tag split by an inner tag (e.g. "<scr<b>ipt>") cannot survive.
+const stripTags = (s) => {
+  let prev;
+  do {
+    prev = s;
+    s = s.replace(/<[^>]*>/g, "");
+  } while (s !== prev);
+  return s;
+};
+const text = (html) => stripTags(html).replace(/\s+/g, " ").trim();
 
 // Every anchor in the html as {attrs, text}, in document order.
 function anchors(html) {

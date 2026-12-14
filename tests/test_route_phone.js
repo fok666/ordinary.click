@@ -94,6 +94,16 @@ const nearAll = (got, want, msg) => {
 const D = buildRouteData(fixtureF(), CATALOG);
 const cur = (lanes) => lanes[lanes.length - 1];
 
+// Strip tags until none are left, so a tag split by an inner tag (e.g. "<scr<b>ipt>") cannot survive.
+const stripTags = (s) => {
+  let prev;
+  do {
+    prev = s;
+    s = s.replace(/<[^>]*>/g, "");
+  } while (s !== prev);
+  return s;
+};
+
 test("1. phoneColumn gives the 339 px column: heights from the aspect ratio, tops with the mark gaps", () => {
   const snow = cur(restoreLanes(D, SNOW));
   const alps = cur(restoreLanes(D, ALPS));
@@ -260,7 +270,7 @@ test("8. psheetHtml gives the head, prose and forks of the focused photo", () =>
   const html = psheetHtml(G, restoreLanes(G, "/?at=" + hex("b")));
   const first = html.match(/<button type="button" class="chip[^"]*"[^>]*>.*?<\/button>/)[0];
   assert.ok(first.startsWith('<button type="button" class="chip geo"'), first);
-  assert.equal(first.replace(/<[^>]*>/g, ""), "Within 1 km2");
+  assert.equal(stripTags(first), "Within 1 km2");
 });
 
 test("9. psheetHtml adds the earlier chips and caps the forks at six unless more", () => {
