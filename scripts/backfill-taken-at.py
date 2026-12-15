@@ -301,20 +301,23 @@ def run(table, s3, bucket: str, *, apply: bool = False, limit: int | None = None
         if taken and need_date:
             # Only when takenAt is absent or empty; a value stored since the scan wins.
             writes.append(("SET takenAt = :t", "attribute_not_exists(takenAt) OR takenAt = :empty",
-                           {":t": taken, ":empty": ""}, "already"))
+                           {":t": taken, ":empty": ""}, (source, "already")))
         if fixed:
-            writes.append(("SET takenAt = :t", "takenAt = :old", {":t": fixed, ":old": item["takenAt"]}, None))
+            writes.append(("SET takenAt = :t", "takenAt = :old", {":t": fixed, ":old": item["takenAt"]}, ("igfix", None)))
         if gps:
             writes.append(("SET latitude = :lat, longitude = :lon",
                            "attribute_not_exists(latitude) AND attribute_not_exists(longitude)",
-                           {":lat": Decimal(str(round(gps[0], 6))), ":lon": Decimal(str(round(gps[1], 6)))}, None))
-        # lost_key: counter for a write whose condition failed (someone wrote after the scan).
-        for update, condition, values, lost_key in writes:
+                           {":lat": Decimal(str(round(gps[0], 6))), ":lon": Decimal(str(round(gps[1], 6)))}, (geo_source, None)))
+        # lost: (planned counter to undo, counter to credit) when the condition fails because
+        # someone else wrote after the scan read the item; their value stands.
+        for update, condition, values, lost in writes:
             try:
                 if _write(table, sk, update, condition, values) == "ok":
                     stats["updated"] += 1
-                elif lost_key:
-                    stats[lost_key] += 1
+                else:
+                    stats[lost[0]] -= 1
+                    if lost[1]:
+                        stats[lost[1]] += 1
             except Exception as err:  # noqa: BLE001 - one bad write must not stop the run
                 stats["errors"] += 1
                 log(f"error {sk}: update failed: {err}")

@@ -228,7 +228,7 @@ Each photo takes the first date found:
 
 Photos that already have `takenAt` are skipped, and existing values are never overwritten, with one exception: a photo imported from Instagram before the importer converted dates (`PHOTO_TZ`) still holds the export's Pacific value, and is converted once (`igfix` in the summary). Only a value still equal to the export's is touched.
 
-`--geo` also fills `latitude`/`longitude` on photos that have neither: from the original's EXIF GPS, else the matched Instagram post's location. Existing coordinates are never overwritten.
+`--geo` also fills `latitude`/`longitude` on photos that have neither: from the original's EXIF GPS, else the matched Instagram post's location. Existing coordinates are never overwritten, but the script cannot tell a photo that never had a location from one whose location was cleared in `/admin/`: check the `geo_instagram`/`geo_exif` rows of the dry-run report before `--apply`. Run the script in the same zone as `PHOTO_TZ` (the mode line prints the local zone), e.g. `TZ=Europe/Berlin python3 scripts/backfill-taken-at.py ...`.
 
 Behind a TLS-inspecting proxy (e.g. Zscaler), point `AWS_CA_BUNDLE` at a bundle that includes the proxy's root CA.
 

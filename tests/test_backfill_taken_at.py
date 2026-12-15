@@ -191,6 +191,7 @@ class TestRun(unittest.TestCase):
         self.assertEqual(stats["unreadable"], 3)
         self.assertEqual(stats["updated"], 1)  # only G; A was already set by the other writer
         self.assertEqual(stats["already"], 2)  # C from the fixture, plus A from the race
+        self.assertEqual(stats["exif"], 1)  # A moved from exif to already: counted once
 
     def test_empty_stored_taken_at_is_replaced(self):
         items = [{"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "takenAt": ""}]
@@ -567,6 +568,7 @@ class TestGeo(unittest.TestCase):
         table.query = query
         stats, _ = stats_of(table, FakeS3({f"originals/{SK[A]}.jpg": exif_jpeg()}), apply=True, ig_geo=geo)
         self.assertEqual((stats["updated"], stats["errors"], table.item(SK[A])["latitude"]), (0, 0, 9))
+        self.assertEqual(stats["geo_instagram"], 0)  # not reported as filled
 
 
 class TestIgFix(unittest.TestCase):
@@ -618,7 +620,7 @@ class TestIgFix(unittest.TestCase):
         table = FakeTable([self._item(SK[A], "2026-07-23T16:30")],
                           late_writes={SK[A]: "2026-01-01T00:00"})
         stats, _ = stats_of(table, FakeS3({}), apply=True, ig_index=index)
-        self.assertEqual((stats["updated"], stats["errors"]), (0, 0))
+        self.assertEqual((stats["updated"], stats["errors"], stats["igfix"]), (0, 0, 0))
         self.assertEqual(table.item(SK[A])["takenAt"], "2026-01-01T00:00")
 
 
