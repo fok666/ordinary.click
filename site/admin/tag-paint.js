@@ -17,3 +17,20 @@ export const paintTag = async ({ photos, name, add, save, onUpdate } = {}) => {
   }
   return { changed, error: null };
 };
+
+// Sequential approveAiTags PUT per photo (bulk "Approve AI tags"); stops at the first failure.
+export const approveAiPhotos = async ({ photos, approve, onUpdate } = {}) => {
+  let changed = 0;
+  for (const p of photos) {
+    try {
+      const res = await approve(p.id);
+      p.categories = Array.isArray(res?.categories) ? res.categories : p.categories;
+      p.ai_tags = [];
+      changed += 1;
+      onUpdate?.(p);
+    } catch (error) {
+      return { changed, error };
+    }
+  }
+  return { changed, error: null };
+};

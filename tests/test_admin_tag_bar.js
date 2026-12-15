@@ -549,3 +549,135 @@ test("reset hides and empties the bar and forgets the selection", () => {
   assert.equal(bar.innerHTML, "");
   assert.equal(tb.isSelected("p0"), false);
 });
+
+// --- Bulk approve of AI tag suggestions ---------------------------------------------------------
+
+// Like setup(), plus the approve PUT and the post-approve reload.
+const setupApprove = ({ photos, approve, afterApprove = recorder() }) => {
+  const bar = makeEl();
+  const grid = makeEl();
+  const saves = [];
+  const approved = [];
+  const onError = recorder();
+  const onChange = recorder();
+  const tb = createTagBar({
+    bar,
+    grid,
+    esc,
+    savePhotoTags: async (id, categories) => {
+      saves.push({ id, categories });
+      return { categories };
+    },
+    approveAiTags: async (id) => {
+      approved.push(id);
+      return approve ? approve(id) : { categories: [] };
+    },
+    afterApprove,
+    afterWrite: recorder(),
+    onError,
+    onChange,
+  });
+  tb.load(photos, []);
+  const pick = (id, extra = {}) => grid.dispatch("click", { target: selectBox(id), ...extra });
+  const approveBtn = () => bar.dispatch("click", { target: target({ "[data-action]": { dataset: { action: "approve-ai" } } }) });
+  return { bar, tb, saves, approved, onError, afterApprove, pick, approveBtn };
+};
+
+const approveLabel = (bar) => bar.innerHTML.match(/<button type="button" class="ghost sm" data-action="approve-ai">([^<]*)<\/button>/)?.[1] ?? null;
+
+test("the approve button is absent when no selected photo has AI suggestions", () => {
+  const { bar, pick } = setupApprove({ photos: [mk("p1"), mk("p2", [], { ai_tags: [] })] });
+  pick("p1");
+  pick("p2");
+  assert.equal(approveLabel(bar), null);
+});
+
+test("the approve button counts only the selected photos that have AI suggestions", () => {
+  const photos = [mk("p1", [], { ai_tags: ["sky"] }), mk("p2", [], { ai_tags: ["sea", "sand"] }), mk("p3", [], { ai_tags: ["x"] })];
+  const { bar, pick } = setupApprove({ photos });
+  pick("p1");
+  assert.equal(approveLabel(bar), "Approve AI tags (1)");
+  pick("p2");
+  assert.equal(approveLabel(bar), "Approve AI tags (2)");
+  pick("p3", { shiftKey: false });
+  assert.equal(approveLabel(bar), "Approve AI tags (3)");
+});
+
+test("the approve button disappears when the selection is cleared", () => {
+  const { bar, pick, tb } = setupApprove({ photos: [mk("p1", [], { ai_tags: ["sky"] })] });
+  pick("p1");
+  assert.equal(approveLabel(bar), "Approve AI tags (1)");
+  pick("p1");
+  assert.equal(tb.isSelected("p1"), false);
+  assert.equal(approveLabel(bar), null);
+});
+
+test("approve sends one approveAiTags PUT per selected photo with suggestions, in order, then reloads", async () => {
+  const photos = [mk("p1", [], { ai_tags: ["sky"] }), mk("p2"), mk("p3", [], { ai_tags: ["sea"] })];
+  const afterApprove = recorder();
+  const { bar, approved, saves, pick, approveBtn } = setupApprove({
+    photos,
+    approve: async (id) => ({ categories: [id] }),
+    afterApprove,
+  });
+  pick("p1");
+  pick("p2", { shiftKey: true });
+  pick("p3", { shiftKey: true });
+
+  approveBtn();
+  await flush();
+  await flush();
+
+  assert.deepEqual(approved, ["p1", "p3"]);
+  assert.deepEqual(saves, []);
+  assert.equal(afterApprove.calls.length, 1);
+  assert.equal(bar.className, "tag-bar");
+  assert.deepEqual(photos[0].ai_tags, []);
+  assert.deepEqual(photos[0].categories, ["p1"]);
+  assert.deepEqual(photos[2].categories, ["p3"]);
+});
+
+test("approve goes busy while the PUTs are in flight and ignores a second click", async () => {
+  const defs = [];
+  const { bar, approved, pick, approveBtn } = setupApprove({
+    photos: [mk("p1", [], { ai_tags: ["sky"] })],
+    approve: () => new Promise((resolve) => defs.push(resolve)),
+  });
+  pick("p1");
+  approveBtn();
+  await flush();
+  assert.equal(bar.className, "tag-bar busy");
+  approveBtn();
+  await flush();
+  assert.deepEqual(approved, ["p1"]);
+  defs[0]({ categories: ["sky"] });
+  await flush();
+  await flush();
+  assert.equal(bar.className, "tag-bar");
+});
+
+test("a failed approve reports the error once, still reloads after a partial success and keeps the selection", async () => {
+  const err = Object.assign(new Error("500 Internal Server Error"), { status: 500 });
+  const afterApprove = recorder();
+  const { tb, onError, approved, pick, approveBtn } = setupApprove({
+    photos: [mk("p1", [], { ai_tags: ["sky"] }), mk("p2", [], { ai_tags: ["sea"] }), mk("p3", [], { ai_tags: ["sun"] })],
+    approve: async (id) => {
+      if (id === "p2") throw err;
+      return { categories: [id] };
+    },
+    afterApprove,
+  });
+  pick("p1");
+  pick("p2", { shiftKey: true });
+  pick("p3", { shiftKey: true });
+
+  approveBtn();
+  await flush();
+  await flush();
+
+  assert.deepEqual(approved, ["p1", "p2"]);
+  assert.equal(onError.calls.length, 1);
+  assert.equal(onError.calls[0][0], err);
+  assert.equal(afterApprove.calls.length, 1);
+  assert.equal(tb.isSelected("p3"), true);
+});
