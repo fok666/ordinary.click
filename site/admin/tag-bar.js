@@ -1,15 +1,28 @@
 // ordinary.click — #tag-bar controller: palette, selection clicks, painting
 
 import { createSelection } from "./photo-selection.js";
-import { paintTag } from "./tag-paint.js";
+import { approveAiPhotos, paintTag } from "./tag-paint.js";
 import { chipState, countLabel, foldTag, normalizeTagName, paletteNames } from "./tag-rules.js";
 
-export function createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, onError = () => {}, onChange } = {}) {
+export function createTagBar({
+  bar,
+  grid,
+  esc,
+  savePhotoTags,
+  approveAiTags = async () => ({}),
+  afterApprove = async () => {},
+  afterWrite,
+  onError = () => {},
+  onChange,
+} = {}) {
   let photos = [];
   let names = [];
   const selection = createSelection();
   let busy = false;
   let draft = "";
+
+  // Selected photos that still carry AI tag suggestions.
+  const withAi = (sel) => sel.filter((p) => p.ai_tags?.length);
 
   function render() {
     const sel = selection.selected(photos);
@@ -20,11 +33,15 @@ export function createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, onErro
           `<button type="button" class="tag-chip ${chipState(sel, x)}" data-name="${esc(x)}">${esc(x)}</button>`,
       )
       .join("");
+    const aiCount = withAi(sel).length;
+    const approve = aiCount
+      ? `<button type="button" class="ghost sm" data-action="approve-ai">Approve AI tags (${aiCount})</button>`
+      : "";
     bar.className = busy ? "tag-bar busy" : "tag-bar";
     bar.innerHTML =
       `<div class="tag-bar-head"><span class="tag-bar-count">${esc(countLabel(n))}</span>` +
       `<button type="button" class="ghost sm" data-action="select-all">Select all</button>` +
-      `<button type="button" class="ghost sm" data-action="clear-selection">Clear</button></div>` +
+      `<button type="button" class="ghost sm" data-action="clear-selection">Clear</button>${approve}</div>` +
       `<div class="tag-palette${n ? "" : " idle"}">${chips}` +
       `<input type="text" class="tag-new" placeholder="+ new tag" aria-label="New tag" value="${esc(draft)}" /></div>`;
   }
@@ -50,9 +67,33 @@ export function createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, onErro
     if (result.changed > 0) await afterWrite();
   }
 
+  async function approve(list) {
+    busy = true;
+    render();
+    let result = { changed: 0, error: null };
+    try {
+      result = await approveAiPhotos({
+        photos: list,
+        approve: approveAiTags,
+        onUpdate: () => onChange(),
+      });
+      if (result.error) onError(result.error);
+    } finally {
+      busy = false;
+      render();
+      onChange();
+    }
+    if (result.changed > 0) await afterApprove();
+  }
+
   bar.addEventListener("click", (e) => {
     const a = e.target.closest?.("[data-action]");
     if (a) {
+      if (a.dataset.action === "approve-ai") {
+        const list = withAi(selection.selected(photos));
+        if (list.length && !busy) approve(list);
+        return;
+      }
       if (a.dataset.action === "select-all") selection.selectAll(photos);
       else if (a.dataset.action === "clear-selection") selection.clear();
       render();

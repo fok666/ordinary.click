@@ -22,6 +22,7 @@ import { esc, SESSION_EXPIRED, errorText, isUnauthorized, showBanner, clearBanne
 import { createModal } from "./modal.js";
 import { createUploadBatch } from "./upload-batch.js";
 import { createPendingPoller } from "./pending-poll.js";
+import { createUndoToasts } from "./toast.js";
 import { createSelection } from "./photo-selection.js";
 import {
   PAGE_SIZE,
@@ -236,10 +237,16 @@ function photoCardHtml(p) {
     </div>`;
 }
 
+// Items whose delete is still inside the undo window are hidden from every view.
+const shownPhotos = () => photos.filter((p) => !undo.isPending(`photo:${p.id}`));
+const shownCollections = () => collections.filter((c) => !undo.isPending(`collection:${c.id}`));
+const shownTags = () => catalogTags.filter((t) => !undo.isPending(`tag:${t.name}`));
+
 function visiblePhotos() {
-  if (!activeTagFilter) return photos;
+  const base = shownPhotos();
+  if (!activeTagFilter) return base;
   const key = foldTag(activeTagFilter);
-  return photos.filter((p) => (p.tags || p.categories || []).some((t) => foldTag(t) === key));
+  return base.filter((p) => (p.tags || p.categories || []).some((t) => foldTag(t) === key));
 }
 
 function renderFilterBar(shownCount) {
@@ -265,12 +272,13 @@ async function refreshTagsList() {
   try {
     const catalog = await fetchJSON(`/api/catalog?t=${Date.now()}`);
     catalogTags = catalog.tags || [];
-    renderTags(catalogTags);
+    renderTags(shownTags());
   } catch (err) {
     console.error("Failed to refresh tags", err);
   }
 }
 
+const undo = createUndoToasts({ root: $("undo-toasts"), esc, onChange: () => renderViews() });
 const tagBarEl = $("tag-bar");
 const tagBar = tagBarEl
   ? createTagBar({
@@ -279,6 +287,9 @@ const tagBar = tagBarEl
       esc,
       savePhotoTags: (id, categories) =>
         fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { categories })),
+      approveAiTags: (id) =>
+        fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { approveAiTags: true })),
+      afterApprove: () => loadAdminDashboard(),
       afterWrite: async () => {
         if (isLoggedIn()) await refreshTagsList();
       },
@@ -293,8 +304,9 @@ const tagBar = tagBarEl
   : { load() {}, reset() {}, isSelected: () => false };
 
 function renderCollections() {
-  $("collections-list").innerHTML = collections.length
-    ? collections.map((c) => `<div class="collection-row">
+  const list = shownCollections();
+  $("collections-list").innerHTML = list.length
+    ? list.map((c) => `<div class="collection-row">
       <div class="collection-row-main">
         ${c.cover ? `<img class="collection-cover-thumb" src="${esc(c.cover)}" alt="" loading="lazy" />` : `<span class="collection-cover-placeholder" aria-hidden="true"></span>`}
         <div>
@@ -313,6 +325,7 @@ function renderCollections() {
 
 function renderTags(tags) {
   const stored = new Set(photos.flatMap((p) => (p.categories || []).map(foldTag)));
+  $("admin-tag-options").innerHTML = tags.map((t) => `<option value="${esc(t.name)}"></option>`).join("");
   $("tags-list").innerHTML = tags.length
     ? tags.map((t) => stored.has(foldTag(t.name))
       ? `<span class="tag-item"><span class="tag-badge">#${esc(t.name)} (${t.count})</span><button type="button" class="ghost sm" data-action="rename-tag" data-name="${esc(t.name)}">Rename</button><button type="button" class="danger sm" data-action="delete-tag" data-name="${esc(t.name)}">Delete</button></span>`
@@ -338,7 +351,7 @@ function renderUploadCollections() {
   const select = $("upload-collection");
   const remembered = select.value;
   select.innerHTML = `<option value="">(None)</option>` +
-    collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+    shownCollections().map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
   select.value = remembered;
 }
 
@@ -396,18 +409,29 @@ function onAiTagsClick(e) {
 // ---------------------------------------------------------------------------
 let loadedOnce = false;
 
+// Re-renders every list from the loaded data, minus pending deletes.
+function renderViews() {
+  tagBar.load(shownPhotos(), shownTags());
+  renderPhotos();
+  renderCollections();
+  renderUploadCollections();
+  renderTags(shownTags());
+}
+
 export async function loadAdminDashboard() {
   renderAuthNav();
   const loggedIn = isLoggedIn();
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
     activeTagFilter = "";
+    undo.cancelPending(); // sign-out or expiry: a pending DELETE must not fire without a session
     pendingPoller.stop();
     if (helpModal.isOpen) helpModal.close();
     clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
     $("tags-list").innerHTML = "";
+    $("admin-tag-options").innerHTML = "";
     renderFilterBar(0);
     tagBar.reset();
     igArchives = [];
@@ -431,11 +455,7 @@ export async function loadAdminDashboard() {
     if (activeTagFilter && !catalogTags.some((t) => foldTag(t.name) === foldTag(activeTagFilter))) {
       activeTagFilter = "";
     }
-    tagBar.load(photos, catalogTags);
-    renderPhotos();
-    renderCollections();
-    renderUploadCollections();
-    renderTags(catalogTags);
+    renderViews();
     uploadLocationPicker.refreshRecents();
     await loadArchives();
     loadedOnce = true;
@@ -580,19 +600,24 @@ async function saveMeta(e) {
   else showBanner($("meta-error"), `Failed to save metadata: ${errorText(r.error)}`);
 }
 
-// Runs a delete through the busy-button guard; a 401 expires the session, other errors land in #dashboard-error.
-async function runDelete(control, what, path) {
-  if (control.disabled) return;
-  const r = await runBusy(control, "Deleting\u2026", () => fetchAuthed(path, { method: "DELETE" }));
-  if (r.ok) await loadAdminDashboard();
-  else if (isUnauthorized(r.error)) expireSession();
-  else showBanner($("dashboard-error"), `Failed to delete ${what}: ${errorText(r.error)}`);
+// Hides the item now; its DELETE is sent when the undo window closes. A failed DELETE restores the item and shows the error.
+function scheduleDelete(key, label, what, path) {
+  undo.schedule({
+    key,
+    label,
+    commit: async () => {
+      await fetchAuthed(path, { method: "DELETE" });
+      await loadAdminDashboard();
+    },
+    onError: (err) => {
+      if (isUnauthorized(err)) expireSession();
+      else showBanner($("dashboard-error"), `Failed to delete ${what}: ${errorText(err)}`);
+    },
+  });
 }
 
-async function deletePhoto(id, control) {
-  if (control.disabled) return;
-  if (!confirm(`Are you sure you want to delete photo ${id}?`)) return;
-  await runDelete(control, "photo", `/api/admin/photos/${encodeURIComponent(id)}`);
+function deletePhoto(id) {
+  scheduleDelete(`photo:${id}`, `photo ${id.slice(0, 8)}`, "photo", `/api/admin/photos/${encodeURIComponent(id)}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -659,10 +684,9 @@ async function saveCollection(e) {
   else showBanner($("collection-error"), `Failed to save collection: ${errorText(r.error)}`);
 }
 
-async function deleteCollection(id, control) {
-  if (control.disabled) return;
-  if (!confirm("Delete this collection?")) return;
-  await runDelete(control, "collection", `/api/admin/collections/${encodeURIComponent(id)}`);
+function deleteCollection(id) {
+  const c = collections.find((x) => x.id === id);
+  scheduleDelete(`collection:${id}`, `collection ${c?.title || id}`, "collection", `/api/admin/collections/${encodeURIComponent(id)}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -721,11 +745,9 @@ async function submitTagRename(e) {
   else showBanner($("tag-rename-error"), `Failed to rename tag: ${errorText(r.error)}`);
 }
 
-async function deleteTag(name, control) {
+function deleteTag(name) {
   if (!requireSession()) return;
-  if (control.disabled) return;
-  if (!confirm(`Remove tag "${name}" from all photos? (Photos are kept; #hashtags in descriptions stay.)`)) return;
-  await runDelete(control, "tag", `/api/admin/tags/${encodeURIComponent(name)}`);
+  scheduleDelete(`tag:${name}`, `tag "${name}"`, "tag", `/api/admin/tags/${encodeURIComponent(name)}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -1363,15 +1385,15 @@ delegate("auth-nav", {
 });
 delegate("photos-grid", {
   "edit-photo": (d, c) => openMetaModal(d.id, c),
-  "delete-photo": (d, c) => deletePhoto(d.id, c),
+  "delete-photo": (d) => deletePhoto(d.id),
 });
 delegate("collections-list", {
   "edit-collection": (d, c) => openCollectionModal(c, d.id),
-  "delete-collection": (d, c) => deleteCollection(d.id, c),
+  "delete-collection": (d) => deleteCollection(d.id),
 });
 delegate("tags-list", {
   "rename-tag": (d, c) => openTagRename(d.name, c),
-  "delete-tag": (d, c) => deleteTag(d.name, c),
+  "delete-tag": (d) => deleteTag(d.name),
 });
 $("tags-list").addEventListener("click", (e) => {
   if (e.target.closest?.("[data-action]")) return;
