@@ -106,7 +106,8 @@ Instagram archive import (`lambda/api/ig_archive.py`, stdlib only, shared with t
 - `pk="IGZIP" sk="<archiveId>#<zipId>"`: `name`, `size`, `createdAt` (one item per uploaded zip)
 - `pk="IGMEDIA" sk=<igMediaId>`: curation ledger, `state` (`skipped`|`imported`), `photoId`, `archiveId`, `updatedAt`.
   No item means "new"; "removed" is derived (imported, photo since deleted). Kept when an archive is deleted.
-- PHOTO items created by import also carry `igMediaId`, `takenAt` (`YYYY-MM-DDTHH:MM`, no zone),
+- PHOTO items created by import also carry `igMediaId`, `takenAt` (`YYYY-MM-DDTHH:MM`, no zone; the export's
+  US Pacific time converted to `PHOTO_TZ`, Terraform `photo_timezone`, default `Europe/Berlin`),
   `source="instagram"`, `filename="ig-<mediaId>.<ext>"`. Written with `if_not_exists`; only tags merge (`ADD`).
   Dedup across exports is by Instagram media id, not SHA-256.
 

@@ -118,3 +118,9 @@ variable "s3_abort_multipart_days" {
   default     = 7
 }
 
+
+variable "photo_timezone" {
+  description = "IANA zone for capture dates (takenAt). Instagram imports convert the export's US Pacific times to it, matching EXIF local time. Empty keeps them as written."
+  type        = string
+  default     = "Europe/Berlin"
+}

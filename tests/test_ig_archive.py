@@ -10,6 +10,7 @@ import os
 import struct
 import sys
 import unittest
+from unittest import mock
 import zipfile
 import zlib
 
@@ -1008,6 +1009,17 @@ class ImportTest(unittest.TestCase):
         # force does not override a skip.
         self.catalog.media[ID1] = {"state": "skipped"}
         self.assertEqual(self.statuses(self.imp([ID1], force=True)), [(ID1, "skipped", None)])
+
+    def test_photo_tz_converts_pacific_export_time(self):
+        with mock.patch.dict(os.environ, {"PHOTO_TZ": "Europe/Berlin"}):
+            self.assertEqual(self.imp([ID1])[0], 200)
+            self.assertEqual(self.catalog.photos[sha(WEBP)]["takenAt"], "2025-05-25T12:17")  # PDT -> CEST
+            self.assertEqual(ig_archive.local_taken("2025-01-10T20:30"), "2025-01-11T05:30")  # PST -> CET
+            self.assertIsNone(ig_archive.local_taken(None))
+        with mock.patch.dict(os.environ, {"PHOTO_TZ": "Mars/Base"}):
+            self.assertEqual(ig_archive.local_taken("2025-01-10T20:30"), "2025-01-10T20:30")
+        with mock.patch.dict(os.environ, {"PHOTO_TZ": ""}):
+            self.assertEqual(ig_archive.local_taken("2025-01-10T20:30"), "2025-01-10T20:30")
 
     def test_reimport_keeps_curated_scalars_and_merges_tags(self):
         pid = sha(WEBP)

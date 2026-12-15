@@ -25,6 +25,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import struct
@@ -32,6 +33,7 @@ import time
 import unicodedata
 import zipfile
 import zlib
+from zoneinfo import ZoneInfo
 
 LOG = logging.getLogger()
 
@@ -50,6 +52,7 @@ MAX_TAGS = 25
 # Sniffed type -> extension; the same values as handler.CONTENT_TYPE_EXT (checked by a route test).
 IMAGE_EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif"}
 STATUSES = ("all", "new", "imported", "skipped", "removed", "unavailable")
+IG_EXPORT_TZ = "America/Los_Angeles"  # export dates are US Pacific wall time, unlabelled
 PUBLIC_POST_FIELDS = ("mediaId", "caption", "takenAt", "latitude", "longitude", "available")
 
 _HTML_RE = re.compile(r"^(?:[^/]+/)?your_instagram_activity/media/(posts_(\d{1,2})|archived_posts|posts)\.html$")
@@ -879,7 +882,7 @@ def _import_one(store, catalog, archive_id, mid, post, req, now):
         coords = (None, None)
     fields = {"createdAt": int(now()), "filename": f"ig-{mid}.{ext}", "ext": ext, "contentType": ctype,
               "ready": False, "description": post["caption"] or None, "collectionId": req["collectionId"],
-              "latitude": coords[0], "longitude": coords[1], "takenAt": post["takenAt"],
+              "latitude": coords[0], "longitude": coords[1], "takenAt": local_taken(post["takenAt"]),
               "igMediaId": mid, "source": "instagram"}
     fields = {k: v for k, v in fields.items() if v is not None}
     try:
@@ -895,6 +898,19 @@ def _import_one(store, catalog, archive_id, mid, post, req, now):
         LOG.warning("ig import: archive %s media %s write failed (%s)", archive_id, mid, type(exc).__name__)
         return error("write failed")
     return {"mediaId": mid, "status": "imported", "photoId": photo_id}
+
+
+def local_taken(taken):
+    """Export (Pacific) wall time -> wall time in PHOTO_TZ, like EXIF. Unset or unknown zone: as written."""
+    tz = os.environ.get("PHOTO_TZ", "")
+    if not taken or not tz:
+        return taken
+    try:
+        dt = datetime.datetime.fromisoformat(taken).replace(tzinfo=ZoneInfo(IG_EXPORT_TZ))
+        return dt.astimezone(ZoneInfo(tz)).strftime("%Y-%m-%dT%H:%M")
+    except (ValueError, KeyError, OSError) as exc:  # bad zone name or no tzdata: keep the export value
+        LOG.warning("ig import: cannot convert takenAt to %s (%s)", tz, type(exc).__name__)
+        return taken
 
 
 def import_posts(store, catalog, archive_id, body, now, clock=time.monotonic):
