@@ -10,6 +10,10 @@ Sources, first hit wins:
               or that name without the trailing _<mediaId> (the names the old local
               importer used). takenAt there is the post date shown in the export, not the
               capture time; it is the best date Instagram keeps (EXIF is stripped).
+              The export writes those dates in US Pacific wall time (no zone shown;
+              its posting-hour histogram has the overnight gap at 17-21 h), so they are
+              converted to the local zone of the machine running the script, which is
+              what EXIF and camera names use. --ig-tz '' keeps them as written.
 3. filename:  a date in the filename: IMG_YYYYMMDD_HHMMSS-style camera names, or a 13-digit
               epoch-milliseconds name.
 
@@ -35,7 +39,9 @@ import os
 import re
 import sys
 import time
+from datetime import datetime
 from typing import Any, Iterator
+from zoneinfo import ZoneInfo
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # Read before the processor import below, which needs IMAGE_BUCKET set at import time.
@@ -53,6 +59,7 @@ import handler  # noqa: E402  (reuses the processor's EXIF parsing)
 
 REGION = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "eu-west-1"
 IGARCHIVE_PK = "IGARCHIVE"
+IG_EXPORT_TZ = "America/Los_Angeles"
 SOURCES = ("exif", "instagram", "filename")
 COUNTERS = ("scanned", "already", *SOURCES, "missing", "unreadable", "errors", "updated")
 
@@ -83,7 +90,9 @@ def build_ig_index(posts_by_archive: dict[str, list[dict[str, Any]]]) -> tuple[d
     stems dropped because posts disagree on the date."""
     dates: dict[str, set[str]] = {}
     for posts in posts_by_archive.values():
-        for post in posts:
+        for post in posts if isinstance(posts, list) else ():
+            if not isinstance(post, dict):
+                continue
             taken = post.get("takenAt")
             if not isinstance(taken, str) or not _TAKEN_RE.match(taken):
                 continue
@@ -116,6 +125,14 @@ def load_ig_index(table, s3, bucket: str, log=print) -> dict[str, str]:
     return index
 
 
+def to_local(taken: str, source_tz: str) -> str:
+    """Wall time in source_tz -> wall time in this machine's local zone."""
+    if not source_tz:
+        return taken
+    local = datetime.fromisoformat(taken).replace(tzinfo=ZoneInfo(source_tz)).astimezone()
+    return local.strftime("%Y-%m-%dT%H:%M")
+
+
 def taken_from_filename(filename: str, now: float | None = None) -> str | None:
     stem = _stem(filename)
     m = _CAMERA_NAME_RE.search(stem)
@@ -142,7 +159,7 @@ def _taken_from_original(s3, bucket: str, item: dict[str, Any]) -> str | None:
 
 
 def resolve(item: dict[str, Any], s3, bucket: str, ig_index: dict[str, str],
-            log=print) -> tuple[str | None, str | None, bool]:
+            log=print, ig_tz: str = IG_EXPORT_TZ) -> tuple[str | None, str | None, bool]:
     """Returns (takenAt, source, unreadable)."""
     unreadable = False
     try:
@@ -154,7 +171,7 @@ def resolve(item: dict[str, Any], s3, bucket: str, ig_index: dict[str, str],
         log(f"unreadable original {item.get('sk')}: {err}")
     stem = _stem(str(item.get("filename") or ""))
     if stem in ig_index:
-        return ig_index[stem], "instagram", unreadable
+        return to_local(ig_index[stem], ig_tz), "instagram", unreadable
     taken = taken_from_filename(stem)
     if taken:
         return taken, "filename", unreadable
@@ -162,7 +179,8 @@ def resolve(item: dict[str, Any], s3, bucket: str, ig_index: dict[str, str],
 
 
 def run(table, s3, bucket: str, *, apply: bool = False, limit: int | None = None,
-        ig_index: dict[str, str] | None = None, report=None, log=print) -> dict[str, int]:
+        ig_index: dict[str, str] | None = None, ig_tz: str = IG_EXPORT_TZ, report=None,
+        log=print) -> dict[str, int]:
     stats = dict.fromkeys(COUNTERS, 0)
     ig_index = ig_index or {}
     items: Iterator[dict[str, Any]] = _query_all(table, handler.PHOTO_PK)
@@ -175,7 +193,7 @@ def run(table, s3, bucket: str, *, apply: bool = False, limit: int | None = None
         if item.get("takenAt"):
             stats["already"] += 1
             continue
-        taken, source, unreadable = resolve(item, s3, bucket, ig_index, log)
+        taken, source, unreadable = resolve(item, s3, bucket, ig_index, log, ig_tz)
         stats["unreadable"] += unreadable
         if report is not None:
             report.writerow([sk, item.get("filename", ""), source or "", taken or ""])
@@ -212,6 +230,8 @@ def main(argv: list[str] | None = None, table=None, s3=None) -> int:
     parser.add_argument("--apply", action="store_true", help="write takenAt (default: dry run)")
     parser.add_argument("--limit", type=int, default=None, help="examine at most N items")
     parser.add_argument("--no-instagram", action="store_true", help="skip the archive indexes")
+    parser.add_argument("--ig-tz", default=IG_EXPORT_TZ,
+                        help="zone of the Instagram export's dates; '' stores them as written")
     parser.add_argument("--report", help="write a CSV (id, filename, source, takenAt) per photo")
     args = parser.parse_args(argv)
 
@@ -219,6 +239,11 @@ def main(argv: list[str] | None = None, table=None, s3=None) -> int:
         parser.error("--bucket or $IMAGE_BUCKET is required")
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be >= 1")
+    if args.ig_tz:
+        try:
+            ZoneInfo(args.ig_tz)
+        except Exception:  # noqa: BLE001
+            parser.error(f"unknown --ig-tz zone: {args.ig_tz}")
     if table is None:
         if not args.table:
             parser.error("--table or $CATALOG_TABLE is required")
@@ -226,7 +251,9 @@ def main(argv: list[str] | None = None, table=None, s3=None) -> int:
     if s3 is None:
         s3 = boto3.client("s3", region_name=REGION)
 
-    print("mode: " + ("apply" if args.apply else "dry run (no writes)"))
+    print("mode: " + ("apply" if args.apply else "dry run (no writes)")
+          + (f"; instagram dates {args.ig_tz} -> local {datetime.now().astimezone().tzname()}"
+             if args.ig_tz and not args.no_instagram else ""))
     ig_index = {} if args.no_instagram else load_ig_index(table, s3, args.bucket)
     out = open(args.report, "w", newline="") if args.report else None
     try:
@@ -235,7 +262,7 @@ def main(argv: list[str] | None = None, table=None, s3=None) -> int:
             writer = csv.writer(out)
             writer.writerow(["id", "filename", "source", "takenAt"])
         stats = run(table, s3, args.bucket, apply=args.apply, limit=args.limit,
-                    ig_index=ig_index, report=writer, log=print)
+                    ig_index=ig_index, ig_tz=args.ig_tz, report=writer, log=print)
     finally:
         if out:
             out.close()

@@ -346,7 +346,7 @@ class TestSources(unittest.TestCase):
     def test_precedence_and_counts(self):
         index, _ = backfill.build_ig_index({"a1": IG_POSTS})
         table = FakeTable(self._items())
-        stats, _ = stats_of(table, FakeS3(self._objects()), apply=True, ig_index=index)
+        stats, _ = stats_of(table, FakeS3(self._objects()), apply=True, ig_index=index, ig_tz="")
         self.assertEqual((stats["exif"], stats["instagram"], stats["filename"], stats["missing"]),
                          (1, 2, 1, 1))
         self.assertEqual(stats["unreadable"], 1)
@@ -361,7 +361,7 @@ class TestSources(unittest.TestCase):
         import csv
         index, _ = backfill.build_ig_index({"a1": IG_POSTS})
         buf = io.StringIO()
-        stats_of(FakeTable(self._items()), FakeS3(self._objects()), ig_index=index,
+        stats_of(FakeTable(self._items()), FakeS3(self._objects()), ig_index=index, ig_tz="",
                  report=csv.writer(buf))
         rows = list(csv.reader(io.StringIO(buf.getvalue())))
         self.assertEqual([r[2] for r in rows], ["exif", "instagram", "instagram", "filename", ""])
@@ -380,8 +380,8 @@ class TestMainSources(unittest.TestCase):
             path = os.path.join(tmp, "r.csv")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                backfill.main(["--table", "t", "--bucket", "bucket-x", "--report", path],
-                              table=table, s3=s3)
+                backfill.main(["--table", "t", "--bucket", "bucket-x", "--report", path,
+                               "--ig-tz", ""], table=table, s3=s3)
             with open(path) as fh:
                 report = fh.read()
         self.assertIn("instagram=1", buf.getvalue())
@@ -393,6 +393,72 @@ class TestMainSources(unittest.TestCase):
     def test_bucket_default_comes_from_env_not_placeholder(self):
         self.assertEqual(backfill.ENV_BUCKET, os.environ.get("IMAGE_BUCKET"))
         self.assertNotEqual(backfill.ENV_BUCKET, "unused")
+
+
+class TestPrecedenceAndZones(unittest.TestCase):
+    def test_each_source_beats_the_next(self):
+        index = {"17868021987651799": "2026-07-11T13:04", "IMG_20260711_095532": "2026-07-12T00:00"}
+        items = [
+            # EXIF + archive match + camera name: EXIF wins
+            {"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "filename": "17868021987651799.webp"},
+            # archive match + camera name, no EXIF: archive wins
+            {"pk": "PHOTO", "sk": SK[B], "ext": "jpg", "filename": "IMG_20260711_095532.jpg"},
+        ]
+        objects = {f"originals/{SK[A]}.jpg": exif_jpeg("2024:05:06 07:08:09"),
+                   f"originals/{SK[B]}.jpg": exif_jpeg()}
+        table = FakeTable(items)
+        stats_of(table, FakeS3(objects), apply=True, ig_index=index, ig_tz="")
+        self.assertEqual(table.item(SK[A])["takenAt"], "2024-05-06T07:08")
+        self.assertEqual(table.item(SK[B])["takenAt"], "2026-07-12T00:00")
+
+    def test_instagram_dates_converted_from_export_zone(self):
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Berlin"
+        time.tzset()
+        try:
+            # Pacific 16:30 on Jul 23 (PDT, UTC-7) is 01:30 on Jul 24 in Berlin (CEST, UTC+2).
+            self.assertEqual(backfill.to_local("2026-07-23T16:30", "America/Los_Angeles"),
+                             "2026-07-24T01:30")
+            # Winter: PST UTC-8 vs CET UTC+1, 9 hours.
+            self.assertEqual(backfill.to_local("2025-01-10T09:00", "America/Los_Angeles"),
+                             "2025-01-10T18:00")
+            self.assertEqual(backfill.to_local("2025-01-10T09:00", ""), "2025-01-10T09:00")
+            index = {"17868021987651799": "2026-07-23T16:30"}
+            items = [{"pk": "PHOTO", "sk": SK[B], "ext": "jpg", "filename": "17868021987651799.webp"}]
+            table = FakeTable(items)
+            stats_of(table, FakeS3({f"originals/{SK[B]}.jpg": exif_jpeg()}), apply=True,
+                     ig_index=index)
+            self.assertEqual(table.item(SK[B])["takenAt"], "2026-07-24T01:30")
+        finally:
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+
+    def test_epoch_millis_uses_local_zone(self):
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Berlin"
+        time.tzset()
+        try:
+            # 1786268725406 ms = 2026-08-09 09:45:25 UTC = 11:45 CEST
+            self.assertEqual(backfill.taken_from_filename("1786268725406.jpg", now=1797000000.0),
+                             "2026-08-09T11:45")
+        finally:
+            if old is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+
+    def test_malformed_index_entries_are_skipped(self):
+        index, _ = backfill.build_ig_index({"a1": [None, "x", 3, IG_POSTS[1]], "a2": None})
+        self.assertEqual(index["17868021987651799"], "2026-07-11T13:04")
+
+    def test_unknown_ig_tz_is_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            backfill.main(["--table", "t", "--bucket", "b", "--ig-tz", "Mars/Olympus"],
+                          table=FakeTable([]), s3=FakeS3({}))
 
 
 if __name__ == "__main__":

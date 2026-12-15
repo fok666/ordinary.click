@@ -223,7 +223,7 @@ python3 scripts/backfill-taken-at.py --table <catalog-table> --bucket <images-bu
 Each photo takes the first date found:
 
 1. **EXIF** of the original (camera photos).
-2. **Instagram archives** uploaded in `/admin/`: a photo whose filename is a post's media id or media file name (as the old local importer saved them) gets that post's date. This is the posting date shown in the export, not the capture time; Instagram strips EXIF. `--no-instagram` skips this source.
+2. **Instagram archives** uploaded in `/admin/`: a photo whose filename is a post's media id or media file name (as the old local importer saved them) gets that post's date. This is the posting date shown in the export, not the capture time; Instagram strips EXIF. The export shows those dates in US Pacific time, so they are converted to the local time zone of the machine running the script (`--ig-tz ''` keeps them as written). `--no-instagram` skips this source.
 3. **Filename**: camera names such as `IMG_20260711_095532.jpg`, or a 13-digit epoch-milliseconds name (converted in the local time zone of the machine running the script).
 
 Photos that already have `takenAt` are skipped, and existing values are never overwritten. Behind a TLS-inspecting proxy (e.g. Zscaler), point `AWS_CA_BUNDLE` at a bundle that includes the proxy's root CA.
