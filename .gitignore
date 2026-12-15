@@ -38,6 +38,7 @@ terraform.rc
 
 # Lambda build artifacts
 terraform/build/
+__pycache__/
 lambda/**/__pycache__/
 lambda/**/*.pyc
 
