@@ -84,15 +84,24 @@ class FakeTable:
 
     def update_item(self, Key, UpdateExpression, ConditionExpression, ExpressionAttributeValues):
         assert Key["pk"] == "PHOTO"
-        assert UpdateExpression == "SET takenAt = :t", UpdateExpression
-        assert ConditionExpression == "attribute_not_exists(takenAt) OR takenAt = :empty"
-        sk = Key["sk"]
-        self.updates.append((sk, dict(ExpressionAttributeValues)))
+        sk, v = Key["sk"], ExpressionAttributeValues
+        self.updates.append((sk, dict(v)))
         if sk in self.fail_update_for:
             raise RuntimeError("ProvisionedThroughputExceededException")
         item = next(i for i in self.order if i["sk"] == sk)
-        if item.get("takenAt", "") == "" or "takenAt" not in item:
-            item["takenAt"] = ExpressionAttributeValues[":t"]
+        form = (UpdateExpression, ConditionExpression)
+        if form == ("SET takenAt = :t", "attribute_not_exists(takenAt) OR takenAt = :empty"):
+            ok, new = item.get("takenAt", "") == "", {"takenAt": v[":t"]}
+        elif form == ("SET takenAt = :t", "takenAt = :old"):
+            ok, new = item.get("takenAt") == v[":old"], {"takenAt": v[":t"]}
+        elif form == ("SET latitude = :lat, longitude = :lon",
+                      "attribute_not_exists(latitude) AND attribute_not_exists(longitude)"):
+            ok, new = "latitude" not in item and "longitude" not in item, {"latitude": v[":lat"],
+                                                                           "longitude": v[":lon"]}
+        else:
+            raise AssertionError(form)
+        if ok:
+            item.update(new)
             return
         raise ClientError({"Error": {"Code": "ConditionalCheckFailedException",
                                      "Message": "The conditional request failed"}}, "UpdateItem")
@@ -150,9 +159,9 @@ class TestRun(unittest.TestCase):
         items, objects = fixture()
         table, s3 = FakeTable(items), FakeS3(objects)
         stats, _ = stats_of(table, s3)
-        self.assertEqual(stats, {"scanned": 7, "already": 1, "exif": 2, "instagram": 0,
-                                 "filename": 0, "missing": 4, "unreadable": 3,
-                                 "errors": 0, "updated": 0})
+        self.assertEqual(stats, {"scanned": 7, "already": 1, "igfix": 0, "exif": 2, "instagram": 0,
+                                 "filename": 0, "missing": 4, "unreadable": 3, "geo_exif": 0,
+                                 "geo_instagram": 0, "geo_missing": 0, "errors": 0, "updated": 0})
         self.assertEqual(table.updates, [])
         self.assertNotIn("takenAt", table.item(SK[A]))
 
@@ -365,7 +374,7 @@ class TestSources(unittest.TestCase):
                  report=csv.writer(buf))
         rows = list(csv.reader(io.StringIO(buf.getvalue())))
         self.assertEqual([r[2] for r in rows], ["exif", "instagram", "instagram", "filename", ""])
-        self.assertEqual(rows[1][1:], ["17868021987651799.webp", "instagram", "2026-07-11T13:04"])
+        self.assertEqual(rows[1][1:], ["17868021987651799.webp", "instagram", "2026-07-11T13:04", "", "", ""])
 
 
 class TestMainSources(unittest.TestCase):
@@ -459,6 +468,158 @@ class TestPrecedenceAndZones(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             backfill.main(["--table", "t", "--bucket", "b", "--ig-tz", "Mars/Olympus"],
                           table=FakeTable([]), s3=FakeS3({}))
+
+
+def gps_jpeg(lat=(46, 30, 0), lon=(7, 57, 36)) -> bytes:
+    img = Image.new("RGB", (40, 40), color="white")
+    exif = img.getexif()
+    gps = exif.get_ifd(0x8825)
+    gps.update({1: "N", 2: lat, 3: "E", 4: lon})
+    out = io.BytesIO()
+    img.save(out, format="JPEG", exif=exif)
+    return out.getvalue()
+
+
+GEO_POSTS = [
+    {"mediaId": "17868021987651799", "takenAt": "2026-07-11T13:04", "latitude": 46.5197,
+     "longitude": 7.9597, "src": "media/posts/202607/17868021987651799.webp"},
+    {"mediaId": "18000000000000001", "takenAt": "2026-07-11T13:04", "latitude": 0, "longitude": 0,
+     "src": "media/posts/202607/18000000000000001.webp"},
+    {"mediaId": "18000000000000002", "takenAt": "2026-07-11T13:04", "latitude": 1.0, "longitude": 2.0,
+     "src": "media/posts/202607/18000000000000002.webp"},
+]
+
+
+class TestGeo(unittest.TestCase):
+    def test_build_ig_geo_drops_null_island_and_conflicts(self):
+        other = dict(GEO_POSTS[2], latitude=3.0)
+        geo, ambiguous = backfill.build_ig_geo({"a1": GEO_POSTS, "a2": [other, None]})
+        self.assertEqual(geo["17868021987651799"], (46.5197, 7.9597))
+        self.assertNotIn("18000000000000001", geo)  # 0,0 is no location
+        self.assertNotIn("18000000000000002", geo)
+        self.assertEqual(ambiguous, 1)
+
+    def test_geo_fills_only_photos_without_coordinates(self):
+        geo, _ = backfill.build_ig_geo({"a1": GEO_POSTS})
+        items = [
+            # dated, no geo, archive match by filename
+            {"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "takenAt": "2020-01-01T00:00",
+             "filename": "17868021987651799.webp"},
+            # EXIF GPS beats the archive
+            {"pk": "PHOTO", "sk": SK[B], "ext": "jpg", "takenAt": "2020-01-01T00:00",
+             "filename": "17868021987651799.webp"},
+            # has coordinates: untouched, original not read
+            {"pk": "PHOTO", "sk": SK[C], "ext": "jpg", "takenAt": "2020-01-01T00:00",
+             "latitude": 1, "longitude": 2, "filename": "17868021987651799.webp"},
+            # IG import keyed by igMediaId
+            {"pk": "PHOTO", "sk": SK[D], "ext": "jpg", "takenAt": "2020-01-01T00:00",
+             "igMediaId": "17868021987651799", "filename": "ig-17868021987651799.jpg"},
+            # nothing to go on
+            {"pk": "PHOTO", "sk": SK[E], "ext": "jpg", "takenAt": "2020-01-01T00:00", "filename": "x.jpg"},
+        ]
+        objects = {f"originals/{SK[A]}.jpg": exif_jpeg(), f"originals/{SK[B]}.jpg": gps_jpeg(),
+                   f"originals/{SK[D]}.jpg": exif_jpeg(), f"originals/{SK[E]}.jpg": exif_jpeg()}
+        table, s3 = FakeTable(items), FakeS3(objects)
+        stats, _ = stats_of(table, s3, apply=True, ig_geo=geo)
+        self.assertEqual((stats["geo_exif"], stats["geo_instagram"], stats["geo_missing"],
+                          stats["updated"]), (1, 2, 1, 3))
+        self.assertEqual(table.item(SK[A])["latitude"], backfill.Decimal("46.5197"))
+        self.assertEqual(table.item(SK[B])["latitude"], backfill.Decimal("46.5"))
+        self.assertEqual(table.item(SK[B])["longitude"], backfill.Decimal("7.96"))
+        self.assertEqual(table.item(SK[C])["latitude"], 1)
+        self.assertEqual(table.item(SK[D])["longitude"], backfill.Decimal("7.9597"))
+        self.assertNotIn("latitude", table.item(SK[E]))
+        self.assertNotIn(f"originals/{SK[C]}.jpg", s3.keys)
+        self.assertTrue(all(i["takenAt"] == "2020-01-01T00:00" for i in table.order))
+
+    def test_geo_off_by_default(self):
+        geo_items = [{"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "takenAt": "2020-01-01T00:00",
+                      "filename": "17868021987651799.webp"}]
+        table, s3 = FakeTable(geo_items), FakeS3({})
+        stats, _ = stats_of(table, s3, apply=True)
+        self.assertEqual((stats["already"], stats["updated"], s3.keys), (1, 0, []))
+
+    def test_geo_flag_in_main(self):
+        import json
+        items = [{"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "takenAt": "2020-01-01T00:00",
+                  "filename": "17868021987651799.webp"}]
+        table = FakeTable(items, archives=[{"pk": "IGARCHIVE", "sk": "a1"}])
+        s3 = FakeS3({f"originals/{SK[A]}.jpg": exif_jpeg(),
+                     "archives/a1/index.json": json.dumps({"posts": GEO_POSTS}).encode()})
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            backfill.main(["--table", "t", "--bucket", "bucket-x", "--geo", "--apply"], table=table, s3=s3)
+        self.assertIn("geo_instagram=1", buf.getvalue())
+        self.assertIn("geo filled: 1, still without: 0", buf.getvalue())
+        self.assertEqual(table.item(SK[A])["latitude"], backfill.Decimal("46.5197"))
+
+    def test_geo_write_lost_to_concurrent_writer_keeps_theirs(self):
+        geo, _ = backfill.build_ig_geo({"a1": GEO_POSTS})
+        items = [{"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "takenAt": "2020-01-01T00:00",
+                  "filename": "17868021987651799.webp"}]
+        table = FakeTable(items)
+        real_query = table.query
+
+        def query(**kw):  # another writer sets coordinates right after the scan read the item
+            resp = real_query(**kw)
+            table.item(SK[A])["latitude"] = 9
+            return resp
+        table.query = query
+        stats, _ = stats_of(table, FakeS3({f"originals/{SK[A]}.jpg": exif_jpeg()}), apply=True, ig_geo=geo)
+        self.assertEqual((stats["updated"], stats["errors"], table.item(SK[A])["latitude"]), (0, 0, 9))
+
+
+class TestIgFix(unittest.TestCase):
+    MID = "17868021987651799"
+
+    def _item(self, sk, taken, **kw):
+        return dict({"pk": "PHOTO", "sk": sk, "ext": "jpg", "takenAt": taken, "source": "instagram",
+                     "igMediaId": self.MID, "filename": f"ig-{self.MID}.jpg"}, **kw)
+
+    def setUp(self):
+        self.old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Berlin"
+        time.tzset()
+
+    def tearDown(self):
+        if self.old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = self.old_tz
+        time.tzset()
+
+    def test_pacific_import_converted_once(self):
+        index = {self.MID: "2026-07-23T16:30"}
+        items = [self._item(SK[A], "2026-07-23T16:30"),                      # Pacific: fix
+                 self._item(SK[B], "2026-07-24T01:30"),                      # already local
+                 self._item(SK[C], "2026-07-23T16:30", source=None),         # not an import
+                 self._item(SK[D], "2026-07-23T16:30", igMediaId="999999999999999")]  # no post
+        table, s3 = FakeTable(items), FakeS3({})
+        stats, _ = stats_of(table, s3, apply=True, ig_index=index)
+        self.assertEqual((stats["igfix"], stats["already"], stats["updated"]), (1, 3, 1))
+        self.assertEqual(table.item(SK[A])["takenAt"], "2026-07-24T01:30")
+        self.assertEqual([i["takenAt"] for i in table.order[1:]],
+                         ["2026-07-24T01:30", "2026-07-23T16:30", "2026-07-23T16:30"])
+        self.assertEqual(s3.keys, [])  # no original read for a date fix
+        # Rerun: the converted value no longer equals the export value.
+        stats, _ = stats_of(table, s3, apply=True, ig_index=index)
+        self.assertEqual((stats["igfix"], stats["updated"]), (0, 0))
+
+    def test_no_fix_when_tz_disabled_or_dry_run(self):
+        index = {self.MID: "2026-07-23T16:30"}
+        table = FakeTable([self._item(SK[A], "2026-07-23T16:30")])
+        stats, _ = stats_of(table, FakeS3({}), apply=True, ig_index=index, ig_tz="")
+        self.assertEqual((stats["igfix"], stats["already"]), (0, 1))
+        stats, _ = stats_of(table, FakeS3({}), ig_index=index)
+        self.assertEqual((stats["igfix"], stats["updated"], table.updates), (1, 0, []))
+
+    def test_fix_lost_to_concurrent_edit(self):
+        index = {self.MID: "2026-07-23T16:30"}
+        table = FakeTable([self._item(SK[A], "2026-07-23T16:30")],
+                          late_writes={SK[A]: "2026-01-01T00:00"})
+        stats, _ = stats_of(table, FakeS3({}), apply=True, ig_index=index)
+        self.assertEqual((stats["updated"], stats["errors"]), (0, 0))
+        self.assertEqual(table.item(SK[A])["takenAt"], "2026-01-01T00:00")
 
 
 if __name__ == "__main__":
