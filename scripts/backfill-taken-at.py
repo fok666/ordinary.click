@@ -9,8 +9,9 @@ credentials after the processor change is deployed:
     python3 scripts/backfill-taken-at.py --table <catalog-table> --bucket <images-bucket> --apply
 
 --table and --bucket default to $CATALOG_TABLE and $IMAGE_BUCKET. Items that
-already carry takenAt are skipped. Writes use if_not_exists, so a value stored
-in the meantime (Instagram import, processor) is never overwritten.
+already carry a non-empty takenAt are skipped. Writes are conditional on takenAt being
+absent or empty, so a value stored in the meantime (Instagram import, processor) is never
+overwritten.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "lambda", "processor"))
 
 import boto3  # noqa: E402
 from boto3.dynamodb.conditions import Key  # noqa: E402
+from botocore.exceptions import ClientError  # noqa: E402
 from PIL import Image  # noqa: E402
 
 import handler  # noqa: E402  (reuses the processor's EXIF parsing)
@@ -83,13 +85,20 @@ def run(table, s3, bucket: str, *, apply: bool = False, limit: int | None = None
         if not apply:
             continue
         try:
+            # Only write when takenAt is absent or empty; a value stored since the scan wins.
             table.update_item(
                 Key={"pk": handler.PHOTO_PK, "sk": sk},
-                UpdateExpression="SET takenAt = if_not_exists(takenAt, :t)",
-                ExpressionAttributeValues={":t": taken},
+                UpdateExpression="SET takenAt = :t",
+                ConditionExpression="attribute_not_exists(takenAt) OR takenAt = :empty",
+                ExpressionAttributeValues={":t": taken, ":empty": ""},
             )
             stats["updated"] += 1
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:  # noqa: BLE001 - one bad write must not stop the run
+            if isinstance(err, ClientError) and (
+                err.response.get("Error", {}).get("Code") == "ConditionalCheckFailedException"
+            ):
+                stats["already"] += 1  # set by someone else after the scan read the item
+                continue
             stats["errors"] += 1
             log(f"error {sk}: update failed: {err}")
     return stats

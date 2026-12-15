@@ -23,6 +23,7 @@ os.environ.pop("AWS_PROFILE", None)
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 
+from botocore.exceptions import ClientError
 from PIL import Image
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,12 +47,17 @@ def exif_jpeg(original: str | None = None) -> bytes:
 
 
 class FakeTable:
-    """Paginated query; update_item applies if_not_exists for takenAt only."""
+    """Paginated query; update_item enforces the script's write condition.
 
-    def __init__(self, items, page_size=2, fail_update_for=()):
+    late_writes maps sk -> takenAt. That value lands in the table right after the
+    scan has read the item (the item copy handed out by query() has no takenAt).
+    """
+
+    def __init__(self, items, page_size=2, fail_update_for=(), late_writes=None):
         self.order = [dict(i) for i in items]
         self.page_size = page_size
         self.fail_update_for = set(fail_update_for)
+        self.late_writes = dict(late_writes or {})
         self.query_calls = 0
         self.updates = []
 
@@ -63,20 +69,27 @@ class FakeTable:
             start = [i["sk"] for i in self.order].index(ExclusiveStartKey["sk"]) + 1
         page = self.order[start:start + self.page_size]
         resp = {"Items": [dict(i) for i in page]}
+        for i in page:
+            if i["sk"] in self.late_writes:
+                i["takenAt"] = self.late_writes.pop(i["sk"])
         if start + self.page_size < len(self.order) and page:
             resp["LastEvaluatedKey"] = {"pk": "PHOTO", "sk": page[-1]["sk"]}
         return resp
 
-    def update_item(self, Key, UpdateExpression, ExpressionAttributeValues):
+    def update_item(self, Key, UpdateExpression, ConditionExpression, ExpressionAttributeValues):
         assert Key["pk"] == "PHOTO"
-        assert UpdateExpression == "SET takenAt = if_not_exists(takenAt, :t)", UpdateExpression
+        assert UpdateExpression == "SET takenAt = :t", UpdateExpression
+        assert ConditionExpression == "attribute_not_exists(takenAt) OR takenAt = :empty"
         sk = Key["sk"]
         self.updates.append((sk, dict(ExpressionAttributeValues)))
         if sk in self.fail_update_for:
             raise RuntimeError("ProvisionedThroughputExceededException")
         item = next(i for i in self.order if i["sk"] == sk)
-        if "takenAt" not in item:
+        if item.get("takenAt", "") == "" or "takenAt" not in item:
             item["takenAt"] = ExpressionAttributeValues[":t"]
+            return
+        raise ClientError({"Error": {"Code": "ConditionalCheckFailedException",
+                                     "Message": "The conditional request failed"}}, "UpdateItem")
 
     def item(self, sk):
         return next(i for i in self.order if i["sk"] == sk)
@@ -143,7 +156,7 @@ class TestRun(unittest.TestCase):
         self.assertNotIn(f"originals/{SK[C]}.jpg", s3.keys)
         self.assertIn(f"originals/{SK[A]}.jpg", s3.keys)
 
-    def test_apply_writes_with_if_not_exists(self):
+    def test_apply_writes_taken_at(self):
         items, objects = fixture()
         table = FakeTable(items)
         stats, _ = stats_of(table, FakeS3(objects), apply=True)
@@ -155,10 +168,21 @@ class TestRun(unittest.TestCase):
 
     def test_apply_does_not_overwrite_value_stored_meanwhile(self):
         items, objects = fixture()
-        table = FakeTable(items)
-        table.item(SK[A])["takenAt"] = "2019-09-09T09:09"  # appeared after the scan started
-        stats_of(table, FakeS3(objects), apply=True)
+        # The scan reads A without takenAt; another writer sets it before update_item runs.
+        table = FakeTable(items, late_writes={SK[A]: "2019-09-09T09:09"})
+        stats, _ = stats_of(table, FakeS3(objects), apply=True)
         self.assertEqual(table.item(SK[A])["takenAt"], "2019-09-09T09:09")
+        self.assertEqual(stats["errors"], 3)
+        self.assertEqual(stats["updated"], 1)  # only G; A was already set by the other writer
+        self.assertEqual(stats["already"], 2)  # C from the fixture, plus A from the race
+
+    def test_empty_stored_taken_at_is_replaced(self):
+        items = [{"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "takenAt": ""}]
+        objects = {f"originals/{SK[A]}.jpg": exif_jpeg("2024:05:06 07:08:09")}
+        table = FakeTable(items)
+        stats, _ = stats_of(table, FakeS3(objects), apply=True)
+        self.assertEqual(stats["updated"], 1)
+        self.assertEqual(table.item(SK[A])["takenAt"], "2024-05-06T07:08")
 
     def test_pagination_scans_every_item(self):
         items, objects = fixture()
