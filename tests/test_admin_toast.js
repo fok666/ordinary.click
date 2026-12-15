@@ -235,3 +235,85 @@ test("a click that is not on an Undo control is ignored", () => {
   root.dispatch("click", { closest: () => null });
   assert.equal(undo.isPending("photo:a"), true);
 });
+
+test("cancelPending clears every waiting timer, sends nothing and empties the toasts", async () => {
+  const { root, t, undo, changes } = setup();
+  let sent = 0;
+  for (const key of ["photo:a", "tag:b"]) {
+    undo.schedule({ key, label: key, commit: async () => void sent++, onError() {} });
+  }
+  const before = changes.length;
+
+  undo.cancelPending();
+  for (const timer of t.timers) timer.fn(); // stale timers after cancel
+  await flush();
+
+  assert.equal(sent, 0);
+  assert.equal(undo.isPending("photo:a"), false);
+  assert.equal(undo.isPending("tag:b"), false);
+  assert.equal(root.innerHTML, "");
+  assert.ok(changes.length > before);
+});
+
+test("cancelPending leaves an in-flight DELETE alone and reports its error as before", async () => {
+  const { root, t, undo } = setup();
+  const d = deferred();
+  const reported = [];
+  undo.schedule({ key: "photo:a", label: "a", commit: () => d.promise, onError: (e) => reported.push(e) });
+  undo.schedule({ key: "photo:b", label: "b", commit: async () => {}, onError() {} });
+  t.timers[0].fn(); // photo:a is now sending
+  undo.cancelPending();
+
+  assert.equal(undo.isPending("photo:a"), true);
+  assert.equal(undo.isPending("photo:b"), false);
+  assert.ok(!root.innerHTML.includes("Undo"));
+  d.reject(new Error("boom"));
+  await flush();
+  assert.equal(undo.isPending("photo:a"), false);
+  assert.equal(reported.length, 1);
+});
+
+test("cancelPending with nothing pending does not re-render", () => {
+  const { undo, changes } = setup();
+  undo.cancelPending();
+  assert.equal(changes.length, 0);
+});
+
+// A root that can focus its Undo buttons, so focus handling is observable.
+const makeFocusRoot = () => {
+  const root = makeRoot();
+  root.focused = null;
+  root.querySelector = (sel) => {
+    const m = /^\[data-undo-id="(\d+)"\]$/.exec(sel);
+    if (!m || !new RegExp(`data-undo-id="${m[1]}"`).test(root.innerHTML)) return null;
+    return { focus: () => (root.focused = m[1]) };
+  };
+  return root;
+};
+
+test("scheduling moves focus to the new Undo button", () => {
+  const root = makeFocusRoot();
+  const t = makeTimers();
+  const undo = createUndoToasts({ root, setTimer: t.setTimer, clearTimer: t.clearTimer, focusedUndoId: () => null });
+  undo.schedule({ key: "photo:a", label: "a", commit: async () => {}, onError() {} });
+  assert.equal(root.focused, "1");
+  undo.schedule({ key: "photo:b", label: "b", commit: async () => {}, onError() {} });
+  assert.equal(root.focused, "2");
+});
+
+test("an unrelated toast expiring keeps focus on the Undo button the user is on", async () => {
+  const root = makeFocusRoot();
+  const t = makeTimers();
+  let focusedId = null;
+  const undo = createUndoToasts({ root, setTimer: t.setTimer, clearTimer: t.clearTimer, focusedUndoId: () => focusedId });
+  undo.schedule({ key: "photo:a", label: "a", commit: async () => {}, onError() {} }); // id 1
+  undo.schedule({ key: "photo:b", label: "b", commit: async () => {}, onError() {} }); // id 2, focused
+  focusedId = "2";
+  root.focused = "2";
+
+  t.timers[0].fn(); // id 1 expires and its DELETE is sent; the view re-renders
+  await flush();
+
+  assert.equal(undo.isPending("photo:a"), false);
+  assert.equal(root.focused, "2");
+});

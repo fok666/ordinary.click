@@ -12,11 +12,13 @@ export function createUndoToasts({
   ms = UNDO_MS,
   setTimer = (fn, delay) => globalThis.setTimeout(fn, delay),
   clearTimer = (id) => globalThis.clearTimeout(id),
+  focusedUndoId = () => globalThis.document?.activeElement?.dataset?.undoId ?? null,
 } = {}) {
   const entries = new Map(); // id -> { key, label, commit, onError, timer, sending }
   let nextId = 1;
 
-  function render() {
+  // Re-renders the toasts. Keyboard focus on an Undo button (or the one named by focusId) survives the rewrite.
+  function render(focusId = focusedUndoId()) {
     root.innerHTML = [...entries.entries()]
       .map(
         ([id, e]) =>
@@ -25,6 +27,7 @@ export function createUndoToasts({
           `</div>`,
       )
       .join("");
+    if (focusId != null) root.querySelector?.(`[data-undo-id="${focusId}"]`)?.focus?.();
   }
 
   function forget(id) {
@@ -69,11 +72,24 @@ export function createUndoToasts({
       const entry = { key, label, commit, onError, timer: null, sending: false };
       entry.timer = setTimer(() => fire(id), ms);
       entries.set(id, entry);
-      render();
+      render(String(id)); // focus moves to the new Undo button so keyboard users can reach it
       onChange();
       return true;
     },
     undo,
+    // Drops every delete whose DELETE has not been sent (sign-out, session expiry): nothing fires without a session.
+    cancelPending() {
+      let dropped = false;
+      for (const [id, e] of [...entries.entries()]) {
+        if (e.sending) continue;
+        clearTimer(e.timer);
+        entries.delete(id);
+        dropped = true;
+      }
+      if (!dropped) return;
+      render();
+      onChange();
+    },
     isPending(key) {
       return [...entries.values()].some((e) => e.key === key);
     },

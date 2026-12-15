@@ -424,6 +424,7 @@ export async function loadAdminDashboard() {
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
     activeTagFilter = "";
+    undo.cancelPending(); // sign-out or expiry: a pending DELETE must not fire without a session
     pendingPoller.stop();
     if (helpModal.isOpen) helpModal.close();
     clearUploadMeta();

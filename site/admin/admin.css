@@ -1005,9 +1005,6 @@ button:disabled {
   gap: 0.5rem;
   z-index: 1000;
 }
-.undo-toasts:empty {
-  display: none;
-}
 .undo-toast {
   display: flex;
   align-items: center;

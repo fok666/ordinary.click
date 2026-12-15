@@ -1494,6 +1494,35 @@ test("admin-dashboard #21: undoing a photo delete restores the card, refetches n
 // ---------------------------------------------------------------------------
 // Collections
 // ---------------------------------------------------------------------------
+test("admin-dashboard #73: signing out with a delete pending cancels it: no DELETE and no failure banner", async () => {
+  // GIVEN a failed photo whose delete waits in the undo window, on a dev-mode server
+  const server = makeServer({
+    photos: [photo(ID_A, { ready: false, processingError: "cannot identify image file" })],
+  });
+  await bootSignedIn(server, {
+    "GET /api/config": jsonResponse({ devMode: true, cognito: { domain: "localhost:8000", clientId: "mock-local-client" } }),
+    [`DELETE /api/admin/photos/${ID_A}`]: () => {
+      server.photos = [];
+      return noContent();
+    },
+  });
+  el("photos-grid").dispatch("click", {
+    target: controlFromTag("button", { "data-action": "delete-photo", "data-id": ID_A }),
+  });
+  await settle();
+  assert.match(el("undo-toasts").innerHTML, /Deleted photo /);
+
+  // WHEN the owner signs out and the undo window then closes
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+  await closeUndoWindows();
+
+  // THEN no DELETE went out, no "Failed to delete" banner appears and the toast is gone
+  assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 0);
+  assert.ok(!el("dashboard-error").innerHTML.includes("Failed to delete"));
+  assert.equal(el("undo-toasts").innerHTML, "");
+});
+
 test("admin-dashboard #15: creating a collection POSTs the title and description", async () => {
   // GIVEN a signed-in dashboard with no collections whose server accepts a new one
   const server = makeServer();
