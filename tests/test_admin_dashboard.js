@@ -284,6 +284,8 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("collections-list", { html: "Loading collections…" });
   add("tags-list", { html: "Loading tags…" });
   add("photos-filter-bar", { hidden: true });
+  add("undo-toasts");
+  add("admin-tag-options");
   // #tag-bar starts visible, opposite to the signed-out state the dashboard must set.
   if (tagBar) {
     add("tag-bar", { hidden: false });
@@ -370,6 +372,7 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
     session: fakeStorage(),
     alertCalls: [],
     confirmCalls: [],
+    undoWindows: [], // 5 s undo timers, held until a test closes them
     assignCalls: [],
     els: buildDom(signedIn, { tagBar }),
     windowListeners: {},
@@ -423,6 +426,11 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
   setGlobal("window", win);
   const currentEnv = env;
   setGlobal("setTimeout", (fn, ms, ...args) => {
+    if (ms === 5000) {
+      const handle = { undo: true };
+      currentEnv.undoWindows.push({ handle, fn: () => fn(...args) });
+      return handle;
+    }
     const id = REAL_SET_TIMEOUT(() => {
       currentEnv.timers.delete(id);
       fn(...args);
@@ -431,6 +439,10 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
     return id;
   });
   setGlobal("clearTimeout", (id) => {
+    if (id?.undo) {
+      currentEnv.undoWindows = currentEnv.undoWindows.filter((w) => w.handle !== id);
+      return;
+    }
     currentEnv.timers.delete(id);
     REAL_CLEAR_TIMEOUT(id);
   });
@@ -445,6 +457,21 @@ async function settle() {
     idle = env.pending === 0 && env.calls.length === last ? idle + 1 : 0;
     last = env.calls.length;
   }
+}
+
+// Runs each held undo window (its commit: the DELETE, if still pending) and lets the requests settle.
+async function closeUndoWindows() {
+  while (env.undoWindows.length) {
+    env.undoWindows.shift().fn();
+    await settle();
+  }
+}
+
+const undoToastId = () => /data-undo-id="(\d+)"/.exec(el("undo-toasts").innerHTML)?.[1];
+function clickUndo(id = undoToastId()) {
+  el("undo-toasts").dispatch("click", {
+    target: { closest: (sel) => (sel === "[data-undo-id]" ? { dataset: { undoId: id } } : null) },
+  });
 }
 
 // Imports a fresh admin.js instance (unique query) against the installed fakes.
@@ -1405,8 +1432,8 @@ test("admin-dashboard #20: removing a chip drops that stored category from the s
 // ---------------------------------------------------------------------------
 // Deleting photos
 // ---------------------------------------------------------------------------
-test("admin-dashboard #14: deleting a failed photo sends DELETE and refreshes the grid", async () => {
-  // GIVEN a failed (ready:false) photo in the grid and a confirm that accepts
+test("admin-dashboard #14: deleting a failed photo hides it at once and sends DELETE only when the undo window closes", async () => {
+  // GIVEN a failed (ready:false) photo in the grid
   const server = makeServer({
     photos: [photo(ID_A, { ready: false, processingError: "cannot identify image file" })],
   });
@@ -1423,33 +1450,45 @@ test("admin-dashboard #14: deleting a failed photo sends DELETE and refreshes th
   });
   await settle();
 
-  // THEN one authorized DELETE went out and the card is gone after the refresh
+  // THEN the card is gone at once, the toast offers Undo and no DELETE has gone out yet
+  assert.ok(!el("photos-grid").innerHTML.includes(ID_A));
+  assert.match(el("undo-toasts").innerHTML, /Deleted photo /);
+  assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 0);
+
+  // WHEN the undo window closes
+  await closeUndoWindows();
+
+  // THEN one authorized DELETE went out and the card stays gone after the refresh
   const dels = calls("DELETE", `/api/admin/photos/${ID_A}`);
   assert.equal(dels.length, 1);
-  assert.equal(env.confirmCalls.length, 1, "the user was asked to confirm first");
   assert.equal(header(dels[0].init, "authorization"), `Bearer ${TOKEN}`);
   assert.ok(!el("photos-grid").innerHTML.includes(ID_A));
+  assert.equal(el("undo-toasts").innerHTML, "");
 });
 
-test("admin-dashboard #21: declining the delete-photo confirmation sends no DELETE", async () => {
-  // GIVEN a failed photo in the grid and a confirm that declines
+test("admin-dashboard #21: undoing a photo delete restores the card, refetches nothing and sends no DELETE", async () => {
+  // GIVEN a failed photo in the grid
   const server = makeServer({
     photos: [photo(ID_A, { ready: false, processingError: "cannot identify image file" })],
   });
-  await bootSignedIn(server, { [`DELETE /api/admin/photos/${ID_A}`]: () => noContent() }, { confirmAnswer: false });
+  await bootSignedIn(server, { [`DELETE /api/admin/photos/${ID_A}`]: () => noContent() });
   const getsBefore = calls("GET", "/api/admin/photos").length;
-
-  // WHEN its [data-action="delete-photo"] button is clicked
   el("photos-grid").dispatch("click", {
     target: controlFromTag("button", { "data-action": "delete-photo", "data-id": ID_A }),
   });
   await settle();
+  assert.ok(!el("photos-grid").innerHTML.includes(ID_A));
 
-  // THEN the user was asked once, no DELETE went out, nothing was refreshed and the card stays
-  assert.equal(env.confirmCalls.length, 1);
-  assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 0);
-  assert.equal(calls("GET", "/api/admin/photos").length, getsBefore);
+  // WHEN Undo is clicked
+  clickUndo();
+  await settle();
+
+  // THEN the card is back, nothing was re-requested and the closed window sends no DELETE
   assert.ok(el("photos-grid").innerHTML.includes(ID_A));
+  assert.equal(el("undo-toasts").innerHTML, "");
+  assert.equal(calls("GET", "/api/admin/photos").length, getsBefore);
+  await closeUndoWindows();
+  assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 0);
 });
 
 // ---------------------------------------------------------------------------
@@ -1513,7 +1552,7 @@ test("admin-dashboard #16: editing a collection seeds the title and PUTs the new
   assert.ok(el("collections-list").innerHTML.includes("Winter Alps"));
 });
 
-test("admin-dashboard #17: deleting a collection refreshes photos, which stay listed unlinked", async () => {
+test("admin-dashboard #17: deleting a collection hides it at once, then refreshes photos, which stay listed unlinked", async () => {
   // GIVEN a collection with a member photo; the server unlinks members on delete
   const server = makeServer({ photos: [photo(ID_A, { collectionId: "c_alps" })], collections: [ALPS] });
   await bootSignedIn(server, {
@@ -1530,33 +1569,41 @@ test("admin-dashboard #17: deleting a collection refreshes photos, which stay li
   });
   await settle();
 
-  // THEN one DELETE went out, the collection is gone and the photos were re-requested
+  // THEN the row is gone at once and no DELETE has gone out yet
+  assert.ok(!el("collections-list").innerHTML.includes("Summer Alps"));
+  assert.equal(calls("DELETE", "/api/admin/collections/c_alps").length, 0);
+
+  // WHEN the undo window closes
+  await closeUndoWindows();
+
+  // THEN one DELETE went out, the collection stays gone and the photos were re-requested
   const dels = calls("DELETE", "/api/admin/collections/c_alps");
   assert.equal(dels.length, 1);
-  assert.equal(env.confirmCalls.length, 1, "the user was asked to confirm first");
   assert.ok(!el("collections-list").innerHTML.includes("c_alps"));
   const delIdx = env.calls.indexOf(dels[0]);
   assert.ok(env.calls.findIndex((c, i) => i > delIdx && c.method === "GET" && c.url === "/api/admin/photos") > delIdx);
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_A));
 });
 
-test("admin-dashboard #22: declining the delete-collection confirmation sends no DELETE", async () => {
-  // GIVEN a listed collection with a member photo and a confirm that declines
+test("admin-dashboard #22: undoing a collection delete keeps it listed and sends no DELETE", async () => {
+  // GIVEN a listed collection with a member photo
   const server = makeServer({ photos: [photo(ID_A, { collectionId: "c_alps" })], collections: [ALPS] });
-  await bootSignedIn(server, { "DELETE /api/admin/collections/c_alps": () => noContent() }, { confirmAnswer: false });
+  await bootSignedIn(server, { "DELETE /api/admin/collections/c_alps": () => noContent() });
   const getsBefore = calls("GET", "/api/admin/photos").length;
-
-  // WHEN its [data-action="delete-collection"] control is clicked
   el("collections-list").dispatch("click", {
     target: controlFromTag("button", { "data-action": "delete-collection", "data-id": "c_alps" }),
   });
   await settle();
 
-  // THEN the user was asked once, no DELETE went out, nothing was refreshed and the collection stays listed
-  assert.equal(env.confirmCalls.length, 1);
+  // WHEN Undo is clicked and the closed window is run
+  clickUndo();
+  await settle();
+  await closeUndoWindows();
+
+  // THEN the collection is listed again, nothing was re-requested and no DELETE went out
+  assert.ok(el("collections-list").innerHTML.includes("Summer Alps"));
   assert.equal(calls("DELETE", "/api/admin/collections/c_alps").length, 0);
   assert.equal(calls("GET", "/api/admin/photos").length, getsBefore);
-  assert.ok(el("collections-list").innerHTML.includes("Summer Alps"));
 });
 
 test("admin-dashboard #18: signed-out dropzone and new-collection clicks do nothing", async () => {
@@ -1749,15 +1796,22 @@ test("admin-dashboard #53: Cancel on a visible merge warning sends no request", 
   assert.deepEqual(tagCalls(), []);
 });
 
-test("admin-dashboard #54: confirmed Delete sends an encoded DELETE and refreshes", async () => {
-  // GIVEN a stored tag "münchen" and a confirm that accepts
+test("admin-dashboard #54: a Delete hides the tag at once and sends an encoded DELETE when the undo window closes", async () => {
+  // GIVEN a stored tag "münchen"
   await bootTags([photo(ID_1, { categories: ["münchen"] })], [{ name: "münchen", count: 2 }], TAG_OK("/api/admin/tags/m%C3%BCnchen", "DELETE"));
 
   // WHEN its delete-tag control is clicked
   await clickTagControl("delete-tag", "münchen");
 
-  // THEN the user was asked with the exact text, one authorized DELETE went out and both lists refreshed
-  assert.deepEqual(env.confirmCalls, ['Remove tag "münchen" from all photos? (Photos are kept; #hashtags in descriptions stay.)']);
+  // THEN the tag is hidden at once, the toast names it and no DELETE has gone out
+  assert.ok(!hasNamedControl(el("tags-list").innerHTML, "delete-tag", "münchen"));
+  assert.match(el("undo-toasts").innerHTML, /Deleted tag &quot;münchen&quot;\./);
+  assert.deepEqual(tagCalls("DELETE"), []);
+
+  // WHEN the undo window closes
+  await closeUndoWindows();
+
+  // THEN one authorized DELETE went out and both lists refreshed
   const dels = tagCalls("DELETE");
   assert.equal(dels.length, 1);
   assert.equal(dels[0].url, "/api/admin/tags/m%C3%BCnchen");
@@ -1765,25 +1819,30 @@ test("admin-dashboard #54: confirmed Delete sends an encoded DELETE and refreshe
   assertRefreshedAfter(dels[0]);
 });
 
-test("admin-dashboard #55: declining the delete-tag confirmation sends no DELETE", async () => {
-  // GIVEN a stored tag "nature" and a confirm that declines
-  await bootTags(NATURE_ONE, NATURE_ONE_TAGS, {}, { confirmAnswer: false });
+test("admin-dashboard #55: undoing a tag delete keeps the tag listed and sends no DELETE", async () => {
+  // GIVEN a stored tag "nature"
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS);
 
-  // WHEN its delete-tag control is clicked
+  // WHEN its delete-tag control is clicked and Undo is pressed
   await clickTagControl("delete-tag", "nature");
+  clickUndo();
+  await settle();
+  await closeUndoWindows();
 
-  // THEN no tag request was sent
+  // THEN the tag is listed again and no tag request was sent
+  assert.ok(hasNamedControl(el("tags-list").innerHTML, "delete-tag", "nature"));
   assert.deepEqual(tagCalls("DELETE"), []);
 });
 
 test("admin-dashboard #56: a failed Delete shows a dashboard banner and leaves the views rendered", async () => {
-  // GIVEN a stored tag "nature", an accepting confirm and the server answering 500
+  // GIVEN a stored tag "nature" and the server answering 500 to its DELETE
   await bootTags(NATURE_ONE, NATURE_ONE_TAGS, {
     "DELETE /api/admin/tags/nature": () => jsonResponse({ error: "boom" }, 500, "Internal Server Error"),
   });
 
-  // WHEN its delete-tag control is clicked
+  // WHEN its delete-tag control is clicked and the undo window closes
   await clickTagControl("delete-tag", "nature");
+  await closeUndoWindows();
 
   // THEN #dashboard-error names the failure, no alert fires and the tag list and photo grid stay rendered
   assert.deepEqual(env.alertCalls, []);
@@ -1802,9 +1861,9 @@ test("admin-dashboard #57: tag controls do nothing once the tokens are gone", as
   await clickTagControl("rename-tag", "nature");
   await clickTagControl("delete-tag", "nature");
 
-  // THEN the modal stays hidden, no confirm was asked and no tag request was sent
+  // THEN the modal stays hidden, no undo window opens and no tag request was sent
   assert.equal(el("tag-rename-modal").hidden, true);
-  assert.deepEqual(env.confirmCalls, []);
+  assert.deepEqual(env.undoWindows, []);
   assert.deepEqual(tagCalls(), []);
 });
 
@@ -3319,9 +3378,10 @@ test("admin-batch-tagging #10: a full reload after a photo delete rebuilds the p
   addTagChip("autumn");
   clickSelect(ID_1);
 
-  // WHEN ID_2's delete control is clicked (confirm answers true) and the dashboard settles
+  // WHEN ID_2's delete control is clicked and its undo window closes
   el("photos-grid").dispatch("click", { target: deletePhotoClick(ID_2) });
   await settle();
+  await closeUndoWindows();
 
   // THEN the bar lost the autumn chip and shows the idle count
   assert.ok(!el("tag-bar").innerHTML.includes('data-name="autumn"'));
@@ -3515,6 +3575,7 @@ test("admin-ux-wiring #12: a failed reload after a delete keeps the loaded photo
   });
   clickGrid(control("delete-photo", { "data-id": ID_B }, "Delete"));
   await settle();
+  await closeUndoWindows();
   assert.equal(el("dashboard-error").hidden, false);
   assert.ok(el("dashboard-error").innerHTML.includes("Failed to load dashboard: 500 Internal Server Error"));
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_A));
@@ -3750,7 +3811,7 @@ test("admin-ux-wiring #25: a failed rename restores Merge and shows the inline e
   assert.deepEqual(env.alertCalls, []);
 });
 
-test("admin-ux-wiring #26: a double-clicked Delete sends once and shows Deleting\u2026", async () => {
+test("admin-ux-wiring #26: a repeated Delete while its undo window is open schedules once and sends once", async () => {
   const held = { photo: deferred(), collection: deferred(), tag: deferred() };
   await bootWiring({
     [`DELETE /api/admin/photos/${ID_A}`]: () => held.photo.promise,
@@ -3766,14 +3827,18 @@ test("admin-ux-wiring #26: a double-clicked Delete sends once and shows Deleting
     el("tags-list").dispatch("click", { target: tagDel });
   }
   await flush();
+  // THEN each delete opened one undo window and nothing has been sent yet
+  assert.equal(env.undoWindows.length, 3);
+  assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 0);
+
+  // WHEN the windows close
+  for (const w of env.undoWindows.splice(0)) w.fn();
+  await flush();
+
+  // THEN each DELETE went out exactly once
   assert.equal(calls("DELETE", `/api/admin/photos/${ID_A}`).length, 1);
   assert.equal(calls("DELETE", "/api/admin/collections/c_alps").length, 1);
   assert.equal(calls("DELETE", "/api/admin/tags/nature").length, 1);
-  assert.equal(env.confirmCalls.length, 3);
-  for (const c of [photoDel, collDel, tagDel]) {
-    assert.equal(c.disabled, true);
-    assert.equal(c.textContent, "Deleting\u2026");
-  }
   for (const d of Object.values(held)) d.resolve(noContent());
   await settle();
 });
@@ -3793,6 +3858,7 @@ test("admin-ux-wiring #28: a failed photo delete shows a dashboard banner and re
   const del = control("delete-photo", { "data-id": ID_A }, "Delete");
   clickGrid(del);
   await settle();
+  await closeUndoWindows();
   assert.deepEqual(env.alertCalls, []);
   assert.equal(el("dashboard-error").hidden, false);
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete photo: 500 Internal Server Error");
@@ -3813,11 +3879,13 @@ test("admin-ux-wiring #29: collection, tag and trimmed-status failures all land 
   await bootWiring({ "DELETE /api/admin/collections/c_alps": ISE });
   el("collections-list").dispatch("click", { target: control("delete-collection", { "data-id": "c_alps" }, "Delete") });
   await settle();
+  await closeUndoWindows();
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete collection: 500 Internal Server Error");
 
   await bootWiring({ "DELETE /api/admin/tags/nature": ISE });
   el("tags-list").dispatch("click", { target: control("delete-tag", { "data-name": "nature" }, "Delete") });
   await settle();
+  await closeUndoWindows();
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete tag: 500 Internal Server Error");
 
   await openMetaWith({ [`PUT /api/admin/photos/${ID_A}`]: () => jsonResponse({}, 500, "") });
@@ -3933,6 +4001,7 @@ test("admin-ux-wiring #36: a 401 on a photo, collection or tag delete expires th
     await bootWiring(routes);
     act();
     await settle();
+    await closeUndoWindows();
     assert.equal(env.calls.filter((c) => c.method === "DELETE").length, 1, name);
     assertSessionExpired();
     assert.doesNotMatch(el("dashboard-error").innerHTML, FAILED_DELETE, name);
@@ -4166,4 +4235,15 @@ test("admin-a11y-shortcuts #2: u, n, r, and ? shortcuts work when signed in and 
   document.dispatch("keydown", { key: "r", target: docTarget });
   await settle();
   assert.equal(calls("GET", "/api/admin/photos").length, beforeFetches + 1);
+});
+
+test("admin-tag-autocomplete: the shared datalist lists every catalog tag, escaped", async () => {
+  // GIVEN a catalog whose tag names include markup characters
+  await bootTags([photo(ID_1, { categories: ["nature"] })], [{ name: "nature", count: 1 }, { name: 'a"<b>', count: 1 }]);
+
+  // THEN the datalist offers each catalog tag as an escaped option value
+  const options = el("admin-tag-options").innerHTML;
+  assert.match(options, /<option value="nature"><\/option>/);
+  assert.match(options, /<option value="a&quot;&lt;b&gt;"><\/option>/);
+  assert.equal(options.match(/<option /g).length, 2);
 });

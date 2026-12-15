@@ -35,7 +35,7 @@ const GLOBAL_NAMES = [
   "location",
   "history",
   "alert",
-  "confirm",
+  "setTimeout",
   "document",
   "window",
 ];
@@ -60,6 +60,7 @@ const IDS = [
   "dashboard-error", "meta-error", "collection-error", "tag-rename-error", "upload-retry",
   "upload-modal-title", "meta-modal-title", "meta-save", "collection-save",
   "admin-help-modal", "admin-help-modal-title", "admin-help-close",
+  "undo-toasts", "admin-tag-options",
 ];
 
 let saved;
@@ -189,11 +190,37 @@ function installEnvironment() {
   setGlobal("history", { replaceState() {} });
   alerts = [];
   setGlobal("alert", (msg) => void alerts.push(msg));
-  setGlobal("confirm", () => true);
   setGlobal("document", { readyState: "complete", getElementById: (id) => els[id] ?? null });
   setGlobal("window", {
     addEventListener: (type, fn) => (winListeners[type] ||= []).push(fn),
     removeEventListener() {},
+  });
+}
+
+// Undo windows (5 s) are held instead of waited out: the test fires them on demand. Other timers stay real.
+let undoWindows = [];
+function holdUndoWindows() {
+  const realSetTimeout = globalThis.setTimeout;
+  undoWindows = [];
+  setGlobal("setTimeout", (fn, ms, ...rest) => {
+    if (ms !== 5000) return realSetTimeout(fn, ms, ...rest);
+    const handle = { undoWindow: true };
+    undoWindows.push({ handle, fire: fn });
+    return handle;
+  });
+}
+
+// Fires the oldest held undo window and resolves once its DELETE (if any) has settled.
+async function fireUndoWindow() {
+  const window = undoWindows.shift();
+  assert.ok(window, "an undo window is held");
+  await window.fire();
+}
+
+const undoToastId = () => /data-undo-id="(\d+)"/.exec(els["undo-toasts"].innerHTML)?.[1];
+function clickUndo(id) {
+  els["undo-toasts"].dispatch("click", {
+    target: { closest: (sel) => (sel === "[data-undo-id]" ? { dataset: { undoId: id } } : null) },
   });
 }
 
@@ -510,9 +537,10 @@ test("admin-ux-wiring-e2e #32: a rename the dev server rejects with 400 lands in
   assert.deepEqual((await adminPhoto("mock_photo_4")).categories, ["street", "minimal"]);
 });
 
-test("admin-tags-e2e #4: deleting nature strips it from photos and keeps descriptions", async () => {
-  // GIVEN a signed-in admin.js with the tag list rendered and confirm answering true
+test("admin-tags-e2e #4: deleting nature hides it at once, strips it from photos after the undo window and keeps descriptions", async () => {
+  // GIVEN a signed-in admin.js with the tag list rendered and the undo window held
   await signIn();
+  holdUndoWindows();
   await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "nature")), "nature tag");
   const before = {
     p1: (await adminPhoto("mock_photo_1")).description,
@@ -522,7 +550,15 @@ test("admin-tags-e2e #4: deleting nature strips it from photos and keeps descrip
   // WHEN Delete is clicked for nature
   clickTag("delete-tag", "nature");
 
-  // THEN the server dropped the tag from both photos, descriptions unchanged, and the list refreshed
+  // THEN nature is gone from the list at once, the toast offers Undo and the server still holds the tag
+  assert.ok(!els["tags-list"].innerHTML.includes('data-name="nature"'), "nature hidden at once");
+  assert.match(els["undo-toasts"].innerHTML, /Deleted tag &quot;nature&quot;\./);
+  assert.ok((await adminPhoto("mock_photo_1")).categories.includes("nature"), "no DELETE before the window closes");
+
+  // WHEN the undo window closes
+  await fireUndoWindow();
+
+  // THEN the server dropped the tag from both photos, descriptions unchanged, and the toast is gone
   await tagsListEventually((html) => assert.ok(!html.includes('data-name="nature"'), "no nature"), "refreshed tags list");
   const p1 = await adminPhoto("mock_photo_1");
   const p3 = await adminPhoto("mock_photo_3");
@@ -530,12 +566,14 @@ test("admin-tags-e2e #4: deleting nature strips it from photos and keeps descrip
   assert.deepEqual(p3.categories, ["water"]);
   assert.equal(p1.description, before.p1);
   assert.equal(p3.description, before.p3);
+  assert.equal(els["undo-toasts"].innerHTML, "");
   assert.deepEqual(alerts, []);
 });
 
 test("admin-tags-e2e #5: a tag with accents and a space renames and deletes through URL encoding", async () => {
   // GIVEN a signed-in admin.js with the tag list rendered
   await signIn();
+  holdUndoWindows();
   await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "coffee")), "coffee tag");
 
   // WHEN coffee is renamed to "Café Crème"
@@ -546,13 +584,54 @@ test("admin-tags-e2e #5: a tag with accents and a space renames and deletes thro
   // THEN the server holds the new spelling
   assert.deepEqual([...(await adminPhoto("mock_photo_6")).categories].sort(), ["Café Crème", "still-life"]);
 
-  // WHEN the renamed tag is deleted
+  // WHEN the renamed tag is deleted and the undo window closes
   await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "Café Crème")), "renamed tag listed");
   clickTag("delete-tag", "Café Crème");
+  await fireUndoWindow();
 
   // THEN it is gone from the server and no alert fired
   await tagsListEventually((html) => assert.ok(!html.includes("Café Crème"), "tag gone"), "refreshed tags list");
   assert.deepEqual((await adminPhoto("mock_photo_6")).categories, ["still-life"]);
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-tags-e2e #6: Undo restores the tag and sends no DELETE, even if its window fires later", async () => {
+  // GIVEN a signed-in admin.js with nature scheduled for deletion
+  await signIn();
+  holdUndoWindows();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "nature")), "nature tag");
+  clickTag("delete-tag", "nature");
+  assert.ok(!els["tags-list"].innerHTML.includes('data-name="nature"'));
+
+  // WHEN Undo is clicked
+  clickUndo(undoToastId());
+
+  // THEN nature is back in the list, the toast is gone and the server keeps the tag
+  assert.ok(hasTagButton(els["tags-list"].innerHTML, "delete-tag", "nature"), "nature restored");
+  assert.equal(els["undo-toasts"].innerHTML, "");
+  assert.equal(undoWindows[0].handle.undoWindow, true);
+  await undoWindows[0].fire();
+  assert.ok((await adminPhoto("mock_photo_1")).categories.includes("nature"), "server kept nature");
+  assert.deepEqual(alerts, []);
+});
+
+test("admin-photos-e2e #1: deleting a photo hides its card at once and removes it on the server only after the undo window", async () => {
+  // GIVEN a signed-in admin.js with the undo window held
+  await signIn();
+  holdUndoWindows();
+
+  // WHEN Delete is clicked on mock_photo_2
+  els["photos-grid"].dispatch("click", { target: control({ dataset: { action: "delete-photo", id: "mock_photo_2" } }) });
+
+  // THEN its card is gone at once and the server still has it
+  assert.ok(!els["photos-grid"].innerHTML.includes('data-id="mock_photo_2"'), "card hidden at once");
+  assert.ok(await adminPhoto("mock_photo_2"), "no DELETE before the window closes");
+
+  // WHEN the window closes
+  await fireUndoWindow();
+
+  // THEN the server no longer has the photo and no alert fired
+  assert.equal(await adminPhoto("mock_photo_2"), undefined);
   assert.deepEqual(alerts, []);
 });
 

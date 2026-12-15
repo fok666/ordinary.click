@@ -574,3 +574,38 @@ test("admin-ig-import: archive section and modal markup carry the spec ids and a
   // The archive modal comes before #meta-modal so the photo editor opened from a card stacks above it.
   assert.ok(openingTag(html, "ig-archive-modal").start < openingTag(html, "meta-modal").start);
 });
+
+test("admin-tag-autocomplete: one datalist backs the upload and edit tag inputs", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the shared datalist is counted
+  const lists = [...html.matchAll(/<datalist\b[^>]*\bid="admin-tag-options"[^>]*>/g)];
+  // THEN exactly one exists
+  assert.equal(lists.length, 1);
+  // AND both tag inputs point at it
+  for (const id of ["upload-tag-input", "meta-tag-input"]) {
+    const input = openingTag(html, id);
+    assert.ok(input, `#${id} exists`);
+    assert.match(input.tag, /\blist="admin-tag-options"/, `#${id} uses the shared datalist`);
+  }
+});
+
+test("admin-undo-toast: the toast region is a polite live status and its CSS uses dark tokens and fits 375 px", () => {
+  // GIVEN the admin page and stylesheet
+  const html = read("index.html");
+  const css = read("admin.css");
+  // THEN #undo-toasts is a polite status region
+  const region = openingTag(html, "undo-toasts");
+  assert.ok(region, "#undo-toasts exists");
+  assert.match(region.tag, /\brole="status"/);
+  assert.match(region.tag, /\baria-live="polite"/);
+  // AND the toast block takes its colours from the shared tokens, not literals
+  const block = /\.undo-toast\s*\{([^}]*)\}/.exec(css);
+  assert.ok(block, ".undo-toast rule exists");
+  assert.match(block[1], /background:\s*var\(--bg-card\)/);
+  assert.match(block[1], /border:\s*1px solid var\(--border\)/);
+  assert.doesNotMatch(block[1], /#[0-9a-f]{3,6}\b/i);
+  // AND the stack is capped to the viewport so it fits a 375 px screen
+  const stack = /\.undo-toasts\s*\{([^}]*)\}/.exec(css);
+  assert.match(stack[1], /width:\s*min\(92vw, 24rem\)/);
+});

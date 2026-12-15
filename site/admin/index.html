@@ -31,7 +31,7 @@
       <div class="upload-meta">
         <div class="field">
           <span class="field-label">Tags</span>
-          <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" aria-label="Add tag" placeholder="Add tag…" /></div>
+          <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" aria-label="Add tag" placeholder="Add tag…" list="admin-tag-options" /></div>
         </div>
         <label class="field">Collection
           <select id="upload-collection"></select>
@@ -100,6 +100,9 @@
       <div id="photos-grid" class="photo-admin-grid">Loading catalog…</div>
     </section>
   </main>
+
+  <datalist id="admin-tag-options"></datalist>
+  <div id="undo-toasts" class="undo-toasts" role="status" aria-live="polite"></div>
 
   <!-- Upload Progress Modal -->
   <div id="upload-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title" hidden>
@@ -189,7 +192,7 @@
         </label>
         <div class="field">
           <span class="field-label">Tags</span>
-          <div class="chips-input" id="meta-categories"><span id="meta-chips"></span><input type="text" id="meta-tag-input" aria-label="Add tag" placeholder="Add tag…" /></div>
+          <div class="chips-input" id="meta-categories"><span id="meta-chips"></span><input type="text" id="meta-tag-input" aria-label="Add tag" placeholder="Add tag…" list="admin-tag-options" /></div>
         </div>
         <div class="field ai-tags-field" id="meta-ai-tags-section" hidden>
           <div class="ai-tags-header">
