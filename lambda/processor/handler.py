@@ -9,7 +9,7 @@ The tag-based data model stores each photo once under a content-hash id:
 
 The original is left untouched. EXIF orientation is honoured before resizing,
 then dropped (we strip metadata for the public derivatives). GPS coordinates
-are extracted before stripping and stored on the photo item. Finally the
+and the EXIF capture time (takenAt) are extracted before stripping and stored on the photo item. Finally the
 photo item is marked `ready` with its intrinsic dimensions.
 """
 
@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import time
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from urllib.parse import unquote_plus
@@ -47,6 +48,12 @@ DISPLAY_PREFIX = "display/"
 THUMBS_PREFIX = "thumbs/"
 
 PHOTO_PK = "PHOTO"
+
+_EXIF_SUB_IFD = 0x8769
+_TAG_DATETIME = 0x0132
+_TAG_DATETIME_ORIGINAL = 0x9003
+_TAG_DATETIME_DIGITIZED = 0x9004
+_EXIF_DT_RE = re.compile(r"(\d{4}):(\d{2}):(\d{2}) (\d{2}):(\d{2})(?::\d{2})?")
 
 # Pillow format -> (encoder name, content type, save kwargs)
 _FORMAT_MAP = {
@@ -136,10 +143,46 @@ def _extract_gps(img: Image.Image) -> tuple[float, float] | None:
         return None
 
 
+def _parse_exif_datetime(raw: Any) -> str | None:
+    """EXIF "YYYY:MM:DD HH:MM[:SS]" -> "YYYY-MM-DDTHH:MM" (no zone). None if unusable."""
+    if isinstance(raw, bytes):
+        raw = raw.decode("ascii", "ignore")
+    if not isinstance(raw, str):
+        return None
+    m = _EXIF_DT_RE.match(raw.strip(" \t\r\n\x00"))
+    if not m:
+        return None
+    try:
+        taken = datetime(*(int(g) for g in m.groups()))
+    except ValueError:
+        return None
+    if taken.year < 1900 or taken > datetime.now() + timedelta(days=1):
+        return None
+    return taken.strftime("%Y-%m-%dT%H:%M")
+
+
+def _extract_taken_at(img: Image.Image) -> str | None:
+    """Capture time from EXIF: DateTimeOriginal, then DateTimeDigitized, then DateTime."""
+    try:
+        exif = img.getexif()
+        sub = exif.get_ifd(_EXIF_SUB_IFD)
+        for raw in (sub.get(_TAG_DATETIME_ORIGINAL),
+                    sub.get(_TAG_DATETIME_DIGITIZED),
+                    exif.get(_TAG_DATETIME)):
+            taken = _parse_exif_datetime(raw)
+            if taken:
+                return taken
+        return None
+    except Exception:
+        LOG.debug("no capture time in EXIF", exc_info=True)
+        return None
+
+
 def _mark_ready(photo_id: str, ext: str, width: int, height: int,
                 gps: tuple[float, float] | None,
-                ai_tags: list[str] | None = None) -> None:
-    """Mark the photo item ready and record dimensions (+ GPS if present, + AI tags if detected)."""
+                ai_tags: list[str] | None = None,
+                taken_at: str | None = None) -> None:
+    """Mark the photo item ready and record dimensions (+ GPS, AI tags, capture time when present)."""
     if not _ddb:
         return
     sets = [
@@ -161,6 +204,9 @@ def _mark_ready(photo_id: str, ext: str, width: int, height: int,
         sets.append("longitude = if_not_exists(longitude, :lon)")
         vals[":lat"] = Decimal(str(round(gps[0], 6)))
         vals[":lon"] = Decimal(str(round(gps[1], 6)))
+    if taken_at:
+        sets.append("takenAt = if_not_exists(takenAt, :taken)")
+        vals[":taken"] = taken_at
     if ai_tags:
         sets.append("ai_tags = :aitags")
         vals[":aitags"] = set(ai_tags)
@@ -248,6 +294,7 @@ def _process_one(key: str) -> None:
         with Image.open(io.BytesIO(raw)) as src:
             src.load()
             gps = _extract_gps(src)
+            taken_at = _extract_taken_at(src)
             oriented = ImageOps.exif_transpose(src)
             width, height = oriented.size
             fmt = (src.format or "JPEG").upper()
@@ -278,7 +325,7 @@ def _process_one(key: str) -> None:
         LOG.info("done %s display=%dB thumb=%dB", rel, len(display_bytes), len(thumb_bytes))
 
         ai_tags = _detect_labels(display_bytes)
-        _mark_ready(photo_id, ext, width, height, gps, ai_tags=ai_tags)
+        _mark_ready(photo_id, ext, width, height, gps, ai_tags=ai_tags, taken_at=taken_at)
     except Exception as err:
         _mark_failed(photo_id, str(err))
         raise

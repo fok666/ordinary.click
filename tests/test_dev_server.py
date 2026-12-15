@@ -276,6 +276,16 @@ class PhotoAndCollectionMutationTest(DevServerTestCase):
                 self.assertNotIn("collectionOrder", p)
 
 
+class TakenAtParityTest(DevServerTestCase):
+    def test_listing_carries_taken_at_on_mock_photos(self):
+        r = send("GET", "/api/admin/photos")
+        self.assertEqual(r.status, 200)
+        by_id = {p["id"]: p for p in r.json()["photos"]}
+        self.assertEqual(by_id["mock_photo_1"]["takenAt"], "2024-05-18T18:42")
+        self.assertEqual(by_id["mock_photo_2"]["takenAt"], "2024-02-03T14:10")
+        self.assertNotIn("takenAt", by_id["mock_photo_3"])
+
+
 class AiTagsParityTest(DevServerTestCase):
     def _photo(self, listing, pid):
         return next(p for p in listing.json()["photos"] if p["id"] == pid)

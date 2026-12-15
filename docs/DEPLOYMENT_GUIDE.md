@@ -211,6 +211,17 @@ In the photo editing modal (`✏️`):
 - Click **+ Add all** to accept all suggestions, or **Dismiss** to discard them.
 - If you prefer fully automatic tagging without manual approval, set `rekognition_auto_merge = true` in `terraform.tfvars`.
 
+### Backfilling capture dates (one-off)
+The processor stores each new photo's EXIF capture time as `takenAt`. For photos uploaded before that change, run a dry run and then apply it locally with AWS credentials:
+
+```bash
+source scripts/aws-credentials.sh
+python3 scripts/backfill-taken-at.py --table <catalog-table> --bucket <images-bucket>          # dry run
+python3 scripts/backfill-taken-at.py --table <catalog-table> --bucket <images-bucket> --apply  # write
+```
+
+Photos that already have `takenAt` are skipped, and existing values are never overwritten.
+
 ### AWS Cost & Free Tier
 - **AWS Free Tier** includes **5,000 image analyses per month** for the first 12 months.
 - Beyond the free tier, Rekognition costs **$0.001 per image** (1,000 photos = $1.00).

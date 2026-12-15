@@ -20,6 +20,7 @@ if [ -f "$HOME/.venv/bin/activate" ]; then
     source "$HOME/.venv/bin/activate"
 fi
 python3 tests/test_processor.py
+python3 tests/test_backfill_taken_at.py
 
 echo ""
 echo "=== 3. Infrastructure & Dev Server Tests ==="

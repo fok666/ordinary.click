@@ -122,6 +122,7 @@ _NAME_RE = re.compile(r"^[^\W_][\w .-]{0,63}$")
 _HASHTAG_RE = re.compile(r"(?<![&\w])#([^\W_](?:[\w.-]*[^\W_])?)")
 _HASH_RE = re.compile(r"^[a-f0-9]{64}$")
 _COLLECTION_ID_RE = re.compile(r"^[a-f0-9]{8,32}$")
+_TAKEN_AT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}")  # EXIF or Instagram, no zone
 
 _s3 = boto3.client(
     "s3",
@@ -302,6 +303,9 @@ def _photo_public(item: dict) -> dict:
         out["updatedAt"] = int(item["updatedAt"])
     if "ai_tags" in item and item["ai_tags"]:
         out["ai_tags"] = sorted(item["ai_tags"])
+    taken = item.get("takenAt")
+    if isinstance(taken, str) and _TAKEN_AT_RE.fullmatch(taken):
+        out["takenAt"] = taken
     return out
 
 
