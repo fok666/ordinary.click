@@ -339,5 +339,116 @@ class TestProcessOneAndHandler(unittest.TestCase):
         mock_process.assert_any_call("originals/img2+space.jpg")
 
 
+def _exif_jpeg_bytes(top: dict | None = None, sub: dict | None = None) -> bytes:
+    """JPEG with EXIF tags in IFD0 (`top`) and the Exif sub-IFD (`sub`)."""
+    img = Image.new("RGB", (40, 40), color="white")
+    exif = img.getexif()
+    for tag, val in (top or {}).items():
+        exif[tag] = val
+    ifd = exif.get_ifd(0x8769)
+    for tag, val in (sub or {}).items():
+        ifd[tag] = val
+    out = io.BytesIO()
+    img.save(out, format="JPEG", exif=exif)
+    return out.getvalue()
+
+
+DTO, DTD, DT = 0x9003, 0x9004, 0x0132
+
+
+class TestExtractTakenAt(unittest.TestCase):
+    """EXIF capture time -> takenAt (YYYY-MM-DDTHH:MM, no zone)."""
+
+    def _taken(self, top=None, sub=None):
+        with Image.open(io.BytesIO(_exif_jpeg_bytes(top, sub))) as img:
+            return handler._extract_taken_at(img)
+
+    def test_prefers_date_time_original(self):
+        self.assertEqual(
+            self._taken(top={DT: "2019:01:01 01:01:01"},
+                        sub={DTO: "2024:05:06 07:08:09", DTD: "2023:01:01 00:00:00"}),
+            "2024-05-06T07:08",
+        )
+
+    def test_falls_back_to_date_time_digitized(self):
+        self.assertEqual(
+            self._taken(top={DT: "2019:01:01 01:01:01"}, sub={DTD: "2023:02:03 04:05:06"}),
+            "2023-02-03T04:05",
+        )
+
+    def test_falls_back_to_ifd0_date_time(self):
+        self.assertEqual(self._taken(top={DT: "2018:12:31 23:59:00"}), "2018-12-31T23:59")
+
+    def test_invalid_original_falls_through_to_next_tag(self):
+        self.assertEqual(
+            self._taken(top={DT: "2018:12:31 23:59:00"}, sub={DTO: "0000:00:00 00:00:00"}),
+            "2018-12-31T23:59",
+        )
+
+    def test_no_exif_returns_none(self):
+        with Image.open(io.BytesIO(_exif_jpeg_bytes())) as img:
+            self.assertIsNone(handler._extract_taken_at(img))
+        self.assertIsNone(handler._extract_taken_at(Image.new("RGB", (10, 10))))
+
+    def test_non_image_object_does_not_raise(self):
+        self.assertIsNone(handler._extract_taken_at(object()))
+
+    def test_parse_normalizes_and_tolerates_junk(self):
+        p = handler._parse_exif_datetime
+        self.assertEqual(p("2024:05:06 07:08:09"), "2024-05-06T07:08")
+        self.assertEqual(p("2024:05:06 07:08"), "2024-05-06T07:08")
+        self.assertEqual(p("2024:05:06 07:08:09\x00\x00"), "2024-05-06T07:08")
+        self.assertEqual(p(" 2024:05:06 07:08:09 junk"), "2024-05-06T07:08")
+        self.assertEqual(p(b"2024:05:06 07:08:09"), "2024-05-06T07:08")
+
+    def test_parse_rejects_bad_values(self):
+        p = handler._parse_exif_datetime
+        for bad in (
+            None, 42, "", "not a date", "0000:00:00 00:00:00", "2024:13:01 10:00:00",
+            "2024:02:30 10:00:00", "2024:05:06 24:00:00", "1899:12:31 23:59:59",
+            "2999:01:01 00:00:00", "2024-05-06T07:08:09",
+        ):
+            self.assertIsNone(p(bad), bad)
+
+    def test_parse_allows_one_day_of_clock_skew(self):
+        from datetime import datetime, timedelta
+        soon = (datetime.now() + timedelta(hours=12)).strftime("%Y:%m:%d %H:%M:%S")
+        self.assertIsNotNone(handler._parse_exif_datetime(soon))
+
+
+class TestMarkReadyTakenAt(unittest.TestCase):
+    """takenAt is written with if_not_exists so stored values win."""
+
+    @patch.object(handler, "_ddb")
+    def test_mark_ready_with_taken_at(self, mock_ddb):
+        handler._mark_ready("test_id_5", "jpg", 10, 10, None, taken_at="2024-05-06T07:08")
+        call_kwargs = mock_ddb.update_item.call_args.kwargs
+        self.assertIn("takenAt = if_not_exists(takenAt, :taken)", call_kwargs["UpdateExpression"])
+        self.assertEqual(call_kwargs["ExpressionAttributeValues"][":taken"], "2024-05-06T07:08")
+
+    @patch.object(handler, "_ddb")
+    def test_mark_ready_without_taken_at_omits_clause(self, mock_ddb):
+        handler._mark_ready("test_id_6", "jpg", 10, 10, None)
+        call_kwargs = mock_ddb.update_item.call_args.kwargs
+        self.assertNotIn("takenAt", call_kwargs["UpdateExpression"])
+        self.assertNotIn(":taken", call_kwargs["ExpressionAttributeValues"])
+
+    def test_existing_taken_at_is_kept(self):
+        table = _InMemoryTable({"pk": "PHOTO", "sk": "b" * 64, "takenAt": "2020-01-02T03:04"})
+        with patch.object(handler, "_ddb", table):
+            handler._mark_ready("b" * 64, "jpg", 10, 10, None, taken_at="2024-05-06T07:08")
+        self.assertIs(table.item["ready"], True)
+        self.assertEqual(table.item["takenAt"], "2020-01-02T03:04")
+
+    @patch.object(handler, "_mark_ready")
+    @patch.object(handler, "_s3")
+    def test_process_one_passes_exif_taken_at(self, mock_s3, mock_mark_ready):
+        mock_s3.get_object.return_value = {
+            "Body": io.BytesIO(_exif_jpeg_bytes(sub={DTO: "2021:07:08 09:10:11"}))
+        }
+        handler._process_one(f"originals/{'c' * 64}.jpg")
+        self.assertEqual(mock_mark_ready.call_args.kwargs["taken_at"], "2021-07-08T09:10")
+
+
 if __name__ == "__main__":
     unittest.main()
