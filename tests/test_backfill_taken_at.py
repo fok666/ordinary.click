@@ -11,6 +11,7 @@ import importlib.util
 import io
 import os
 import sys
+import time
 import unittest
 
 os.environ.setdefault("IMAGE_BUCKET", "test-image-bucket")
@@ -53,8 +54,9 @@ class FakeTable:
     scan has read the item (the item copy handed out by query() has no takenAt).
     """
 
-    def __init__(self, items, page_size=2, fail_update_for=(), late_writes=None):
+    def __init__(self, items, page_size=2, fail_update_for=(), late_writes=None, archives=()):
         self.order = [dict(i) for i in items]
+        self.archives = [dict(a) for a in archives]
         self.page_size = page_size
         self.fail_update_for = set(fail_update_for)
         self.late_writes = dict(late_writes or {})
@@ -63,6 +65,10 @@ class FakeTable:
 
     def query(self, KeyConditionExpression=None, ExclusiveStartKey=None, **_):
         assert KeyConditionExpression is not None
+        pk = KeyConditionExpression.get_expression()["values"][1]
+        if pk == "IGARCHIVE":
+            return {"Items": [dict(a) for a in self.archives]}
+        assert pk == "PHOTO", pk
         self.query_calls += 1
         start = 0
         if ExclusiveStartKey:
@@ -144,8 +150,9 @@ class TestRun(unittest.TestCase):
         items, objects = fixture()
         table, s3 = FakeTable(items), FakeS3(objects)
         stats, _ = stats_of(table, s3)
-        self.assertEqual(stats, {"scanned": 7, "already": 1, "found": 2, "missing_exif": 1,
-                                 "errors": 3, "updated": 0})
+        self.assertEqual(stats, {"scanned": 7, "already": 1, "exif": 2, "instagram": 0,
+                                 "filename": 0, "missing": 4, "unreadable": 3,
+                                 "errors": 0, "updated": 0})
         self.assertEqual(table.updates, [])
         self.assertNotIn("takenAt", table.item(SK[A]))
 
@@ -172,7 +179,7 @@ class TestRun(unittest.TestCase):
         table = FakeTable(items, late_writes={SK[A]: "2019-09-09T09:09"})
         stats, _ = stats_of(table, FakeS3(objects), apply=True)
         self.assertEqual(table.item(SK[A])["takenAt"], "2019-09-09T09:09")
-        self.assertEqual(stats["errors"], 3)
+        self.assertEqual(stats["unreadable"], 3)
         self.assertEqual(stats["updated"], 1)  # only G; A was already set by the other writer
         self.assertEqual(stats["already"], 2)  # C from the fixture, plus A from the race
 
@@ -200,7 +207,7 @@ class TestRun(unittest.TestCase):
         items, objects = fixture()
         table = FakeTable(items, fail_update_for=[SK[A]])
         stats, lines = stats_of(table, FakeS3(objects), apply=True)
-        self.assertEqual(stats["errors"], 4)
+        self.assertEqual(stats["errors"], 1)
         self.assertEqual(stats["updated"], 1)
         self.assertEqual(table.item(SK[G])["takenAt"], "2022-02-02T02:02")
         self.assertTrue(any(SK[A] in line for line in lines))
@@ -216,16 +223,19 @@ class TestMain(unittest.TestCase):
     def test_default_is_dry_run_and_prints_summary(self):
         items, objects = fixture()
         table = FakeTable(items)
-        code, out = self._run(["--table", "t", "--bucket", "bucket-x"], table, FakeS3(objects))
+        code, out = self._run(["--table", "t", "--bucket", "bucket-x", "--no-instagram"], table,
+                              FakeS3(objects))
         self.assertEqual(code, 0)
         self.assertEqual(table.updates, [])
-        for needle in ("dry run", "scanned=7", "already=1", "found=2", "missing_exif=1", "errors=3"):
+        for needle in ("dry run", "scanned=7", "already=1", "exif=2", "missing=4", "unreadable=3",
+                       "errors=0", "coverage: 3/7"):
             self.assertIn(needle, out)
 
     def test_apply_flag_writes(self):
         items, objects = fixture()
         table = FakeTable(items)
-        code, out = self._run(["--table", "t", "--bucket", "bucket-x", "--apply", "--limit", "7"],
+        code, out = self._run(["--table", "t", "--bucket", "bucket-x", "--apply", "--limit", "7",
+                               "--no-instagram"],
                               table, FakeS3(objects))
         self.assertEqual(code, 0)
         self.assertEqual(len(table.updates), 2)
@@ -239,6 +249,150 @@ class TestMain(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             backfill.main(["--table", "t", "--bucket", "b", "--limit", "0"],
                           table=FakeTable([]), s3=FakeS3({}))
+
+
+IG_POSTS = [
+    {"mediaId": "18414495061102234", "takenAt": "2025-05-25T03:17",
+     "src": "media/posts/202505/501648317_1850_4404_n_18414495061102234.webp"},
+    {"mediaId": "17868021987651799", "takenAt": "2026-07-11T13:04",
+     "src": "media/posts/202607/17868021987651799.webp"},
+    {"mediaId": "1111111111111111", "takenAt": None, "src": "media/posts/x/nodate.jpg"},
+    {"mediaId": "2222222222222222", "takenAt": "garbage", "src": "media/posts/x/bad.jpg"},
+]
+
+
+class TestIgIndex(unittest.TestCase):
+    def test_keys_media_id_src_name_and_cdn_prefix(self):
+        index, ambiguous = backfill.build_ig_index({"a1": IG_POSTS})
+        self.assertEqual(ambiguous, 0)
+        self.assertEqual(index["18414495061102234"], "2025-05-25T03:17")
+        self.assertEqual(index["501648317_1850_4404_n_18414495061102234"], "2025-05-25T03:17")
+        self.assertEqual(index["501648317_1850_4404_n"], "2025-05-25T03:17")
+        self.assertEqual(index["17868021987651799"], "2026-07-11T13:04")
+
+    def test_posts_without_valid_date_are_ignored(self):
+        index, _ = backfill.build_ig_index({"a1": IG_POSTS})
+        for key in ("1111111111111111", "nodate", "2222222222222222", "bad"):
+            self.assertNotIn(key, index)
+
+    def test_same_post_in_two_archives_agreeing_is_kept(self):
+        index, ambiguous = backfill.build_ig_index({"a1": IG_POSTS[:1], "a2": IG_POSTS[:1]})
+        self.assertEqual(ambiguous, 0)
+        self.assertIn("18414495061102234", index)
+
+    def test_conflicting_dates_drop_the_key(self):
+        other = dict(IG_POSTS[0], takenAt="2020-01-01T00:00")
+        index, ambiguous = backfill.build_ig_index({"a1": IG_POSTS[:1], "a2": [other]})
+        self.assertNotIn("18414495061102234", index)
+        self.assertEqual(ambiguous, 3)  # media id, src name, cdn prefix
+
+    def test_load_reads_every_archive_index_and_survives_a_missing_one(self):
+        import json
+        table = FakeTable([], archives=[{"pk": "IGARCHIVE", "sk": "a1"},
+                                        {"pk": "IGARCHIVE", "sk": "gone"}])
+        s3 = FakeS3({"archives/a1/index.json": json.dumps({"posts": IG_POSTS}).encode()})
+        lines = []
+        index = backfill.load_ig_index(table, s3, "bucket-x", log=lines.append)
+        self.assertEqual(index["17868021987651799"], "2026-07-11T13:04")
+        self.assertTrue(any("gone" in line and "warning" in line for line in lines))
+        self.assertTrue(any("1 archives, 4 posts" in line for line in lines))
+
+
+class TestFilename(unittest.TestCase):
+    def test_camera_names(self):
+        f = backfill.taken_from_filename
+        self.assertEqual(f("IMG_20260711_095532.jpg"), "2026-07-11T09:55")
+        self.assertEqual(f("IMG_20260812_143724 (1).jpg"), "2026-08-12T14:37")
+        self.assertEqual(f("PXL_20240101_101010123.jpg"), "2024-01-01T10:10")
+        self.assertEqual(f("Screenshot_20231231-235959.png"), "2023-12-31T23:59")
+
+    def test_invalid_dates_and_cdn_names_are_rejected(self):
+        f = backfill.taken_from_filename
+        self.assertIsNone(f("IMG_20261340_101010.jpg"))      # month 13
+        self.assertIsNone(f("20343435_4776845029040004_2143201302043899769_n.jpg"))
+        self.assertIsNone(f("17868021987651799.webp"))        # media id, not epoch ms
+        self.assertIsNone(f("holiday.jpg"))
+        self.assertIsNone(f(""))
+
+    def test_epoch_millis_in_range(self):
+        now = 1797000000.0
+        got = backfill.taken_from_filename("1786268725406.jpg", now=now)
+        self.assertEqual(got, time.strftime("%Y-%m-%dT%H:%M", time.localtime(1786268725.406)))
+        self.assertIsNone(backfill.taken_from_filename("0946684799000.jpg", now=now))  # pre-2000
+        self.assertIsNone(backfill.taken_from_filename("1897000000000.jpg", now=now))  # future
+
+
+class TestSources(unittest.TestCase):
+    def _items(self):
+        return [
+            # EXIF wins over a filename date and an archive match
+            {"pk": "PHOTO", "sk": SK[A], "ext": "jpg", "filename": "IMG_20000101_000000.jpg"},
+            # no EXIF, archive match by media id
+            {"pk": "PHOTO", "sk": SK[B], "ext": "jpg", "filename": "17868021987651799.webp"},
+            # original missing, archive match by cdn prefix
+            {"pk": "PHOTO", "sk": SK[D], "ext": "jpg", "filename": "501648317_1850_4404_n.webp"},
+            # no EXIF, no archive match, camera filename
+            {"pk": "PHOTO", "sk": SK[E], "ext": "jpg", "filename": "IMG_20260711_095532.jpg"},
+            # nothing at all
+            {"pk": "PHOTO", "sk": SK[F], "ext": "jpg", "filename": "holiday.jpg"},
+        ]
+
+    def _objects(self):
+        return {f"originals/{SK[A]}.jpg": exif_jpeg("2024:05:06 07:08:09"),
+                f"originals/{SK[B]}.jpg": exif_jpeg(),
+                f"originals/{SK[E]}.jpg": exif_jpeg(),
+                f"originals/{SK[F]}.jpg": exif_jpeg()}
+
+    def test_precedence_and_counts(self):
+        index, _ = backfill.build_ig_index({"a1": IG_POSTS})
+        table = FakeTable(self._items())
+        stats, _ = stats_of(table, FakeS3(self._objects()), apply=True, ig_index=index)
+        self.assertEqual((stats["exif"], stats["instagram"], stats["filename"], stats["missing"]),
+                         (1, 2, 1, 1))
+        self.assertEqual(stats["unreadable"], 1)
+        self.assertEqual(stats["updated"], 4)
+        self.assertEqual(table.item(SK[A])["takenAt"], "2024-05-06T07:08")
+        self.assertEqual(table.item(SK[B])["takenAt"], "2026-07-11T13:04")
+        self.assertEqual(table.item(SK[D])["takenAt"], "2025-05-25T03:17")
+        self.assertEqual(table.item(SK[E])["takenAt"], "2026-07-11T09:55")
+        self.assertNotIn("takenAt", table.item(SK[F]))
+
+    def test_report_csv_lists_every_examined_photo(self):
+        import csv
+        index, _ = backfill.build_ig_index({"a1": IG_POSTS})
+        buf = io.StringIO()
+        stats_of(FakeTable(self._items()), FakeS3(self._objects()), ig_index=index,
+                 report=csv.writer(buf))
+        rows = list(csv.reader(io.StringIO(buf.getvalue())))
+        self.assertEqual([r[2] for r in rows], ["exif", "instagram", "instagram", "filename", ""])
+        self.assertEqual(rows[1][1:], ["17868021987651799.webp", "instagram", "2026-07-11T13:04"])
+
+
+class TestMainSources(unittest.TestCase):
+    def test_instagram_loaded_by_default_and_report_written(self):
+        import json
+        import tempfile
+        items = [{"pk": "PHOTO", "sk": SK[B], "ext": "jpg", "filename": "17868021987651799.webp"}]
+        table = FakeTable(items, archives=[{"pk": "IGARCHIVE", "sk": "a1"}])
+        s3 = FakeS3({f"originals/{SK[B]}.jpg": exif_jpeg(),
+                     "archives/a1/index.json": json.dumps({"posts": IG_POSTS}).encode()})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "r.csv")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                backfill.main(["--table", "t", "--bucket", "bucket-x", "--report", path],
+                              table=table, s3=s3)
+            with open(path) as fh:
+                report = fh.read()
+        self.assertIn("instagram=1", buf.getvalue())
+        self.assertIn("coverage: 1/1 = 100.0%", buf.getvalue())
+        self.assertIn("id,filename,source,takenAt", report)
+        self.assertIn("instagram,2026-07-11T13:04", report)
+        self.assertEqual(table.updates, [])
+
+    def test_bucket_default_comes_from_env_not_placeholder(self):
+        self.assertEqual(backfill.ENV_BUCKET, os.environ.get("IMAGE_BUCKET"))
+        self.assertNotEqual(backfill.ENV_BUCKET, "unused")
 
 
 if __name__ == "__main__":

@@ -97,7 +97,8 @@ stored tag set (attribute still named `categories` — legacy, no migration) +
 
 PHOTO items may carry `takenAt` (`YYYY-MM-DDTHH:MM`, no zone): from the original's EXIF
 (`DateTimeOriginal`, else `DateTimeDigitized`, else `DateTime`; processor, `if_not_exists`) or
-from an Instagram import. Existing photos are backfilled with `scripts/backfill-taken-at.py`.
+from an Instagram import. Existing photos are backfilled with `scripts/backfill-taken-at.py`
+(EXIF, then the Instagram archive indexes matched by filename, then dates in the filename).
 
 Instagram archive import (`lambda/api/ig_archive.py`, stdlib only, shared with the dev server):
 
