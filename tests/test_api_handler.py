@@ -114,6 +114,14 @@ def demo():
     })
     assert pub_with_ai.get("ai_tags") == ["nature", "sunset"], pub_with_ai
 
+    # takenAt is projected only when it is a well-formed YYYY-MM-DDTHH:MM string
+    pub_taken = handler._photo_public({"sk": "p3", "ready": True, "takenAt": "2024-05-06T07:08"})
+    assert pub_taken.get("takenAt") == "2024-05-06T07:08", pub_taken
+    for bad in ("2024-05-06 07:08", "2024-05-06T07:08:09", "2024-05-06T07:08\n", "junk", 1700000000, None):
+        pub_bad = handler._photo_public({"sk": "p4", "ready": True, "takenAt": bad})
+        assert "takenAt" not in pub_bad, (bad, pub_bad)
+    assert "takenAt" not in handler._photo_public({"sk": "p5", "ready": True}), "absent stays absent"
+
     # Test _update_photo with approveAiTags
     mock_ddb = MagicMock()
     handler._ddb = mock_ddb
