@@ -135,6 +135,7 @@ resource "aws_lambda_function" "api" {
       COGNITO_CLIENT_ID = aws_cognito_user_pool_client.site.id
       COGNITO_REGION    = var.aws_region
       CATALOG_TABLE     = aws_dynamodb_table.catalog.name
+      PHOTO_TZ          = var.photo_timezone
       LOG_LEVEL         = "INFO"
     }
   }
