@@ -226,7 +226,11 @@ Each photo takes the first date found:
 2. **Instagram archives** uploaded in `/admin/`: a photo whose filename is a post's media id or media file name (as the old local importer saved them) gets that post's date. This is the posting date shown in the export, not the capture time; Instagram strips EXIF. The export shows those dates in US Pacific time, so they are converted to the local time zone of the machine running the script (`--ig-tz ''` keeps them as written). `--no-instagram` skips this source.
 3. **Filename**: camera names such as `IMG_20260711_095532.jpg`, or a 13-digit epoch-milliseconds name (converted in the local time zone of the machine running the script).
 
-Photos that already have `takenAt` are skipped, and existing values are never overwritten. Behind a TLS-inspecting proxy (e.g. Zscaler), point `AWS_CA_BUNDLE` at a bundle that includes the proxy's root CA.
+Photos that already have `takenAt` are skipped, and existing values are never overwritten, with one exception: a photo imported from Instagram before the importer converted dates (`PHOTO_TZ`) still holds the export's Pacific value, and is converted once (`igfix` in the summary). Only a value still equal to the export's is touched.
+
+`--geo` also fills `latitude`/`longitude` on photos that have neither: from the original's EXIF GPS, else the matched Instagram post's location. Existing coordinates are never overwritten, but the script cannot tell a photo that never had a location from one whose location was cleared in `/admin/`: check the `geo_instagram`/`geo_exif` rows of the dry-run report before `--apply`. Run the script in the same zone as `PHOTO_TZ` (the mode line prints the local zone), e.g. `TZ=Europe/Berlin python3 scripts/backfill-taken-at.py ...`.
+
+Behind a TLS-inspecting proxy (e.g. Zscaler), point `AWS_CA_BUNDLE` at a bundle that includes the proxy's root CA.
 
 ### AWS Cost & Free Tier
 - **AWS Free Tier** includes **5,000 image analyses per month** for the first 12 months.
