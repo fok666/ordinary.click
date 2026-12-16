@@ -11,9 +11,9 @@
 //
 // Routes (hash-based):
 //   #/                      cover / home
-//   #/tags                  all tags            (#/categories = legacy alias)
+//   #/stream                every photo, filterable (#/recent, #/latest = legacy aliases)
+//   #/index                 collections and tags (#/collections, #/tags, #/categories open it at a section)
 //   #/t/<tag>               one tag             (#/c/<tag> = legacy alias)
-//   #/collections           all collections
 //   #/collection/<id>       one collection
 //   #/map                   geo-tagged photos
 //   #/near/<lat>,<lng>,<km>  photos within a radius of a point
@@ -928,38 +928,46 @@ async function renderSpatial() {
 }
 
 // ---------------------------------------------------------------------------
-// Tags index
+// Index: collections (covers) and tags (list) on one page.
+// #/index is the page; #/collections and #/tags (#/categories) open it at
+// their section, so breadcrumbs and old links keep working.
 // ---------------------------------------------------------------------------
-function tagCard(c) {
-  const cover = c.cover
-    ? `<img loading="lazy" decoding="async" src="${esc(c.cover)}" alt="${esc(c.name)}" data-fb="${esc(c.coverFallback || c.cover)}"
-         onerror="if(this.dataset.done!=='1'){this.dataset.done='1';this.src=this.dataset.fb;}">`
-    : `<div class="placeholder">🏷️</div>`;
-  return `
-    <a class="cover-card" href="#/t/${encodeURIComponent(c.name)}">
-      ${cover}
-      <span class="label"><strong>${esc(c.name)}</strong><span class="count">${c.count}</span></span>
-    </a>`;
-}
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-async function renderTags() {
-  markActiveNav("/tags");
-  render(`<section class="loading"><p>Loading tags…</p></section>`);
+async function renderIndex(section = "") {
+  markActiveNav("/index");
+  render(`<section class="loading"><p>Loading…</p></section>`);
   try {
     const cat = await getCatalog(true);
+    const collections = cat.collections || [];
     // Single-photo tags whose photo has other tags are server-marked hidden.
-    const tags = cat.tags.filter((t) => !t.hidden);
-    // Skip a card whose cover repeats the previous card's.
-    const cards = tags.map((c, i) =>
-      c.cover && i > 0 && c.cover === tags[i - 1].cover ? "" : tagCard(c)).join("");
+    const tags = (cat.tags || []).filter((t) => !t.hidden);
+    if (!collections.length && !tags.length) {
+      render(`<div class="page-head"><h2>Index</h2></div><section class="empty"><p>No collections or tags yet.</p></section>`);
+      return;
+    }
     render(`
-      <div class="page-head"><h2>Tags</h2><p>${tags.length
-        ? "Overlapping themes — a photo can carry several. #hashtags in descriptions count too." : "No tags yet."}</p></div>
-      ${tags.length ? `<div class="card-grid">${cards}</div>`
-        : `<section class="empty"><p>No tags yet.</p></section>`}
+      <div class="page-head">
+        <div class="kicker">${plural(collections.length, "collection")} · ${plural(tags.length, "tag")}</div>
+        <h2>Index</h2>
+        <p>Curated collections, and every tag across the archive.</p>
+      </div>
+      ${collections.length ? `
+      <section id="index-collections" class="index-section" aria-labelledby="index-collections-h">
+        <h3 id="index-collections-h" class="section-label">Collections</h3>
+        <div class="card-grid">${collections.map(collectionCard).join("")}</div>
+      </section>` : ""}
+      ${tags.length ? `
+      <section id="index-tags" class="index-section" aria-labelledby="index-tags-h">
+        <h3 id="index-tags-h" class="section-label">Tags</h3>
+        <div class="index-list">${tags.map((t) => `
+          <a class="index-row" href="#/t/${encodeURIComponent(t.name)}"><span class="lbl">${esc(t.name)}</span><span class="count">${Number(t.count) || 0}</span></a>`).join("")}
+        </div>
+      </section>` : ""}
     `);
+    if (section) document.getElementById(`index-${section}`)?.scrollIntoView();
   } catch (err) {
-    render(`<section class="empty"><p>Couldn't load tags: ${esc(err.message)}</p></section>`);
+    render(`<section class="empty"><p>Couldn't load the index: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -967,7 +975,7 @@ async function renderTags() {
 // Single tag
 // ---------------------------------------------------------------------------
 async function renderTag(name) {
-  markActiveNav("/tags");
+  markActiveNav("/index");
   render(`<div class="page-head"><div class="breadcrumb"><a href="#/tags">Tags</a> / ${esc(name)}</div><h2>${esc(name)}</h2></div><section class="loading"><p>Loading…</p></section>`);
   try {
     const data = await fetchJSON(`/api/tags/${encodeURIComponent(name)}`);
@@ -993,7 +1001,7 @@ async function renderTag(name) {
 }
 
 // ---------------------------------------------------------------------------
-// Collections index
+// Collection cover card (Index page)
 // ---------------------------------------------------------------------------
 function collectionCard(c) {
   const cover = c.cover
@@ -1007,30 +1015,11 @@ function collectionCard(c) {
     </a>`;
 }
 
-async function renderCollections() {
-  markActiveNav("/collections");
-  render(`<section class="loading"><p>Loading collections…</p></section>`);
-  try {
-    const cat = await getCatalog(true);
-    const cards = cat.collections.map(collectionCard).join("");
-    render(`
-      <div class="page-head">
-        <div class="section-title"><h2>Collections</h2></div>
-        <p>Curated sets of photos that belong together.</p>
-      </div>
-      ${cat.collections.length ? `<div class="card-grid">${cards}</div>`
-        : `<section class="empty"><p>No collections yet.</p></section>`}
-    `);
-  } catch (err) {
-    render(`<section class="empty"><p>Couldn't load collections: ${esc(err.message)}</p></section>`);
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Single collection
 // ---------------------------------------------------------------------------
 async function renderCollection(id) {
-  markActiveNav("/collections");
+  markActiveNav("/index");
   render(`<section class="loading"><p>Loading…</p></section>`);
   try {
     const data = await fetchJSON(`/api/collections/${encodeURIComponent(id)}`);
@@ -1569,8 +1558,9 @@ function route() {
   if (hash === "/stream") return renderHome("/stream");
   // Legacy aliases: "recent" is the stream narrowed to the past week's uploads.
   if (hash === "/recent" || hash === "/latest") return renderHome("/stream", "week");
-  if (hash === "/tags" || hash === "/categories") return renderTags();
-  if (hash === "/collections") return renderCollections();
+  if (hash === "/index") return renderIndex();
+  if (hash === "/tags" || hash === "/categories") return renderIndex("tags");
+  if (hash === "/collections") return renderIndex("collections");
   if (hash === "/map") return renderMap();
   if (hash === "/random" && Flags.isEnabled("randomRoute")) return renderRandom();
   if (hash === "/favorites" && Flags.isEnabled("favorites")) return renderFavorites();

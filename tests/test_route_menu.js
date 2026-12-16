@@ -9,8 +9,7 @@ import { menuHtml, createMenu } from "../site/route-menu.js";
 const NINE = [
   { href: "#/", text: "Home", hidden: false },
   { href: "#/stream", text: "Stream", hidden: false },
-  { href: "#/tags", text: "Tags", hidden: false },
-  { href: "#/collections", text: "Collections", hidden: false },
+  { href: "#/index", text: "Index", hidden: false },
   { href: "#/favorites", text: "Favorites", hidden: true },
   { href: "#/search", text: "Search", hidden: false },
   { href: "#/map", text: "Map", hidden: false },
@@ -142,11 +141,11 @@ test("menu #1: visible links in order, then theme, help, admin, licence and GitH
   const nav = navAnchors(html);
   assert.deepEqual(
     nav.map((a) => a.text),
-    ["Home", "Stream", "Tags", "Collections", "Search", "Map"],
+    ["Home", "Stream", "Index", "Search", "Map"],
   );
   assert.deepEqual(
     nav.map((a) => attr(a, "href")),
-    ["#/", "#/stream", "#/tags", "#/collections", "#/search", "#/map"],
+    ["#/", "#/stream", "#/index", "#/search", "#/map"],
   );
 
   assert.ok(
@@ -190,12 +189,12 @@ test("menu #1: a link text containing markup is escaped", () => {
 test("menu #2: only links whose hidden is false are listed, in page order", () => {
   const links = NINE.map((l) => ({
     ...l,
-    hidden: l.text === "Tags" || l.text === "Search",
+    hidden: l.text === "Index" || l.text === "Search",
   }));
   const nav = navAnchors(menuHtml({ links, themeLabel: "Theme: Warm Light" }));
   assert.deepEqual(
     nav.map((a) => a.text),
-    ["Home", "Stream", "Collections", "Favorites", "Map"],
+    ["Home", "Stream", "Favorites", "Map"],
   );
 });
 

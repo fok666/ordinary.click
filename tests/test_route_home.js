@@ -120,7 +120,7 @@ function routeAt(hash, { routeShown = false, routeHome = true } = {}) {
     routeClaims,
   };
   for (const n of [
-    "renderRoute", "renderSpatial", "renderTags", "renderCollections", "renderMap",
+    "renderRoute", "renderSpatial", "renderIndex", "renderMap",
     "renderRandom", "renderFavorites", "renderSearch", "renderNearby",
     "renderTag", "renderCollection", "renderHome",
   ]) scope[n] = r.fn(n);
@@ -139,7 +139,11 @@ test("4. route() sends claimed hashes to Route and the rest down the existing la
   // Recent merged into the stream: the old hashes open it narrowed to the past week's uploads
   assert.deepEqual(rendered(routeAt("#/recent")), [["renderHome", "/stream", "week"]]);
   assert.deepEqual(rendered(routeAt("#/latest")), [["renderHome", "/stream", "week"]]);
-  assert.deepEqual(rendered(routeAt("#/tags")), [["renderTags"]]);
+  // Tags and Collections merged into the Index: the old hashes open it at their section
+  assert.deepEqual(rendered(routeAt("#/index")), [["renderIndex"]]);
+  assert.deepEqual(rendered(routeAt("#/tags")), [["renderIndex", "tags"]]);
+  assert.deepEqual(rendered(routeAt("#/categories")), [["renderIndex", "tags"]]);
+  assert.deepEqual(rendered(routeAt("#/collections")), [["renderIndex", "collections"]]);
 
   const search = routeAt("#/search", { routeShown: true });
   assert.deepEqual(search.names().filter((n) => n === "destroy" || n === "renderSearch"), ["destroy", "renderSearch"]);

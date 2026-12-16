@@ -1,6 +1,6 @@
 // Route router: which hashes Route claims and what a hashchange does while Route is shown.
 
-const ALWAYS_OTHER = new Set(["/stream", "/recent", "/latest", "/tags", "/categories", "/collections", "/map"]);
+const ALWAYS_OTHER = new Set(["/stream", "/recent", "/latest", "/index", "/tags", "/categories", "/collections", "/map"]);
 const GATED_OTHER = {
   "/spatial": "spatialHome",
   "/random": "randomRoute",
