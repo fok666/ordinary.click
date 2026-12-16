@@ -283,7 +283,7 @@ class TakenAtParityTest(DevServerTestCase):
         by_id = {p["id"]: p for p in r.json()["photos"]}
         self.assertEqual(by_id["mock_photo_1"]["takenAt"], "2024-05-18T18:42")
         self.assertEqual(by_id["mock_photo_2"]["takenAt"], "2024-02-03T14:10")
-        self.assertNotIn("takenAt", by_id["mock_photo_3"])
+        self.assertEqual(by_id["mock_photo_3"]["takenAt"], "2023-11-04T07:25")
 
 
 class AiTagsParityTest(DevServerTestCase):
