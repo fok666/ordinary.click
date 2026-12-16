@@ -1,13 +1,12 @@
 // ordinary.click — Photo Sorting & Chronological Grouping
 //
 // Pure helper functions for sorting photos (by date, name, tag count)
-// and clustering photos into timeline buckets for #/recent views.
+// and clustering photos into timeline buckets.
 //
 // Two clocks live on a photo:
 //   takenAt    "YYYY-MM-DDTHH:MM", the capture time as a wall time with no zone
 //              (EXIF or Instagram import). Used for "date" sorting and display.
-//   createdAt  upload time, epoch seconds. Used for upload-based views (#/recent,
-//              #/latest) and as the fallback when takenAt is missing or malformed.
+//   createdAt  upload time, epoch seconds. Used for upload-based views (the stream's "Added" filter) and as the fallback when takenAt is missing or malformed.
 
 const TAKEN_AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -76,7 +75,7 @@ export function formatCaptureDate(value) {
  * @param {Array<object>} photos
  * @param {'date-desc'|'date-asc'|'name-asc'|'name-desc'|'tags-desc'} strategy
  * @param {{ basis?: 'capture'|'upload' }} [options] date sorts use takenAt ("capture", default)
- *   or createdAt ("upload", used by #/recent and #/latest)
+ *   or createdAt ("upload", used by the stream's "Added" filter)
  * @returns {Array<object>}
  */
 export function sortPhotos(photos, strategy = "date-desc", options = {}) {
@@ -117,7 +116,7 @@ export function sortPhotos(photos, strategy = "date-desc", options = {}) {
 
 /**
  * Filter an array of photo objects by upload time (day, week, month).
- * Upload-based on purpose: #/recent and #/latest describe what was uploaded.
+ * Upload-based on purpose: the stream's "Added" filter describe what was uploaded.
  *
  * @param {Array<object>} photos
  * @param {'day'|'week'|'month'} timeframe

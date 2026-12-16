@@ -30,22 +30,6 @@ export const FLAG_DEFINITIONS = {
     impact: "Adds a serendipitous discovery path. Fetches a tag photo over the network on navigation.",
     default: true,
   },
-  latestRoute: {
-    id: "latestRoute",
-    label: "Latest Photo Spotlight",
-    category: "Discovery & Navigation",
-    purpose: "Enables the #/latest route directly jumping to the single most recently uploaded photo.",
-    impact: "Convenient direct link for returning visitors to view the newest moment. Uses cached photo catalog.",
-    default: true,
-  },
-  recentRoute: {
-    id: "recentRoute",
-    label: "Recent Photo Spotlight",
-    category: "Discovery & Navigation",
-    purpose: "Enables the #/recent navigation tab and route spotlighting the single most recent picture by timestamp.",
-    impact: "Displays only the single latest photo by timestamp, preventing thousands of concurrent image requests on catalog load.",
-    default: true,
-  },
   photoSorting: {
     id: "photoSorting",
     label: "Photo Grid Sorting Controls",

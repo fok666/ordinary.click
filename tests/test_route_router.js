@@ -10,8 +10,6 @@ const DEFAULTS = {
   routeHome: true,
   spatialHome: false,
   randomRoute: true,
-  latestRoute: true,
-  recentRoute: true,
   favorites: true,
   instantSearch: true,
 };
@@ -33,6 +31,8 @@ test("routeClaims: '/', Route hashes with a query and unknown paths are claimed,
 test("routeClaims: paths owned by the existing ladder are not claimed; '/spatial' depends on spatialHome", () => {
   const isEnabled = flags();
   const owned = [
+    "/recent",
+    "/latest",
     "/tags",
     "/categories",
     "/collections",
@@ -55,8 +55,6 @@ test("routeClaims: paths owned by the existing ladder are not claimed; '/spatial
 test("routeClaims: flag-gated paths are claimed only when their flag is off; routeHome off claims nothing", () => {
   const gated = {
     "/random": "randomRoute",
-    "/latest": "latestRoute",
-    "/recent": "recentRoute",
     "/favorites": "favorites",
     "/search": "instantSearch",
   };

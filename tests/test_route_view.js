@@ -314,13 +314,12 @@ function makeLoader() {
 }
 
 
-// Eight nav links as read from the hidden #site-nav; Favorites is gated off.
+// Seven nav links as read from the hidden #site-nav; Favorites is gated off.
 const NAV = [
   ["#/", "Home"],
   ["#/stream", "Stream"],
   ["#/tags", "Tags"],
   ["#/collections", "Collections"],
-  ["#/recent", "Recent"],
   ["#/favorites", "Favorites", true],
   ["#/search", "Search"],
   ["#/map", "Map"],
@@ -585,7 +584,7 @@ test("6. the Menu lists the gated nav, the theme label and help; keys are ignore
   assert.equal(menu.hidden, false);
   assert.equal(t.el("route-menu-btn").getAttribute("aria-expanded"), "true");
   const links = [...menu.innerHTML.matchAll(/<a class="route-menu-link" href="([^"]*)">([^<]*)<\/a>/g)].map((m) => m[2]);
-  assert.deepEqual(links, ["Home", "Stream", "Tags", "Collections", "Recent", "Search", "Map"]);
+  assert.deepEqual(links, ["Home", "Stream", "Tags", "Collections", "Search", "Map"]);
   assert.ok(menu.innerHTML.includes('data-menu="theme">Theme: Warm Light</button>'), menu.innerHTML);
   // WHEN ArrowRight is pressed while the menu is open
   const focusBefore = t.el("route-title").innerHTML;
@@ -770,7 +769,7 @@ test("11c. the error screen's Menu opens, runs help, closes on a second click an
   assert.equal(menu.hidden, false);
   assert.ok(menu.innerHTML.includes("Shortcuts &amp; Help"), menu.innerHTML);
   const links = [...menu.innerHTML.matchAll(/<a class="route-menu-link" href="([^"]*)">([^<]*)<\/a>/g)].map((m) => m[2]);
-  assert.deepEqual(links, ["Home", "Stream", "Tags", "Collections", "Recent", "Search", "Map"]);
+  assert.deepEqual(links, ["Home", "Stream", "Tags", "Collections", "Search", "Map"]);
   assert.ok(menu.innerHTML.includes('data-menu="theme">Theme: Warm Light</button>'), menu.innerHTML);
   assert.equal(t.el("route-menu-btn").getAttribute("aria-expanded"), "true");
   assert.equal(t.doc.count("click"), 1, "doc click");

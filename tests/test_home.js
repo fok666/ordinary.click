@@ -219,6 +219,13 @@ test("R3: buildHomeControlsHtml hides hidden tags, escapes titles, and omits sel
   assert.ok(fallbackHtml.includes("5 photos"));
   assert.equal(fallbackHtml.includes("home-filter-collection"), false);
   assert.equal(fallbackHtml.includes("home-filter-tag"), false);
+
+  // Recent merged into the stream: an "Added" filter, present with or without a catalog
+  assert.ok(html.includes('<option value="" selected>Added any time</option>'));
+  assert.ok(fallbackHtml.includes('id="home-filter-added"'));
+  const weekHtml = buildHomeControlsHtml({ totalPhotos: 5, matchedPhotos: 2, isFiltered: true, selectedAdded: "week" });
+  assert.ok(weekHtml.includes('<option value="week" selected>Added in the past 7 days</option>'));
+  assert.equal(weekHtml.includes('<option value="" selected>'), false);
 });
 
 // ---------------------------------------------------------------------------

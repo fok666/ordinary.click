@@ -402,7 +402,7 @@ test("Capture Date: sorting keeps ties in input order and photos with no date la
   assert.deepEqual(sortPhotos(undated, "date-asc").map((p) => p.id), ["u1", "u3", "u2"]);
 });
 
-test("Capture Date: #/recent helpers stay on upload time even when takenAt differs", () => {
+test("Capture Date: the Added filter helpers stay on upload time even when takenAt differs", () => {
   const now = 1700000000 * 1000;
   const oneHour = 3600 * 1000;
   const photos = [
@@ -725,7 +725,7 @@ test("AI Tags: approving and merging AI suggestions into photo categories", () =
 // ---------------------------------------------------------------------------
 test("Flags: metadata catalog defines explanations and impact for every flag", () => {
   const defs = Flags.getDefinitions();
-  assert.ok(Object.keys(defs).length >= 12);
+  assert.ok(Object.keys(defs).length >= 11);
 
   for (const [id, def] of Object.entries(defs)) {
     assert.equal(def.id, id);
@@ -1048,7 +1048,7 @@ test("Visitor Read-only: dragDropUpload flag is gone and the flag set is exactly
     assert.equal(Flags.isEnabled("dragDropUpload"), false);
     assert.deepEqual(Object.keys(Flags.getDefinitions()).sort(), [
       "blurredLightbox", "contextHelp", "customLayouts", "customThemes", "favorites", "instantSearch",
-      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "routeHome", "spatialHome",
+      "mapView", "photoSorting", "randomRoute", "routeHome", "spatialHome",
     ]);
     assert.equal(Flags.isEnabled("spatialHome"), false);
   } finally {

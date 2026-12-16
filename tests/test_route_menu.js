@@ -11,7 +11,6 @@ const NINE = [
   { href: "#/stream", text: "Stream", hidden: false },
   { href: "#/tags", text: "Tags", hidden: false },
   { href: "#/collections", text: "Collections", hidden: false },
-  { href: "#/recent", text: "Recent", hidden: false },
   { href: "#/favorites", text: "Favorites", hidden: true },
   { href: "#/search", text: "Search", hidden: false },
   { href: "#/map", text: "Map", hidden: false },
@@ -143,11 +142,11 @@ test("menu #1: visible links in order, then theme, help, admin, licence and GitH
   const nav = navAnchors(html);
   assert.deepEqual(
     nav.map((a) => a.text),
-    ["Home", "Stream", "Tags", "Collections", "Recent", "Search", "Map"],
+    ["Home", "Stream", "Tags", "Collections", "Search", "Map"],
   );
   assert.deepEqual(
     nav.map((a) => attr(a, "href")),
-    ["#/", "#/stream", "#/tags", "#/collections", "#/recent", "#/search", "#/map"],
+    ["#/", "#/stream", "#/tags", "#/collections", "#/search", "#/map"],
   );
 
   assert.ok(
@@ -196,7 +195,7 @@ test("menu #2: only links whose hidden is false are listed, in page order", () =
   const nav = navAnchors(menuHtml({ links, themeLabel: "Theme: Warm Light" }));
   assert.deepEqual(
     nav.map((a) => a.text),
-    ["Home", "Stream", "Collections", "Recent", "Favorites", "Map"],
+    ["Home", "Stream", "Collections", "Favorites", "Map"],
   );
 });
 

@@ -690,7 +690,7 @@ function renderRoute(fullHash) {
   });
 }
 
-async function renderHome(navRoute = "/") {
+async function renderHome(navRoute = "/", added = "") {
   const seq = ++homeRenderSeq;
   markActiveNav(navRoute);
   if (spatialCleanup) {
@@ -735,6 +735,7 @@ async function renderHome(navRoute = "/") {
 
   let selectedCollection = "";
   let selectedTag = "";
+  let selectedAdded = added; // "" | day | week | month, by upload time
   let pageSize = HOME_PAGE_SIZE;
   let sortStrategy = currentSort;
   let layoutStrategy = currentLayout;
@@ -747,6 +748,7 @@ async function renderHome(navRoute = "/") {
     catalog,
     selectedCollection,
     selectedTag,
+    selectedAdded,
     galleryControlsHtml: galleryControlsHtml(sortStrategy, layoutStrategy),
   });
 
@@ -755,15 +757,17 @@ async function renderHome(navRoute = "/") {
   const summaryEl = document.getElementById("home-summary");
   const collectionSelect = document.getElementById("home-filter-collection");
   const tagSelect = document.getElementById("home-filter-tag");
+  const addedSelect = document.getElementById("home-filter-added");
   const clearBtn = document.getElementById("home-filter-clear");
   const streamEl = document.getElementById("home-stream");
 
   async function renderStream() {
-    const isFiltered = Boolean(selectedCollection || selectedTag);
-    const filtered = filterHomePhotos(photos, { collectionId: selectedCollection, tag: selectedTag });
-    const sorted = Flags.isEnabled("photoSorting")
-      ? sortPhotos(filtered, sortStrategy)
-      : sortPhotos(filtered, "date-desc");
+    const isFiltered = Boolean(selectedCollection || selectedTag || selectedAdded);
+    const pool = selectedAdded ? filterPhotosByTimeframe(photos, selectedAdded) : photos;
+    const filtered = filterHomePhotos(pool, { collectionId: selectedCollection, tag: selectedTag });
+    // "Added" narrows by upload time, so date sorts follow upload time too.
+    const sorted = sortPhotos(filtered, Flags.isEnabled("photoSorting") ? sortStrategy : "date-desc",
+      { basis: selectedAdded ? "upload" : "capture" });
     visiblePhotos = sorted.slice(0, pageSize);
 
     if (summaryEl) {
@@ -808,11 +812,19 @@ async function renderHome(navRoute = "/") {
     renderStream();
   });
 
+  addedSelect?.addEventListener("change", () => {
+    selectedAdded = addedSelect.value;
+    pageSize = HOME_PAGE_SIZE;
+    renderStream();
+  });
+
   clearBtn?.addEventListener("click", () => {
     selectedCollection = "";
     selectedTag = "";
+    selectedAdded = "";
     if (collectionSelect) collectionSelect.value = "";
     if (tagSelect) tagSelect.value = "";
+    if (addedSelect) addedSelect.value = "";
     pageSize = HOME_PAGE_SIZE;
     renderStream();
   });
@@ -1235,103 +1247,6 @@ async function renderRandom() {
 }
 
 // ---------------------------------------------------------------------------
-// Recent Photos Route (#/recent) with Day/Week/Month selector
-// ---------------------------------------------------------------------------
-let currentRecentTimeframe = "week"; // 'day' | 'week' | 'month'
-
-async function renderRecent() {
-  markActiveNav("/recent");
-  render(`<div class="page-head"><h2>Recent Moments</h2><p>Locating recent photos…</p></div><section class="loading"><p>Loading…</p></section>`);
-  try {
-    const photos = await getPhotos();
-  
-    if (!photos.length) {
-      render(`<div class="page-head"><h2>Recent Moments</h2></div><section class="empty"><p>No photos found in catalog.</p></section>`);
-      return;
-    }
-
-    const filtered = filterPhotosByTimeframe(photos, currentRecentTimeframe);
-    const sorted = sortPhotos(filtered, currentSort, { basis: "upload" });
-
-    const timeframeLabels = {
-      day: "Past 24 Hours",
-      week: "Past 7 Days",
-      month: "Past 30 Days",
-    };
-
-    render(`
-      <div class="page-head">
-        <h2>✨ Recent Moments</h2>
-        <p>${sorted.length ? `Showing <strong>${sorted.length}</strong> photo${sorted.length === 1 ? "" : "s"} from the ${esc(timeframeLabels[currentRecentTimeframe].toLowerCase())}.` : `No photos uploaded in the selected timeframe.`}</p>
-      </div>
-
-      <div class="timeframe-bar">
-        <div class="timeframe-selector" role="group" aria-label="Filter photos by timeframe">
-          <button type="button" class="timeframe-btn ${currentRecentTimeframe === "day" ? "active" : ""}" data-timeframe="day">Day</button>
-          <button type="button" class="timeframe-btn ${currentRecentTimeframe === "week" ? "active" : ""}" data-timeframe="week">Week</button>
-          <button type="button" class="timeframe-btn ${currentRecentTimeframe === "month" ? "active" : ""}" data-timeframe="month">Month</button>
-        </div>
-        ${sorted.length ? galleryControlsHtml(currentSort, currentLayout) : ""}
-      </div>
-
-      <div id="recent-photo-container">
-        ${sorted.length
-          ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">
-              ${sorted.map((p, i) => photoTile(p, i)).join("")}
-            </div>`
-          : `<section class="empty">
-              <p>No photos were added in the past ${currentRecentTimeframe}.</p>
-              <div style="margin-top: .8rem; display: flex; gap: .6rem; justify-content: center;">
-                ${currentRecentTimeframe !== "week" ? `<button type="button" class="btn" id="switch-to-week">View Past Week</button>` : ""}
-                ${currentRecentTimeframe !== "month" ? `<button type="button" class="btn primary" id="switch-to-month">View Past Month</button>` : ""}
-              </div>
-            </section>`}
-      </div>
-    `);
-
-    // Wire timeframe buttons
-    document.querySelectorAll(".timeframe-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const tf = btn.dataset.timeframe;
-        if (tf && tf !== currentRecentTimeframe) {
-          currentRecentTimeframe = tf;
-          renderRecent();
-        }
-      });
-    });
-
-    document.getElementById("switch-to-week")?.addEventListener("click", () => {
-      currentRecentTimeframe = "week";
-      renderRecent();
-    });
-    document.getElementById("switch-to-month")?.addEventListener("click", () => {
-      currentRecentTimeframe = "month";
-      renderRecent();
-    });
-
-    const controls = document.querySelector(".gallery-controls");
-    if (controls) {
-      wireGalleryControls(
-        controls,
-        (newSort) => { currentSort = newSort; renderRecent(); },
-        (newLayout) => {
-          currentLayout = newLayout;
-          const grid = document.querySelector(".photo-grid");
-          if (grid) grid.className = `photo-grid ${newLayout !== "grid" ? `photo-grid-${newLayout}` : ""}`;
-        }
-      );
-    }
-
-    if (sorted.length) {
-      await mountPhotoGrid(sorted);
-    }
-  } catch (err) {
-    render(`<section class="empty"><p>Couldn't load recent photos: ${esc(err.message)}</p></section>`);
-  }
-}
-const renderLatest = renderRecent;
-
-// ---------------------------------------------------------------------------
 // User Favorites (#/favorites)
 // ---------------------------------------------------------------------------
 async function renderFavorites() {
@@ -1547,7 +1462,6 @@ function syncNavWithFlags() {
   const nav = document.getElementById("site-nav");
   if (!nav) return;
   const flagMap = {
-    "/recent": "recentRoute",
     "/random": "randomRoute",
     "/favorites": "favorites",
     "/search": "instantSearch",
@@ -1653,12 +1567,12 @@ function route() {
   if (isSpatial) return renderSpatial();
   if (routeClaims(fullHash, (n) => Flags.isEnabled(n))) return renderRoute(fullHash);
   if (hash === "/stream") return renderHome("/stream");
+  // Legacy aliases: "recent" is the stream narrowed to the past week's uploads.
+  if (hash === "/recent" || hash === "/latest") return renderHome("/stream", "week");
   if (hash === "/tags" || hash === "/categories") return renderTags();
   if (hash === "/collections") return renderCollections();
   if (hash === "/map") return renderMap();
   if (hash === "/random" && Flags.isEnabled("randomRoute")) return renderRandom();
-  if (hash === "/latest" && Flags.isEnabled("latestRoute")) return renderLatest();
-  if (hash === "/recent" && Flags.isEnabled("recentRoute")) return renderRecent();
   if (hash === "/favorites" && Flags.isEnabled("favorites")) return renderFavorites();
   if (hash === "/search" && Flags.isEnabled("instantSearch")) return renderSearch();
 

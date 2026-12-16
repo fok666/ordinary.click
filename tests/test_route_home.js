@@ -121,7 +121,7 @@ function routeAt(hash, { routeShown = false, routeHome = true } = {}) {
   };
   for (const n of [
     "renderRoute", "renderSpatial", "renderTags", "renderCollections", "renderMap",
-    "renderRandom", "renderLatest", "renderRecent", "renderFavorites", "renderSearch", "renderNearby",
+    "renderRandom", "renderFavorites", "renderSearch", "renderNearby",
     "renderTag", "renderCollection", "renderHome",
   ]) scope[n] = r.fn(n);
   const { out } = run("route", scope, { expose: ["routeView"] });
@@ -136,6 +136,9 @@ test("4. route() sends claimed hashes to Route and the rest down the existing la
   assert.deepEqual(rendered(routeAt("#/r/t%3Aalps~p2?at=p4")), [["renderRoute", "/r/t%3Aalps~p2?at=p4"]]);
   assert.deepEqual(rendered(routeAt("#/nope")), [["renderRoute", "/nope"]]);
   assert.deepEqual(rendered(routeAt("#/stream")), [["renderHome", "/stream"]]);
+  // Recent merged into the stream: the old hashes open it narrowed to the past week's uploads
+  assert.deepEqual(rendered(routeAt("#/recent")), [["renderHome", "/stream", "week"]]);
+  assert.deepEqual(rendered(routeAt("#/latest")), [["renderHome", "/stream", "week"]]);
   assert.deepEqual(rendered(routeAt("#/tags")), [["renderTags"]]);
 
   const search = routeAt("#/search", { routeShown: true });
@@ -178,7 +181,7 @@ test("5. closing the theme modal focuses Route's Menu when Route is shown", () =
 test("6. app.js wires setHeaderVar, renderHome(navRoute) and mountRoute", () => {
   assert.match(appJs, /function setHeaderVar\(\)\s*\{[^}]*"--header-h"[^}]*offsetHeight/);
   assert.ok(appJs.includes('document.querySelector(".site-header")'));
-  assert.match(appJs, /async function renderHome\(navRoute = "\/"\)\s*\{[\s\S]*?markActiveNav\(navRoute\);/);
+  assert.match(appJs, /async function renderHome\(navRoute = "\/", added = ""\)\s*\{[\s\S]*?markActiveNav\(navRoute\);/);
   const m = appJs.match(/function renderRoute\(fullHash\)\s*\{([\s\S]*?)\n\}/);
   assert.ok(m, "renderRoute is defined");
   const body = m[1];
