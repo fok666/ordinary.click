@@ -23,9 +23,9 @@ unconditional), so run this script when no import is running.
 filename that is ambiguous across archives would look unique and link to the wrong post. The dry run
 still reports, with a warning.
 
-source and filename are not changed. source="instagram" marks a photo the importer created;
-backfill-taken-at.py reads it to convert export dates, and this photo's date comes from its
-EXIF or filename, so claiming it would be wrong. Nothing reads the ig- filename prefix except
+source and filename are not changed. source="instagram" marks a photo the importer created
+(bytes and fields from the export); these photos came from the old hack, and their takenAt was
+already set (and zone-converted) by backfill-taken-at.py, so they keep their own provenance. Nothing reads the ig- filename prefix except
 the importer, which writes it.
 
 Dry run by default (reads only, writes nothing). Run locally with AWS credentials:
