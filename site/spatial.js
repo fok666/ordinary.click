@@ -4,6 +4,8 @@
 // Depth-of-Field (DoF) blur, atmospheric fog shaders, camera controller, and
 // first-person navigation. Pure vanilla ES6+, zero external dependencies.
 
+import { captureSortMs, formatCaptureDate, parseTakenAt } from "./sorter.js";
+
 export const PHI = 1.61803398875;
 
 export const AXIS_PRESETS = {
@@ -114,7 +116,7 @@ export function calculateFanDisplacement(coord, cam, pointer, viewport = {}, opt
 /**
  * Maps photos to 3D spatial coordinates based on timestamps and golden ratio scaling.
  * 
- * @param {Array<Object>} photos - List of photo items (must have createdAt or updatedAt)
+ * @param {Array<Object>} photos - List of photo items (takenAt, falling back to createdAt)
  * @param {Object} [options]
  * @param {string} [options.preset="landscape"] - "landscape", "seasonal", or "ribbon"
  * @param {number} [options.goldenMultiplier=1.0] - multiplier for golden ratio coarseness
@@ -137,14 +139,11 @@ export function calculatePhotoCoordinates(photos, options = {}) {
   const scaleY = PHI * goldenMultiplier;
   const scaleZ = Math.pow(PHI, 2) * goldenMultiplier;
 
-  // Sort chronologically descending (latest photo first)
-  const sorted = [...photos].sort((a, b) => {
-    const ta = Number(a.createdAt || a.updatedAt || 0);
-    const tb = Number(b.createdAt || b.updatedAt || 0);
-    return tb - ta;
-  });
+  // Sort chronologically descending by capture time (takenAt; createdAt only as fallback).
+  // captureSortMs is in milliseconds; the layout works in seconds.
+  const sorted = [...photos].sort((a, b) => captureSortMs(b) - captureSortMs(a));
 
-  const latestTime = Number(sorted[0].createdAt || sorted[0].updatedAt || 0) || Math.floor(Date.now() / 1000);
+  const latestTime = captureSortMs(sorted[0]) / 1000 || Math.floor(Date.now() / 1000);
 
   return sorted.map((photo, index) => {
     if (index === 0) {
@@ -158,7 +157,7 @@ export function calculatePhotoCoordinates(photos, options = {}) {
       };
     }
 
-    const t = Number(photo.createdAt || photo.updatedAt || 0) || (latestTime - index * 86400);
+    const t = captureSortMs(photo) / 1000 || (latestTime - index * 86400);
     const date = new Date(t * 1000);
     const day = date.getUTCDate(); // 1..31
     const month = date.getUTCMonth(); // 0..11
@@ -434,13 +433,7 @@ export class CameraController {
  */
 export function createPhotoLegendHtml(photo) {
   if (!photo) return "";
-  const dateStr = photo.createdAt
-    ? new Date(photo.createdAt * 1000).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      })
-    : "";
+  const dateStr = formatCaptureDate(photo.takenAt); // capture time, never the upload time
 
   const desc = esc(photo.description || "");
   const formattedDesc = desc.replace(
@@ -467,7 +460,7 @@ export function createPhotoLegendHtml(photo) {
   return `
     <div class="legend-content">
       <div class="legend-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem; font-size:0.8rem; color:#bbb;">
-        <span class="legend-date">📅 ${dateStr}</span>
+        <span class="legend-date">📅 ${esc(dateStr)}</span>
         <div style="display:flex; gap:0.5rem; align-items:center;">
           ${geoBadge}
           ${resBadge}
@@ -614,7 +607,7 @@ export function initSpatialScene(viewport, rawPhotos, options = {}, onSelectPhot
     const metaTag = document.createElement("div");
     metaTag.className = "card-meta-tag";
     const tagText = (coord.tags || coord.categories || [])[0];
-    metaTag.innerHTML = `<span>${tagText ? "#" + esc(tagText) : ""}</span><span>${coord.createdAt ? new Date(coord.createdAt * 1000).getFullYear() : ""}</span>`;
+    metaTag.innerHTML = `<span>${tagText ? "#" + esc(tagText) : ""}</span><span>${parseTakenAt(coord.takenAt)?.year ?? ""}</span>`;
     card.appendChild(metaTag);
 
     card.addEventListener("click", (e) => {

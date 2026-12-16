@@ -2,26 +2,91 @@
 //
 // Pure helper functions for sorting photos (by date, name, tag count)
 // and clustering photos into timeline buckets for #/recent views.
+//
+// Two clocks live on a photo:
+//   takenAt    "YYYY-MM-DDTHH:MM", the capture time as a wall time with no zone
+//              (EXIF or Instagram import). Used for "date" sorting and display.
+//   createdAt  upload time, epoch seconds. Used for upload-based views (#/recent,
+//              #/latest) and as the fallback when takenAt is missing or malformed.
+
+const TAKEN_AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/;
+const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/**
+ * Parse a takenAt wall time into its fields. Rejects anything that is not a real
+ * calendar date and time (e.g. month 13, Feb 30, hour 25). No zone is applied.
+ *
+ * @param {unknown} value
+ * @returns {{ year: number, month: number, day: number, hour: number, minute: number, ms: number } | null}
+ *   `ms` is the wall time read as UTC, for ordering only; never display it as an instant.
+ */
+export function parseTakenAt(value) {
+  if (typeof value !== "string") return null;
+  const m = TAKEN_AT_RE.exec(value);
+  if (!m) return null;
+  const [year, month, day, hour, minute] = m.slice(1).map(Number);
+  if (month < 1 || month > 12 || hour > 23 || minute > 59) return null;
+  const ms = Date.UTC(year, month - 1, day, hour, minute);
+  const check = new Date(ms);
+  // Round-trip rejects day overflow (Feb 30) and years 0-99 that Date.UTC maps to 1900+.
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    return null;
+  }
+  return { year, month, day, hour, minute, ms };
+}
+
+// Upload epoch (seconds, or ms if already large) as milliseconds; 0 when absent.
+function uploadMs(photo) {
+  const raw = Number(photo?.createdAt || photo?.updatedAt || 0);
+  if (!raw) return 0;
+  return raw < 10000000000 ? raw * 1000 : raw;
+}
+
+/**
+ * Sort key for "date taken". Falls back to the upload time when takenAt is missing or malformed.
+ * Values are comparable with each other; the takenAt key is a wall time read as UTC.
+ *
+ * @param {object} photo
+ * @returns {number} milliseconds (0 when the photo has no date at all)
+ */
+export function captureSortMs(photo) {
+  const taken = parseTakenAt(photo?.takenAt);
+  return taken ? taken.ms : uploadMs(photo);
+}
+
+/**
+ * Format a takenAt value for display, e.g. "15 Dec 2026, 18:52".
+ * Built from the parsed fields, so no timezone conversion happens.
+ *
+ * @param {unknown} value takenAt string
+ * @returns {string} formatted date, or "" when missing or malformed
+ */
+export function formatCaptureDate(value) {
+  const taken = parseTakenAt(value);
+  if (!taken) return "";
+  const hh = String(taken.hour).padStart(2, "0");
+  const mm = String(taken.minute).padStart(2, "0");
+  return `${taken.day} ${MONTHS_SHORT[taken.month - 1]} ${taken.year}, ${hh}:${mm}`;
+}
 
 /**
  * Sort an array of photo objects according to a sort strategy.
- * Returns a new sorted array without mutating input.
+ * Returns a new sorted array without mutating input. Ties keep their input order.
  *
  * @param {Array<object>} photos
  * @param {'date-desc'|'date-asc'|'name-asc'|'name-desc'|'tags-desc'} strategy
+ * @param {{ basis?: 'capture'|'upload' }} [options] date sorts use takenAt ("capture", default)
+ *   or createdAt ("upload", used by #/recent and #/latest)
  * @returns {Array<object>}
  */
-export function sortPhotos(photos, strategy = "date-desc") {
+export function sortPhotos(photos, strategy = "date-desc", options = {}) {
   if (!Array.isArray(photos)) return [];
   const list = [...photos];
+  const dateKey = options.basis === "upload" ? uploadMs : captureSortMs;
 
   switch (strategy) {
     case "date-asc":
-      return list.sort((a, b) => {
-        const ta = a.createdAt || a.updatedAt || 0;
-        const tb = b.createdAt || b.updatedAt || 0;
-        return ta - tb;
-      });
+      return list.sort((a, b) => dateKey(a) - dateKey(b));
 
     case "name-asc":
       return list.sort((a, b) => {
@@ -46,16 +111,13 @@ export function sortPhotos(photos, strategy = "date-desc") {
 
     case "date-desc":
     default:
-      return list.sort((a, b) => {
-        const ta = a.createdAt || a.updatedAt || 0;
-        const tb = b.createdAt || b.updatedAt || 0;
-        return tb - ta;
-      });
+      return list.sort((a, b) => dateKey(b) - dateKey(a));
   }
 }
 
 /**
- * Filter an array of photo objects by timeframe (day, week, month).
+ * Filter an array of photo objects by upload time (day, week, month).
+ * Upload-based on purpose: #/recent and #/latest describe what was uploaded.
  *
  * @param {Array<object>} photos
  * @param {'day'|'week'|'month'} timeframe
@@ -74,17 +136,14 @@ export function filterPhotosByTimeframe(photos, timeframe = "week", nowMs = Date
   const cutoff = nowMs - duration;
 
   return sortPhotos(
-    photos.filter((p) => {
-      const rawTs = p.createdAt || p.updatedAt || 0;
-      const ts = rawTs < 10000000000 ? rawTs * 1000 : rawTs;
-      return ts >= cutoff;
-    }),
-    "date-desc"
+    photos.filter((p) => uploadMs(p) >= cutoff),
+    "date-desc",
+    { basis: "upload" }
   );
 }
 
 /**
- * Group photos by chronological time buckets (e.g. Today, This Week, Month Year).
+ * Group photos by upload-time buckets (Today, Yesterday, This Week, Month Year).
  *
  * @param {Array<object>} photos
  * @param {number} [nowMs] - Optional reference time for testing
@@ -93,8 +152,8 @@ export function filterPhotosByTimeframe(photos, timeframe = "week", nowMs = Date
 export function groupPhotosByDate(photos, nowMs = Date.now()) {
   if (!Array.isArray(photos) || !photos.length) return [];
 
-  // Ensure sorted by date descending first
-  const sorted = sortPhotos(photos, "date-desc");
+  // Ensure sorted by upload time descending first
+  const sorted = sortPhotos(photos, "date-desc", { basis: "upload" });
   const groups = new Map();
 
   const oneDayMs = 86400 * 1000;
@@ -104,9 +163,7 @@ export function groupPhotosByDate(photos, nowMs = Date.now()) {
   const startOfSevenDays = startOfToday - 6 * oneDayMs;
 
   for (const photo of sorted) {
-    const rawTs = photo.createdAt || photo.updatedAt || 0;
-    // Handle seconds vs milliseconds timestamps
-    const ts = rawTs < 10000000000 ? rawTs * 1000 : rawTs;
+    const ts = uploadMs(photo);
     const pDate = new Date(ts);
 
     let label = "";

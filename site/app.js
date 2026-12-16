@@ -22,7 +22,7 @@ import { Flags } from "./flags.js";
 import { events, themes, layouts, widgets, options } from "./plugins.js";
 import { initTagCloud } from "./tagcloud.js";
 import { Favorites } from "./favorites.js";
-import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getPhotosInVisualOrder } from "./sorter.js";
+import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getPhotosInVisualOrder, formatCaptureDate } from "./sorter.js";
 import { tokenizeQuery, searchPhotos, highlightMatches } from "./search.js";
 import { initSpatialScene } from "./spatial.js";
 import {
@@ -343,17 +343,11 @@ function showLightbox() {
   });
 
   let html = "";
-  const dateStr = item.createdAt
-    ? new Date(item.createdAt * 1000).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      })
-    : "";
+  const dateStr = formatCaptureDate(item.takenAt); // capture time, never the upload time
   const dimStr = item.width && item.height ? `${item.width}×${item.height}` : "";
   if (dateStr || dimStr) {
     html += `<div class="lb-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem; font-size:0.78rem; color:#aaa;">` +
-      (dateStr ? `<span>📅 ${dateStr}</span>` : "<span></span>") +
+      (dateStr ? `<span>📅 ${esc(dateStr)}</span>` : "<span></span>") +
       (dimStr ? `<span>${dimStr}</span>` : "") +
       `</div>`;
   }
@@ -1273,7 +1267,7 @@ async function renderRecent() {
     }
 
     const filtered = filterPhotosByTimeframe(photos, currentRecentTimeframe);
-    const sorted = sortPhotos(filtered, currentSort);
+    const sorted = sortPhotos(filtered, currentSort, { basis: "upload" });
 
     const timeframeLabels = {
       day: "Past 24 Hours",
