@@ -16,7 +16,7 @@ const SHOWN = 6;
 // Fork ranks from route-forks.js: geo forks sort first (rank <= 1), collections are rank 2.
 const GEO_MAX_RANK = 1;
 const COLLECTION_RANK = 2;
-const DATE_FMT = { day: "numeric", month: "long", year: "numeric" };
+const DATE_FMT = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }; // p.t is a wall time read as UTC
 
 export function panelHtml(D, lanes, view, { more = false } = {}) {
   const L = lanes[view.lane];
@@ -51,7 +51,7 @@ export function fitSize(label, maxPx = 222, base = 16) {
 }
 
 export function leadHtml(D, { width, phone } = {}) {
-  const years = D.P.map((p) => new Date(p.t * 1000).getFullYear());
+  const years = D.P.map((p) => new Date(p.t * 1000).getUTCFullYear());
   let h =
     '<section class="lead' + (phone ? " ph" : "") + '"' + (!phone && width != null ? ' style="width:' + width + 'px"' : "") + '><div class="lm">' + fmtNum(D.N) + " photographs · " +
     Math.min(...years) + "–" + Math.max(...years) +

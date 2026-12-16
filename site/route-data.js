@@ -2,6 +2,8 @@
 //
 // Pure, DOM-free photo index and steps Route forks by.
 
+import { captureSortMs } from "./sorter.js";
+
 export const foldTag = (s) => (s || "").toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "");
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -48,8 +50,9 @@ const haversine = (a, b) => {
   return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
 };
 
+// Newest capture first (takenAt, else upload time; see sorter.js captureSortMs).
 const byNewest = (a, b) =>
-  (b.createdAt || 0) - (a.createdAt || 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  captureSortMs(b) - captureSortMs(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 const rawTags = (p) => (p.tags || p.categories || []).map((t) => String(t).trim());
 
@@ -74,7 +77,8 @@ export function buildRouteData(photos, catalog) {
       tags,
       coll: p.collectionId || "",
       desc: proseText(p.description),
-      t: p.createdAt,
+      // Seconds. A takenAt wall time is read as UTC: format it with timeZone "UTC".
+      t: captureSortMs(p) / 1000,
       lat: gps ? lat : null,
       lng: gps ? lng : null,
       gps,
