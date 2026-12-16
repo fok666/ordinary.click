@@ -517,6 +517,8 @@ input[type="file"] { color: var(--muted); }
 .lightbox-meta .chip:hover { background: rgba(255, 255, 255, .25); }
 .lightbox-meta .lb-geo { color: #cfcac2; font-size: .82rem; }
 .lightbox-meta .lb-geo a { color: var(--accent); pointer-events: auto; }
+.lightbox-meta .lb-when { color: #cfcac2; font-size: .82rem; margin-top: .25rem; }
+.lightbox-meta .lb-when a { color: var(--accent); pointer-events: auto; }
 /* --- Photo Favorites Button ----------------------------------------------- */
 .photo-fav {
   position: absolute; bottom: .4rem; right: .4rem;
