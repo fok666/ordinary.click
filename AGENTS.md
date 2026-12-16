@@ -54,6 +54,7 @@ Or run individually:
 - `python3 tests/test_processor.py`: Processor Lambda image resizing, GPS extraction & DynamoDB updates
 - `node --test tests/test_site.js`: Client-side feature flags, plugin engine & helper parity tests
 - `python3 tests/test_ig_archive.py`: Instagram archive parser, index, import & privacy read-log
+- `python3 tests/test_link_ig_media.py`: link old local-hack photos to Instagram media ids (D15)
 - `python3 tests/test_api_ig_routes.py`: Instagram archive route validation & auth
 - `node --test tests/test_admin_ig_archive.js`: Admin Instagram archive helpers
 
@@ -106,6 +107,8 @@ Instagram archive import (`lambda/api/ig_archive.py`, stdlib only, shared with t
 - `pk="IGZIP" sk="<archiveId>#<zipId>"`: `name`, `size`, `createdAt` (one item per uploaded zip)
 - `pk="IGMEDIA" sk=<igMediaId>`: curation ledger, `state` (`skipped`|`imported`), `photoId`, `archiveId`, `updatedAt`.
   No item means "new"; "removed" is derived (imported, photo since deleted). Kept when an archive is deleted.
+  Photos from the old local hack are linked by `scripts/link-ig-media.py` (filename match, unambiguous only): the
+  PHOTO gets `igMediaId` and an `imported` ledger row is written. `source` and `filename` stay as they were.
 - PHOTO items created by import also carry `igMediaId`, `takenAt` (`YYYY-MM-DDTHH:MM`, no zone; the export's
   US Pacific time converted to `PHOTO_TZ`, Terraform `photo_timezone`, default `Europe/Berlin`),
   `source="instagram"`, `filename="ig-<mediaId>.<ext>"`. Written with `if_not_exists`; only tags merge (`ADD`).
