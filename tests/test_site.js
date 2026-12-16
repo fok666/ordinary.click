@@ -10,7 +10,7 @@ import { Flags, DEFAULT_FLAGS, FLAG_DEFINITIONS } from "../site/flags.js";
 import { events, EventBus, ThemeRegistry, LayoutRegistry, WidgetRegistry, OptionsRegistry, widgets, options } from "../site/plugins.js";
 import { createSpherePoints, rotatePoint, projectPoint, filterCloudTags, getThemeColors, initTagCloud } from "../site/tagcloud.js";
 import { Favorites } from "../site/favorites.js";
-import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getVisualPhotoItems, getPhotosInVisualOrder } from "../site/sorter.js";
+import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getVisualPhotoItems, getPhotosInVisualOrder, parseTakenAt, formatCaptureDate, captureSortMs } from "../site/sorter.js";
 import { tokenizeQuery, buildPhotoSearchText, searchPhotos, highlightMatches } from "../site/search.js";
 import { PHI, calculatePhotoCoordinates, calculateDepthShader, AXIS_PRESETS } from "../site/spatial.js";
 
@@ -413,6 +413,109 @@ test("Sorter: groupPhotosByDate clusters into chronological buckets", () => {
   assert.deepEqual(groups[0].photos.map((p) => p.id), ["p1"]);
   assert.equal(groups[1].label, "Yesterday");
   assert.deepEqual(groups[1].photos.map((p) => p.id), ["p2"]);
+});
+
+// ---------------------------------------------------------------------------
+// Tests: capture date (takenAt) vs upload date (createdAt)
+// ---------------------------------------------------------------------------
+test("Capture Date: date sorts use takenAt and fall back to createdAt when takenAt is absent", () => {
+  const items = [
+    { id: "a", takenAt: "2024-05-18T18:42", createdAt: 1710000000 }, // taken May 2024, uploaded Mar 2024
+    { id: "b", takenAt: "2023-11-04T07:25", createdAt: 1710500000 }, // taken Nov 2023, uploaded latest
+    { id: "c", createdAt: 1705000000 }, // no takenAt: falls back to Jan 2024 upload
+  ];
+  assert.deepEqual(sortPhotos(items, "date-desc").map((p) => p.id), ["a", "c", "b"]);
+  assert.deepEqual(sortPhotos(items, "date-asc").map((p) => p.id), ["b", "c", "a"]);
+  // Upload basis ignores takenAt entirely
+  assert.deepEqual(sortPhotos(items, "date-desc", { basis: "upload" }).map((p) => p.id), ["b", "a", "c"]);
+});
+
+test("Capture Date: malformed takenAt values fall back to createdAt", () => {
+  const items = [
+    { id: "feb30", takenAt: "2024-02-30T10:00", createdAt: 1700000000 },
+    { id: "garbage", takenAt: "garbage", createdAt: 1800000000 },
+    { id: "hour25", takenAt: "2024-05-18T25:00", createdAt: 1650000000 },
+    { id: "space", takenAt: "2024-05-18 18:42", createdAt: 1600000000 },
+    { id: "number", takenAt: 1716055320, createdAt: 1750000000 },
+    { id: "plain", createdAt: 1740000000 },
+  ];
+  assert.deepEqual(sortPhotos(items, "date-desc").map((p) => p.id), ["garbage", "number", "plain", "feb30", "hour25", "space"]);
+  assert.equal(parseTakenAt("2024-02-30T10:00"), null);
+  assert.equal(parseTakenAt("2024-05-18T25:00"), null);
+  assert.equal(parseTakenAt(1716055320), null);
+});
+
+test("Capture Date: sorting keeps ties in input order and photos with no date last in asc", () => {
+  const sameTime = [
+    { id: "t1", takenAt: "2024-05-18T18:42" },
+    { id: "t2", takenAt: "2024-05-18T18:42" },
+    { id: "t3", takenAt: "2024-05-18T18:42" },
+  ];
+  assert.deepEqual(sortPhotos(sameTime, "date-desc").map((p) => p.id), ["t1", "t2", "t3"]);
+  assert.deepEqual(sortPhotos(sameTime, "date-asc").map((p) => p.id), ["t1", "t2", "t3"]);
+
+  const undated = [{ id: "u1" }, { id: "u2", takenAt: "2024-01-01T00:00" }, { id: "u3" }];
+  assert.deepEqual(sortPhotos(undated, "date-asc").map((p) => p.id), ["u1", "u3", "u2"]);
+});
+
+test("Capture Date: #/recent helpers stay on upload time even when takenAt differs", () => {
+  const now = 1700000000 * 1000;
+  const oneHour = 3600 * 1000;
+  const photos = [
+    { id: "oldTaken", takenAt: "2019-01-01T10:00", createdAt: Math.floor((now - oneHour) / 1000) },
+    { id: "newTaken", takenAt: "2025-06-01T10:00", createdAt: Math.floor((now - 5 * 24 * oneHour) / 1000) },
+  ];
+  // Both uploaded inside the day/week windows by createdAt, regardless of takenAt
+  assert.deepEqual(filterPhotosByTimeframe(photos, "week", now).map((p) => p.id), ["oldTaken", "newTaken"]);
+  assert.deepEqual(filterPhotosByTimeframe(photos, "day", now).map((p) => p.id), ["oldTaken"]);
+});
+
+test("Capture Date: formatCaptureDate renders the wall time without timezone conversion", () => {
+  assert.equal(formatCaptureDate("2026-12-15T18:52"), "15 Dec 2026, 18:52");
+  assert.equal(formatCaptureDate("2024-02-29T00:05"), "29 Feb 2024, 00:05");
+  // 02:30 does not exist in Europe/Berlin on this date; a Date-based path would shift it
+  assert.equal(formatCaptureDate("2026-03-29T02:30"), "29 Mar 2026, 02:30");
+  assert.equal(formatCaptureDate("2026-12-31T23:59"), "31 Dec 2026, 23:59");
+});
+
+test("Capture Date: formatCaptureDate returns empty string for missing or malformed values", () => {
+  for (const missing of [undefined, null, ""]) {
+    assert.equal(formatCaptureDate(missing), "", `missing: ${String(missing)}`);
+  }
+  for (const bad of [
+    "2023-02-29T10:00", // not a leap year
+    "2024-13-01T10:00",
+    "2024-05-18 18:42",
+    "2024-05-18T24:00",
+    "2024-05-18T10:60",
+    "18.05.2024 18:42",
+    "2024-05-18T18:42:00Z",
+    "0099-01-01T00:00", // Date.UTC would map this to 1999
+    1716055320,
+    {},
+  ]) {
+    assert.equal(formatCaptureDate(bad), "", `malformed: ${JSON.stringify(bad)}`);
+  }
+});
+
+test("Capture Date: parseTakenAt returns fields and captureSortMs falls back to upload time", () => {
+  assert.deepEqual(parseTakenAt("2026-12-15T18:52"), {
+    year: 2026, month: 12, day: 15, hour: 18, minute: 52,
+    ms: Date.UTC(2026, 11, 15, 18, 52),
+  });
+  assert.equal(captureSortMs({ takenAt: "2026-12-15T18:52", createdAt: 1 }), Date.UTC(2026, 11, 15, 18, 52));
+  assert.equal(captureSortMs({ createdAt: 1700000000 }), 1700000000 * 1000);
+  assert.equal(captureSortMs({ createdAt: 1700000000000 }), 1700000000000);
+  assert.equal(captureSortMs({}), 0);
+});
+
+test("Capture Date: spatial legend shows the capture date, not the upload date", async () => {
+  const { createPhotoLegendHtml } = await import("../site/spatial.js");
+  const withTaken = createPhotoLegendHtml({ id: "p1", takenAt: "2026-12-15T18:52", createdAt: 1700000000 });
+  assert.ok(withTaken.includes("15 Dec 2026, 18:52"), "legend must show takenAt");
+  assert.ok(!withTaken.includes("2023"), "legend must not show the upload year");
+  const noTaken = createPhotoLegendHtml({ id: "p2", createdAt: 1700000000 });
+  assert.ok(!noTaken.includes("Nov 2023"), "no capture date means no upload date");
 });
 
 // ---------------------------------------------------------------------------

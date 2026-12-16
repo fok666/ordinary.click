@@ -4,6 +4,8 @@
 // Depth-of-Field (DoF) blur, atmospheric fog shaders, camera controller, and
 // first-person navigation. Pure vanilla ES6+, zero external dependencies.
 
+import { formatCaptureDate, parseTakenAt } from "./sorter.js";
+
 export const PHI = 1.61803398875;
 
 export const AXIS_PRESETS = {
@@ -434,13 +436,7 @@ export class CameraController {
  */
 export function createPhotoLegendHtml(photo) {
   if (!photo) return "";
-  const dateStr = photo.createdAt
-    ? new Date(photo.createdAt * 1000).toLocaleDateString(undefined, {
-        year: "numeric",
-        month: "short",
-        day: "numeric",
-      })
-    : "";
+  const dateStr = formatCaptureDate(photo.takenAt); // capture time, never the upload time
 
   const desc = esc(photo.description || "");
   const formattedDesc = desc.replace(
@@ -467,7 +463,7 @@ export function createPhotoLegendHtml(photo) {
   return `
     <div class="legend-content">
       <div class="legend-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem; font-size:0.8rem; color:#bbb;">
-        <span class="legend-date">📅 ${dateStr}</span>
+        <span class="legend-date">📅 ${esc(dateStr)}</span>
         <div style="display:flex; gap:0.5rem; align-items:center;">
           ${geoBadge}
           ${resBadge}
@@ -614,7 +610,7 @@ export function initSpatialScene(viewport, rawPhotos, options = {}, onSelectPhot
     const metaTag = document.createElement("div");
     metaTag.className = "card-meta-tag";
     const tagText = (coord.tags || coord.categories || [])[0];
-    metaTag.innerHTML = `<span>${tagText ? "#" + esc(tagText) : ""}</span><span>${coord.createdAt ? new Date(coord.createdAt * 1000).getFullYear() : ""}</span>`;
+    metaTag.innerHTML = `<span>${tagText ? "#" + esc(tagText) : ""}</span><span>${parseTakenAt(coord.takenAt)?.year ?? ""}</span>`;
     card.appendChild(metaTag);
 
     card.addEventListener("click", (e) => {

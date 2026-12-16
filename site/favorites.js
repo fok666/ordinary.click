@@ -93,6 +93,7 @@ export const Favorites = {
         description: photo.description || "",
         filename: photo.filename || "",
         collectionId: photo.collectionId || null,
+        takenAt: photo.takenAt || null,
         latitude: photo.latitude ?? null,
         longitude: photo.longitude ?? null,
         createdAt: photo.createdAt || Date.now(),
