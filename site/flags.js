@@ -70,14 +70,6 @@ export const FLAG_DEFINITIONS = {
     impact: "Lets visitors save personal favorites locally in localStorage without needing an account.",
     default: true,
   },
-  tagCloud: {
-    id: "tagCloud",
-    label: "3D Interactive Tag Cloud",
-    category: "UI & Visuals",
-    purpose: "Enables the #/cloud dedicated tab and view rendering the zero-dependency 3D rotating canvas sphere.",
-    impact: "Interactive 3D tag discovery with momentum physics and fly-by dolly navigation. 60fps HTML5 canvas rendering.",
-    default: true,
-  },
   customThemes: {
     id: "customThemes",
     label: "Configurable Color Themes",

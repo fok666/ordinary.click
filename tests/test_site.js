@@ -8,7 +8,6 @@ import fs from "node:fs";
 // Import modules to test
 import { Flags, DEFAULT_FLAGS, FLAG_DEFINITIONS } from "../site/flags.js";
 import { events, EventBus, ThemeRegistry, LayoutRegistry, WidgetRegistry, OptionsRegistry, widgets, options } from "../site/plugins.js";
-import { createSpherePoints, rotatePoint, projectPoint, filterCloudTags, getThemeColors, initTagCloud } from "../site/tagcloud.js";
 import { Favorites } from "../site/favorites.js";
 import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getVisualPhotoItems, getPhotosInVisualOrder, parseTakenAt, formatCaptureDate, captureSortMs } from "../site/sorter.js";
 import { tokenizeQuery, buildPhotoSearchText, searchPhotos, highlightMatches } from "../site/search.js";
@@ -61,14 +60,14 @@ test("Flags: localStorage overrides work", () => {
 
 test("Flags: query string overrides have highest priority", () => {
   const mockStorage = createMockStorage();
-  mockStorage.setItem("oc.flags", JSON.stringify({ tagCloud: false }));
+  mockStorage.setItem("oc.flags", JSON.stringify({ instantSearch: false }));
   globalThis.localStorage = mockStorage;
   globalThis.window = {
-    location: { search: "?flag:tagCloud=1&flag:randomRoute=0" },
+    location: { search: "?flag:instantSearch=1&flag:randomRoute=0" },
   };
 
   try {
-    assert.equal(Flags.isEnabled("tagCloud"), true);
+    assert.equal(Flags.isEnabled("instantSearch"), true);
     assert.equal(Flags.isEnabled("randomRoute"), false);
   } finally {
     delete globalThis.localStorage;
@@ -273,62 +272,6 @@ test("Pure Helpers: Haversine distance calculation", () => {
 
   // Same point distance is 0
   assert.equal(haversineKm(47.0, 8.0, 47.0, 8.0), 0);
-});
-
-// ---------------------------------------------------------------------------
-// Tests: 3D Tag Cloud Math
-// ---------------------------------------------------------------------------
-test("TagCloud: createSpherePoints generates points within sphere radius", () => {
-  const tags = [
-    { name: "nature", count: 10 },
-    { name: "urban", count: 5 },
-    { name: "portrait", count: 2 },
-  ];
-  const radius = 100;
-  const points = createSpherePoints(tags, radius);
-
-  assert.equal(points.length, 3);
-  for (const p of points) {
-    const dist = Math.hypot(p.x, p.y, p.z);
-    assert.ok(Math.abs(dist - radius) < 1.0, `Point distance ${dist} should equal radius ${radius}`);
-  }
-});
-
-test("TagCloud: rotatePoint preserves 3D radius", () => {
-  const p = { x: 50, y: 50, z: 70.71 };
-  const rBefore = Math.hypot(p.x, p.y, p.z);
-  const rotated = rotatePoint(p, 0.5, -0.3);
-  const rAfter = Math.hypot(rotated.x, rotated.y, rotated.z);
-
-  assert.ok(Math.abs(rBefore - rAfter) < 0.001, "Rotation should preserve distance from center");
-});
-
-test("TagCloud: projectPoint maps points with depth scale and alpha", () => {
-  const front = { x: 0, y: 0, z: 50 };
-  const back = { x: 0, y: 0, z: -50 };
-  const pFront = projectPoint(front, 400, 400, 100);
-  const pBack = projectPoint(back, 400, 400, 100);
-
-  // Front point should be larger and more opaque than back point
-  assert.ok(pFront.scale > pBack.scale, "Front point scale must be larger than back point scale");
-  assert.ok(pFront.alpha > pBack.alpha, "Front point alpha must be higher than back point alpha");
-});
-
-test("TagCloud: filterCloudTags limits tag count and sorts by frequency", () => {
-  const tags = [
-    { name: "rare", count: 1 },
-    { name: "popular", count: 20 },
-    { name: "medium", count: 5 },
-    { name: "frequent", count: 15 },
-  ];
-  const limited = filterCloudTags(tags, 2);
-  assert.equal(limited.length, 2);
-  assert.equal(limited[0].name, "popular");
-  assert.equal(limited[1].name, "frequent");
-
-  // If under limit, preserves array
-  const underLimit = filterCloudTags(tags, 10);
-  assert.equal(underLimit.length, 4);
 });
 
 // ---------------------------------------------------------------------------
@@ -802,16 +745,6 @@ test("Flags: metadata catalog defines explanations and impact for every flag", (
 });
 
 // ---------------------------------------------------------------------------
-// Tests: TagCloud Theme Colors Resolution
-// ---------------------------------------------------------------------------
-test("TagCloud: getThemeColors resolves fallback colors in headless environment", () => {
-  const colors = getThemeColors();
-  assert.ok(colors.baseColor);
-  assert.ok(colors.accentColor);
-  assert.equal(typeof colors.isDark, "boolean");
-});
-
-// ---------------------------------------------------------------------------
 // Tests: Search Matcher XSS Hardening
 // ---------------------------------------------------------------------------
 test("Search: highlightMatches escapes raw HTML and preserves safe mark tags", () => {
@@ -834,26 +767,12 @@ test("OptionsRegistry: registers baseline options with explanations and validati
   assert.ok(ids.includes("theme"));
   assert.ok(ids.includes("layout"));
   assert.ok(ids.includes("sortStrategy"));
-  assert.ok(ids.includes("tagCloudMaxTags"));
   assert.ok(ids.includes("showMicroTips"));
 
   assert.equal(options.getValue("layout"), "grid");
   options.setValue("layout", "masonry");
   assert.equal(options.getValue("layout"), "masonry");
   options.setValue("layout", "grid"); // restore
-});
-
-test("WidgetRegistry: registers and executes tagcloud widget slot", () => {
-  let initCalled = false;
-  const mockContainer = { innerHTML: "", querySelector: () => ({ id: "tagcloud-canvas" }) };
-
-  widgets.renderSlot("cover:tagcloud", mockContainer, {
-    tags: [{ name: "nature", count: 5 }],
-    onInit: () => { initCalled = true; },
-  });
-
-  assert.ok(mockContainer.innerHTML.includes("tagcloud-canvas"));
-  assert.equal(initCalled, true);
 });
 
 // ---------------------------------------------------------------------------
@@ -928,7 +847,7 @@ test("Theme Modal: Done button, backdrop click, and Escape key dismiss modal", (
 // ---------------------------------------------------------------------------
 // Tests: Header Menu & Navigation Tab Updates
 // ---------------------------------------------------------------------------
-test("Header & Navigation: index.html contains collapsed menu, Tag Cloud tab, and removed Random tab", () => {
+test("Header & Navigation: index.html contains collapsed menu, no Tag Cloud tab, and removed Random tab", () => {
   const indexHtml = fs.readFileSync(new URL("../site/index.html", import.meta.url), "utf8");
 
   // Verify top-right collapsed menu structure
@@ -938,9 +857,9 @@ test("Header & Navigation: index.html contains collapsed menu, Tag Cloud tab, an
   assert.ok(indexHtml.includes('id="menu-help-btn"'), "index.html must contain #menu-help-btn");
   assert.ok(indexHtml.includes('href="/admin/"') || indexHtml.includes('href="/admin"'), "index.html must link to /admin/");
 
-  // Verify Tag Cloud tab exists in navigation
-  assert.ok(indexHtml.includes('href="#/cloud"'), "index.html navigation must link to #/cloud");
-  assert.ok(indexHtml.includes('data-route="/cloud"'), "index.html navigation must have data-route='/cloud'");
+  // The tag cloud is gone: no nav tab, no script
+  assert.equal(indexHtml.includes("#/cloud"), false, "index.html must not link to #/cloud");
+  assert.equal(fs.existsSync(new URL("../site/tagcloud.js", import.meta.url)), false, "site/tagcloud.js must be deleted");
 
   // Verify Random tab is removed from site-nav
   const navMatch = indexHtml.match(/<nav class="site-nav"[\s\S]*?<\/nav>/);
@@ -956,32 +875,6 @@ test("Visitor Isolation: index.html has zero admin modals or auth forms", () => 
   assert.equal(indexHtml.includes('id="drag-drop-overlay"'), false, "index.html must not contain #drag-drop-overlay");
   assert.equal(indexHtml.includes('id="spatial-viewport"'), false, "index.html must not hardcode #spatial-viewport");
   assert.ok(indexHtml.includes('href="/admin/"') || indexHtml.includes('href="/admin"'), "index.html must link to /admin/");
-});
-
-test("TagCloud: initTagCloud returns zoom and reset controls for fly-by navigation", () => {
-  let listeners = {};
-  const mockCanvas = {
-    getContext: () => ({
-      clearRect: () => {},
-      fillText: () => {},
-    }),
-    getBoundingClientRect: () => ({ width: 600, height: 400, left: 0, top: 0 }),
-    addEventListener: (evt, fn) => { listeners[evt] = fn; },
-    removeEventListener: () => {},
-    style: {},
-  };
-
-  const cleanup = initTagCloud(mockCanvas, [{ name: "scenery", count: 10 }], () => {});
-  assert.equal(typeof cleanup, "function");
-  assert.equal(typeof cleanup.zoomIn, "function", "cleanup must expose zoomIn for HUD control");
-  assert.equal(typeof cleanup.zoomOut, "function", "cleanup must expose zoomOut for HUD control");
-  assert.equal(typeof cleanup.reset, "function", "cleanup must expose reset for HUD control");
-
-  // Verify controls do not throw
-  cleanup.zoomIn();
-  cleanup.zoomOut();
-  cleanup.reset();
-  cleanup();
 });
 
 // ---------------------------------------------------------------------------
@@ -1146,7 +1039,7 @@ test("Spatial HUD: golden ratio coarseness scales coordinates proportionally", (
 // Tests: Visitor read-only site (admin code lives only under /admin/)
 // ---------------------------------------------------------------------------
 const readSite = (name) => fs.readFileSync(new URL(`../site/${name}`, import.meta.url), "utf8");
-const VISITOR_SCRIPTS = ["app.js", "flags.js", "home.js", "plugins.js", "favorites.js", "search.js", "sorter.js", "spatial.js", "tagcloud.js"];
+const VISITOR_SCRIPTS = ["app.js", "flags.js", "home.js", "plugins.js", "favorites.js", "search.js", "sorter.js", "spatial.js"];
 
 test("Visitor Read-only: dragDropUpload flag is gone and the flag set is exactly the visitor flags", () => {
   const mockStorage = createMockStorage();
@@ -1155,7 +1048,7 @@ test("Visitor Read-only: dragDropUpload flag is gone and the flag set is exactly
     assert.equal(Flags.isEnabled("dragDropUpload"), false);
     assert.deepEqual(Object.keys(Flags.getDefinitions()).sort(), [
       "blurredLightbox", "contextHelp", "customLayouts", "customThemes", "favorites", "instantSearch",
-      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "routeHome", "spatialHome", "tagCloud",
+      "latestRoute", "mapView", "photoSorting", "randomRoute", "recentRoute", "routeHome", "spatialHome",
     ]);
     assert.equal(Flags.isEnabled("spatialHome"), false);
   } finally {

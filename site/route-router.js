@@ -3,7 +3,6 @@
 const ALWAYS_OTHER = new Set(["/stream", "/tags", "/categories", "/collections", "/map"]);
 const GATED_OTHER = {
   "/spatial": "spatialHome",
-  "/cloud": "tagCloud",
   "/random": "randomRoute",
   "/latest": "latestRoute",
   "/recent": "recentRoute",

@@ -92,7 +92,7 @@ test("3. hashchange hands a Route hash to the shown Route and otherwise re-rende
   const first = hashChange({ routeShown: true, hash: "#/r/t%3Aalps~p2?at=p2" });
   assert.deepEqual(first.calls, [["handleHash", "/r/t%3Aalps~p2?at=p2"]]);
 
-  for (const c of [hashChange({ routeShown: false, hash: "#/r/t%3Aalps~p2?at=p2" }), hashChange({ routeShown: true, hash: "#/cloud" })]) {
+  for (const c of [hashChange({ routeShown: false, hash: "#/r/t%3Aalps~p2?at=p2" }), hashChange({ routeShown: true, hash: "#/search" })]) {
     assert.deepEqual(c.calls, [["closeLightbox", { restoreFocus: false }], ["scrollTo", 0, 0], ["route"]]);
   }
 });
@@ -120,7 +120,7 @@ function routeAt(hash, { routeShown = false, routeHome = true } = {}) {
     routeClaims,
   };
   for (const n of [
-    "renderRoute", "renderSpatial", "renderTags", "renderTagCloud", "renderCollections", "renderMap",
+    "renderRoute", "renderSpatial", "renderTags", "renderCollections", "renderMap",
     "renderRandom", "renderLatest", "renderRecent", "renderFavorites", "renderSearch", "renderNearby",
     "renderTag", "renderCollection", "renderHome",
   ]) scope[n] = r.fn(n);
@@ -138,17 +138,17 @@ test("4. route() sends claimed hashes to Route and the rest down the existing la
   assert.deepEqual(rendered(routeAt("#/stream")), [["renderHome", "/stream"]]);
   assert.deepEqual(rendered(routeAt("#/tags")), [["renderTags"]]);
 
-  const cloud = routeAt("#/cloud", { routeShown: true });
-  assert.deepEqual(cloud.names().filter((n) => n === "destroy" || n === "renderTagCloud"), ["destroy", "renderTagCloud"]);
-  assert.equal(cloud.names().filter((n) => n === "destroy").length, 1);
+  const search = routeAt("#/search", { routeShown: true });
+  assert.deepEqual(search.names().filter((n) => n === "destroy" || n === "renderSearch"), ["destroy", "renderSearch"]);
+  assert.equal(search.names().filter((n) => n === "destroy").length, 1);
 });
 
 test("4c. route() drops the destroyed Route handle so the next Route hash mounts fresh", () => {
   // renderRoute is stubbed, so only route() itself can have cleared the handle.
-  assert.equal(routeAt("#/cloud", { routeShown: true }).routeViewAfter, null);
+  assert.equal(routeAt("#/search", { routeShown: true }).routeViewAfter, null);
   assert.equal(routeAt("#/r/t%3Aalps~p2?at=p4", { routeShown: true }).routeViewAfter, null);
   assert.equal(routeAt("#/stream", { routeShown: true }).routeViewAfter, null);
-  assert.equal(routeAt("#/cloud").routeViewAfter, null);
+  assert.equal(routeAt("#/search").routeViewAfter, null);
 });
 
 test("4b. route() with routeHome off renders the stream for #/ and Route hashes", () => {

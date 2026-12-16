@@ -20,8 +20,7 @@
 //   #/when/<YYYY-MM-DD>,<day|week|month>  photos taken around a date
 //
 import { Flags } from "./flags.js";
-import { events, themes, layouts, widgets, options } from "./plugins.js";
-import { initTagCloud } from "./tagcloud.js";
+import { events, themes, layouts } from "./plugins.js";
 import { Favorites } from "./favorites.js";
 import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getPhotosInVisualOrder, formatCaptureDate, parseTakenAt } from "./sorter.js";
 import { tokenizeQuery, searchPhotos, highlightMatches } from "./search.js";
@@ -1236,74 +1235,6 @@ async function renderRandom() {
 }
 
 // ---------------------------------------------------------------------------
-// Tag Cloud Dedicated Tab View (#/cloud)
-// Full fly-by 3D canvas with zoom, dolly, pan, and HUD navigation
-// ---------------------------------------------------------------------------
-let activeCloudCleanup = null;
-async function renderTagCloud() {
-  markActiveNav("/cloud");
-  if (activeCloudCleanup) {
-    activeCloudCleanup();
-    activeCloudCleanup = null;
-  }
-  render(`
-    <div class="page-head">
-      <h2>3D Tag Cloud</h2>
-      <p>Fly-by interactive tag discovery across the archive</p>
-    </div>
-    <section class="loading"><p>Generating 3D tag space…</p></section>
-  `);
-  try {
-    const cat = await getCatalog();
-    const tags = cat.tags || [];
-    if (!tags.length) {
-      render(`
-        <div class="page-head">
-          <h2>3D Tag Cloud</h2>
-        </div>
-        <section class="empty"><p>No tags available yet.</p></section>
-      `);
-      return;
-    }
-
-    render(`
-      <div class="page-head">
-        <h2>3D Tag Cloud</h2>
-        <p>Explore <strong>${tags.length}</strong> tags • Drag to rotate, scroll/pinch to fly through, click tag to view</p>
-      </div>
-      <div class="tagcloud-page-view">
-        <canvas id="tagcloud-fullscreen-canvas" class="tagcloud-canvas-fullscreen"></canvas>
-        <div class="tagcloud-hud">
-          <button type="button" class="tagcloud-hud-btn" id="cloud-zoom-in" title="Zoom In (Fly forward)">＋</button>
-          <button type="button" class="tagcloud-hud-btn" id="cloud-zoom-out" title="Zoom Out (Fly backward)">−</button>
-          <button type="button" class="tagcloud-hud-btn" id="cloud-reset" title="Reset Camera">↺</button>
-          <span class="tagcloud-hud-hint">Scroll to fly through • Drag to orbit</span>
-        </div>
-      </div>
-    `);
-
-    const canvas = document.getElementById("tagcloud-fullscreen-canvas");
-    if (canvas) {
-      const maxTags = options.getValue("tagCloudMaxTags") || 60;
-      activeCloudCleanup = initTagCloud(
-        canvas,
-        tags,
-        (tagName) => {
-          location.hash = `#/t/${encodeURIComponent(tagName)}`;
-        },
-        { maxTags: Math.max(maxTags, 50) }
-      );
-
-      document.getElementById("cloud-zoom-in")?.addEventListener("click", () => activeCloudCleanup?.zoomIn?.());
-      document.getElementById("cloud-zoom-out")?.addEventListener("click", () => activeCloudCleanup?.zoomOut?.());
-      document.getElementById("cloud-reset")?.addEventListener("click", () => activeCloudCleanup?.reset?.());
-    }
-  } catch (err) {
-    render(`<section class="empty"><p>Couldn't load tag cloud: ${esc(err.message)}</p></section>`);
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Recent Photos Route (#/recent) with Day/Week/Month selector
 // ---------------------------------------------------------------------------
 let currentRecentTimeframe = "week"; // 'day' | 'week' | 'month'
@@ -1616,7 +1547,6 @@ function syncNavWithFlags() {
   const nav = document.getElementById("site-nav");
   if (!nav) return;
   const flagMap = {
-    "/cloud": "tagCloud",
     "/recent": "recentRoute",
     "/random": "randomRoute",
     "/favorites": "favorites",
@@ -1724,7 +1654,6 @@ function route() {
   if (routeClaims(fullHash, (n) => Flags.isEnabled(n))) return renderRoute(fullHash);
   if (hash === "/stream") return renderHome("/stream");
   if (hash === "/tags" || hash === "/categories") return renderTags();
-  if (hash === "/cloud" && Flags.isEnabled("tagCloud")) return renderTagCloud();
   if (hash === "/collections") return renderCollections();
   if (hash === "/map") return renderMap();
   if (hash === "/random" && Flags.isEnabled("randomRoute")) return renderRandom();

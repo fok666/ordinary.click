@@ -217,38 +217,6 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: .1px; 
   background: var(--accent); color: var(--accent-contrast); font-weight: 600;
   box-shadow: 0 1px 3px rgba(0,0,0,.15);
 }
-/* Dedicated Tag Cloud Tab View */
-.tagcloud-page-view {
-  position: relative; width: 100%; height: calc(100vh - var(--header-h, 75px) - 90px);
-  min-height: 520px; display: flex; flex-direction: column;
-}
-.tagcloud-canvas-fullscreen {
-  flex: 1; width: 100%; height: 100%; display: block; border-radius: var(--radius);
-  background: radial-gradient(circle at center, color-mix(in srgb, var(--surface) 60%, transparent), transparent 75%);
-  cursor: grab;
-}
-.tagcloud-hud {
-  position: absolute; bottom: 1.25rem; left: 50%; transform: translateX(-50%);
-  display: flex; align-items: center; gap: .8rem;
-  background: color-mix(in srgb, var(--surface) 90%, transparent);
-  backdrop-filter: blur(12px); border: 1px solid var(--border-strong);
-  border-radius: 999px; padding: .35rem .85rem; box-shadow: var(--shadow-md);
-  z-index: 10;
-}
-.tagcloud-hud-btn {
-  width: 2rem; height: 2rem; padding: 0; display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2);
-  color: var(--fg); font-size: 1.1rem; cursor: pointer; transition: all .15s;
-}
-.tagcloud-hud-btn:hover {
-  border-color: var(--accent); color: var(--accent); transform: scale(1.08);
-}
-.tagcloud-hud-hint {
-  font-size: .8rem; color: var(--muted); white-space: nowrap; user-select: none;
-}
-@media (max-width: 600px) {
-  .tagcloud-hud-hint { display: none; }
-}
 /* --- Layout --------------------------------------------------------------- */
 .layout {
   max-width: var(--maxw);
@@ -748,20 +716,6 @@ input[type="file"] { color: var(--muted); }
   flex-wrap: wrap; gap: .8rem; margin-bottom: 1.5rem;
 }
 .favorites-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
-/* --- 3D Tag Cloud Widget -------------------------------------------------- */
-.tagcloud-wrapper {
-  margin: 1.5rem 0 2rem; padding: 1.25rem;
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius); text-align: center;
-  box-shadow: var(--shadow-sm);
-}
-.tagcloud-header { margin-bottom: .4rem; }
-.tagcloud-header h3 { margin: 0; font-size: 1.15rem; }
-.tagcloud-hint { color: var(--muted); font-size: .8rem; margin-top: .2rem; }
-.tagcloud-canvas {
-  display: block; margin: 0 auto; width: 100%;
-  max-width: 780px; height: 420px;
-}
 /* --- Contextual Help & Navigation Tips ------------------------------------ */
 .help-tip-badge {
   display: inline-flex; align-items: center; justify-content: center;
@@ -862,13 +816,11 @@ button.chip:hover { border-color: var(--accent); color: var(--accent); }
   .lightbox-close, .lightbox-fav { width: 38px; height: 38px; font-size: 1.2rem; top: .6rem; }
   .lightbox-close { right: .6rem; }
   .lightbox-fav { right: 3.4rem; font-size: 1.1rem; }
-  .tagcloud-canvas { height: 340px; }
 }
 @media (max-width: 420px) {
   .photo-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
   .photo-grid.photo-grid-masonry { columns: 2 120px; }
   .card-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-  .tagcloud-canvas { height: 280px; }
 }
 /* --- 3D Spatial Landscape Viewport --------------------------------------- */
 .spatial-viewport {
