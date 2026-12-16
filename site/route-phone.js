@@ -10,7 +10,7 @@ import { esc, leadHtml, fitSize } from "./route-panel.js";
 export const FOCUS_LINE = 0.38;
 
 const SHOWN = 6;
-const DATE_FMT = { day: "numeric", month: "long", year: "numeric" };
+const DATE_FMT = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }; // p.t is a wall time read as UTC
 const NAME_MAX = 26;
 
 export function phoneColumn(D, L, vw) {
