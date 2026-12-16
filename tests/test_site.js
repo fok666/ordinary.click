@@ -13,6 +13,7 @@ import { Favorites } from "../site/favorites.js";
 import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getVisualPhotoItems, getPhotosInVisualOrder, parseTakenAt, formatCaptureDate, captureSortMs } from "../site/sorter.js";
 import { tokenizeQuery, buildPhotoSearchText, searchPhotos, highlightMatches } from "../site/search.js";
 import { PHI, calculatePhotoCoordinates, calculateDepthShader, AXIS_PRESETS } from "../site/spatial.js";
+import { TIME_FORK_MIN, parseWhenRoute, whenHref, shiftDate, windowAround, photosInWindow, timeForks, formatDay, isCalendarDate } from "../site/time-forks.js";
 
 // Helper mocks for browser globals when testing in Node
 function createMockStorage() {
@@ -1583,14 +1584,127 @@ test("Spatial perf: render loop culls, demotes full-size images and skips unchan
   assert.ok(spatialJs.includes("coord.thumb"), "images must demote back to thumbnails");
 });
 
+// ---------------------------------------------------------------------------
+// Tests: Time-proximity forks (#/when/<date>,<unit>)
+// ---------------------------------------------------------------------------
+const dated = (id, takenAt) => ({ id, takenAt });
 
+test("Time Forks: parseWhenRoute accepts day, week and month and rejects bad dates and units", () => {
+  assert.deepEqual(parseWhenRoute("2026-12-16,week"), { date: "2026-12-16", unit: "week" });
+  assert.deepEqual(parseWhenRoute("2028-02-29,month"), { date: "2028-02-29", unit: "month" });
+  assert.equal(parseWhenRoute("2026-02-30,day"), null, "Feb 30 does not exist");
+  assert.equal(parseWhenRoute("2026-13-01,day"), null, "month 13");
+  assert.equal(parseWhenRoute("2026-12-16,year"), null, "unknown unit");
+  assert.equal(parseWhenRoute("2026-12-16"), null, "missing unit");
+  assert.equal(parseWhenRoute("2026-12-16T18:00,day"), null, "takenAt is not a route date");
+  assert.equal(parseWhenRoute(undefined), null);
+  assert.equal(whenHref("2026-12-16", "week"), "#/when/2026-12-16,week");
+  assert.equal(isCalendarDate("2025-02-29"), false, "2025 is not a leap year");
+});
 
+test("Time Forks: windows are centred on the date, day = that date, week = 7 days, month = 31 days", () => {
+  assert.deepEqual(windowAround("2026-06-15", "day"), { from: "2026-06-15T00:00", to: "2026-06-15T23:59" });
+  assert.deepEqual(windowAround("2026-06-15", "week"), { from: "2026-06-12T00:00", to: "2026-06-18T23:59" });
+  assert.deepEqual(windowAround("2026-06-15", "month"), { from: "2026-05-31T00:00", to: "2026-06-30T23:59" });
+  assert.equal(windowAround("2026-06-15", "year"), null);
+  assert.equal(windowAround("nope", "day"), null);
+});
 
+test("Time Forks: windows cross month and year boundaries", () => {
+  // Week across a year end: 2027-01-01 +/- 3 days.
+  assert.deepEqual(windowAround("2027-01-01", "week"), { from: "2026-12-29T00:00", to: "2027-01-04T23:59" });
+  // Month across a year end: 2027-01-05 +/- 15 days.
+  assert.deepEqual(windowAround("2027-01-05", "month"), { from: "2026-12-21T00:00", to: "2027-01-20T23:59" });
+  // Early January week that reaches back into December.
+  assert.equal(shiftDate("2026-01-02", -3), "2025-12-30");
+  assert.equal(shiftDate("2026-12-30", 3), "2027-01-02");
+});
 
+test("Time Forks: shiftDate handles leap days and non-leap February", () => {
+  assert.equal(shiftDate("2028-02-29", 1), "2028-03-01");
+  assert.equal(shiftDate("2028-03-01", -15), "2028-02-15");
+  assert.equal(shiftDate("2026-02-28", 1), "2026-03-01");
+  assert.equal(shiftDate("2026-03-01", -1), "2026-02-28");
+  assert.equal(shiftDate("2026-12-31", 1), "2027-01-01");
+});
 
+test("Time Forks: photosInWindow includes both edges, excludes the next and previous day, sorts oldest first", () => {
+  const photos = [
+    dated("late", "2026-06-18T23:59"),
+    dated("after", "2026-06-19T00:00"),
+    dated("first", "2026-06-12T00:00"),
+    dated("before", "2026-06-11T23:59"),
+    dated("mid", "2026-06-15T09:30"),
+  ];
+  const ids = photosInWindow(photos, windowAround("2026-06-15", "week")).map((p) => p.id);
+  assert.deepEqual(ids, ["first", "mid", "late"]);
+});
 
+test("Time Forks: photos without a valid takenAt never fall inside a window", () => {
+  const photos = [
+    { id: "none", createdAt: 1781000000 },
+    { id: "null", takenAt: null },
+    { id: "bad", takenAt: "2026-06-15 10:00" },
+    { id: "impossible", takenAt: "2026-06-31T10:00" },
+    { id: "ok", takenAt: "2026-06-15T10:00" },
+  ];
+  assert.deepEqual(photosInWindow(photos, windowAround("2026-06-15", "month")).map((p) => p.id), ["ok"]);
+  assert.deepEqual(photosInWindow(photos, null), [], "no window means no photos");
+  assert.deepEqual(photosInWindow(null, windowAround("2026-06-15", "day")), []);
+});
 
+test("Time Forks: timeForks drops windows below the minimum and returns counts day, week, month", () => {
+  const photos = [
+    dated("a", "2026-06-15T08:00"),
+    dated("b", "2026-06-15T09:00"),
+    dated("c", "2026-06-15T10:00"),
+    dated("d", "2026-06-17T10:00"),
+    dated("e", "2026-06-30T10:00"),
+  ];
+  assert.equal(TIME_FORK_MIN, 3);
+  // day: a, b, c (3); week 06-12..06-18: a..d (4); month 05-31..06-30: all 5.
+  assert.deepEqual(timeForks(photos, "2026-06-15"), [
+    { unit: "day", count: 3, date: "2026-06-15" },
+    { unit: "week", count: 4, date: "2026-06-15" },
+    { unit: "month", count: 5, date: "2026-06-15" },
+  ]);
+});
 
+test("Time Forks: a fork with the same count as the smaller kept fork is the same set and is dropped", () => {
+  const photos = [
+    dated("a", "2026-06-15T08:00"),
+    dated("b", "2026-06-15T09:00"),
+    dated("c", "2026-06-15T10:00"),
+  ];
+  // day, week and month all hold the same three photos.
+  assert.deepEqual(timeForks(photos, "2026-06-15"), [{ unit: "day", count: 3, date: "2026-06-15" }]);
+});
 
+test("Time Forks: sparse photos offer no forks, and an invalid anchor date offers none", () => {
+  const photos = [dated("a", "2026-06-15T08:00"), dated("b", "2026-06-15T09:00")];
+  assert.deepEqual(timeForks(photos, "2026-06-15"), [], "two photos is below the minimum");
+  assert.deepEqual(timeForks(photos, "2026-06-31"), []);
+  assert.deepEqual(timeForks(photos, undefined), []);
+});
 
+test("Time Forks: the anchor's window counts only dated photos, across a year boundary", () => {
+  const photos = [
+    dated("x1", "2026-12-22T10:00"),
+    dated("x2", "2027-01-03T10:00"),
+    dated("x3", "2027-01-05T10:00"),
+    dated("x4", "2027-01-20T23:59"),
+    dated("x5", "2027-01-21T00:00"),
+    { id: "x6", createdAt: 1781000000 },
+  ];
+  // month window around 2027-01-05 is 2026-12-21..2027-01-20 (x1..x4).
+  const forks = timeForks(photos, "2027-01-05");
+  assert.deepEqual(forks.find((f) => f.unit === "month"), { unit: "month", count: 4, date: "2027-01-05" });
+  // week window 2027-01-02..2027-01-08 holds x2 and x3 only: below the minimum.
+  assert.equal(forks.find((f) => f.unit === "week"), undefined);
+});
 
+test("Time Forks: formatDay names the day without timezone conversion", () => {
+  assert.equal(formatDay("2026-12-16"), "16 December 2026");
+  assert.equal(formatDay("2028-02-29"), "29 February 2028");
+  assert.equal(formatDay("2026-02-30"), "");
+});

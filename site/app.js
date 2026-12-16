@@ -17,14 +17,16 @@
 //   #/collection/<id>       one collection
 //   #/map                   geo-tagged photos
 //   #/near/<lat>,<lng>,<km>  photos within a radius of a point
+//   #/when/<YYYY-MM-DD>,<day|week|month>  photos taken around a date
 //
 import { Flags } from "./flags.js";
 import { events, themes, layouts, widgets, options } from "./plugins.js";
 import { initTagCloud } from "./tagcloud.js";
 import { Favorites } from "./favorites.js";
-import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getPhotosInVisualOrder, formatCaptureDate } from "./sorter.js";
+import { sortPhotos, filterPhotosByTimeframe, groupPhotosByDate, getPhotosInVisualOrder, formatCaptureDate, parseTakenAt } from "./sorter.js";
 import { tokenizeQuery, searchPhotos, highlightMatches } from "./search.js";
 import { initSpatialScene } from "./spatial.js";
+import { TIME_UNITS, parseWhenRoute, whenHref, windowAround, photosInWindow, timeForks, formatDay } from "./time-forks.js";
 import {
   HOME_PAGE_SIZE,
   filterHomePhotos,
@@ -364,7 +366,25 @@ function showLightbox() {
     const lon = Number(item.longitude).toFixed(5);
     html += `<div class="lb-geo">📍 ${esc(lat)}, ${esc(lon)} — <a href="#/near/${lat},${lon},${NEAR_DEFAULT_KM}">🧭 nearby</a> · <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}" target="_blank" rel="noopener">map</a></div>`;
   }
+  const hasDate = parseTakenAt(item.takenAt) !== null;
+  if (hasDate) html += `<div class="lb-when"></div>`;
   lightboxMeta.innerHTML = html;
+  if (hasDate) fillLightboxWhen(item);
+}
+
+// "Around that day / week / month" forks, with counts. The lightbox only holds
+// the current view, so counts come from the full photo list, filled in once it loads.
+const WHEN_LABELS = { day: "that day", week: "that week", month: "that month" };
+async function fillLightboxWhen(item) {
+  let photos;
+  try { photos = await getPhotos(); } catch { return; }
+  const box = lightboxMeta.querySelector(".lb-when");
+  // Skip if the lightbox moved to another photo, or the meta was re-rendered, meanwhile.
+  if (!box || lightboxItems[lightboxIndex]?.id !== item.id) return;
+  const forks = timeForks(photos, item.takenAt.slice(0, 10));
+  if (!forks.length) { box.remove(); return; }
+  box.innerHTML = `🗓 around ${forks.map((f) =>
+    `<a href="${esc(whenHref(f.date, f.unit))}">${esc(WHEN_LABELS[f.unit])} (${f.count})</a>`).join(" · ")}`;
 }
 
 lightbox.querySelector(".lightbox-close").addEventListener("click", closeLightbox);
@@ -1044,6 +1064,39 @@ function haversineKm(aLat, aLng, bLat, bLng) {
   return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
+// #/when/<date>,<unit>: photos whose takenAt falls in the window around the date,
+// oldest first. The chips list the other windows that hold enough photos.
+async function renderWhen(date, unit) {
+  markActiveNav("");
+  render(`<section class="loading"><p>Loading…</p></section>`);
+  try {
+    const photos = await getPhotos();
+    const list = photosInWindow(photos, windowAround(date, unit));
+    const forks = timeForks(photos, date);
+    const units = Object.keys(TIME_UNITS).filter((u) => u === unit || forks.some((f) => f.unit === u));
+    const chips = units.map((u) => {
+      const count = u === unit ? list.length : forks.find((f) => f.unit === u).count;
+      return `<a class="chip${u === unit ? " on" : ""}" href="${esc(whenHref(date, u))}">${esc(WHEN_LABELS[u])} (${count})</a>`;
+    }).join("");
+    const span = { day: "on this day", week: "within 3 days either side", month: "within 15 days either side" }[unit];
+    render(`
+      <div class="page-head">
+        <div class="breadcrumb"><a href="#/">Home</a> / around a date</div>
+        <h2>Around ${esc(formatDay(date))}</h2>
+        <p>${list.length} photo${list.length === 1 ? "" : "s"} taken ${span}</p>
+        <div class="chip-row when-units">${chips}</div>
+        ${DRILLDOWN_HTML}
+      </div>
+      ${list.length
+        ? `<div class="photo-grid">${list.map((p, i) => photoTile(p, i)).join("")}</div>`
+        : `<section class="empty"><p>No dated photos in this window.</p></section>`}
+    `);
+    await mountDrilldown(list, null, false);
+  } catch (err) {
+    render(`<section class="empty"><a class="breadcrumb" href="#/">← Home</a><p>Couldn't load photos: ${esc(err.message)}</p></section>`);
+  }
+}
+
 // ponytail: filters the /api/geo payload client-side — a personal gallery's
 // geo list is a few hundred rows. Add a server-side geohash query if it grows.
 async function renderNearby(lat, lng, km) {
@@ -1682,6 +1735,9 @@ function route() {
 
   let m = hash.match(/^\/near\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/);
   if (m) return renderNearby(Number(m[1]), Number(m[2]), Number(m[3]));
+  m = hash.match(/^\/when\/(.+)$/);
+  const when = m && parseWhenRoute(m[1]);
+  if (when) return renderWhen(when.date, when.unit);
   m = hash.match(/^\/(?:t|c)\/(.+)$/);
   if (m) return renderTag(decodeURIComponent(m[1]));
   m = hash.match(/^\/collection\/(.+)$/);

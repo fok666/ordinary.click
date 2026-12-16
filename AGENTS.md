@@ -76,7 +76,7 @@ Work in small testable steps. Test after each step. Do not move on until the ste
 ### JavaScript (Frontend)
 
 - No build step, no transpilation, no framework
-- Hash-based routing (`#/`, `#/tags`, `#/t/<tag>`, `#/collections`, `#/collection/<id>`, `#/map`, `#/near/<lat>,<lng>,<km>`; `#/categories` and `#/c/<tag>` are legacy aliases)
+- Hash-based routing (`#/`, `#/tags`, `#/t/<tag>`, `#/collections`, `#/collection/<id>`, `#/map`, `#/near/<lat>,<lng>,<km>`, `#/when/<YYYY-MM-DD>,<day|week|month>`; `#/categories` and `#/c/<tag>` are legacy aliases)
 - Always escape user content with the `esc()` helper to prevent XSS
 - Use `fetchJSON()` / `fetchAuthed()` wrappers for API calls
 - Auth tokens in `localStorage`; PKCE implemented manually per RFC 7636

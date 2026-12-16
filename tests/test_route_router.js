@@ -42,6 +42,8 @@ test("routeClaims: paths owned by the existing ladder are not claimed; '/spatial
     "/c/alps",
     "/collection/c1",
     "/near/47.27,11.40,25",
+    "/when/2024-05-18,week",
+    "/when/2024-12-31,day",
     "/tags?x=1",
   ];
   for (const h of owned) {
