@@ -159,6 +159,11 @@ function wireHeaderMenu() {
     openHelpModal(menuBtn);
   });
 
+  // Close when keyboard focus leaves the menu
+  menuBtn.parentElement.addEventListener("focusout", (e) => {
+    if (!dropdown.hidden && e.relatedTarget && !menuBtn.parentElement.contains(e.relatedTarget)) toggleMenu(false);
+  });
+
   // Close on outside click
   document.addEventListener("click", (e) => {
     if (!dropdown.hidden && !dropdown.contains(e.target) && e.target !== menuBtn && !menuBtn.contains(e.target)) {
@@ -242,6 +247,7 @@ function toggleLightboxFavorite() {
     lightboxFavBtn.textContent = isNowFav ? "♥" : "♡";
     lightboxFavBtn.classList.toggle("active", isNowFav);
     lightboxFavBtn.title = isNowFav ? "Remove from favorites (F)" : "Add to favorites (F)";
+    lightboxFavBtn.setAttribute("aria-pressed", String(isNowFav));
   }
   // Sync with tile in visible grid if present
   const tileFav = document.querySelector(`.photo-fav[data-id="${item.id}"]`);
@@ -249,6 +255,7 @@ function toggleLightboxFavorite() {
     tileFav.textContent = isNowFav ? "♥" : "♡";
     tileFav.classList.toggle("active", isNowFav);
     tileFav.title = isNowFav ? "Remove from favorites" : "Add to favorites";
+    tileFav.setAttribute("aria-pressed", String(isNowFav));
   }
 }
 
@@ -307,6 +314,7 @@ function showLightbox() {
     lightboxFavBtn.textContent = isFav ? "♥" : "♡";
     lightboxFavBtn.classList.toggle("active", isFav);
     lightboxFavBtn.title = isFav ? "Remove from favorites (F)" : "Add to favorites (F)";
+    lightboxFavBtn.setAttribute("aria-pressed", String(isFav));
     lightboxFavBtn.hidden = false;
   } else if (lightboxFavBtn) {
     lightboxFavBtn.hidden = true;
@@ -419,6 +427,8 @@ const gridClass = (layout) => `photo-grid${layout && layout !== "grid" ? ` photo
 function markActiveNav(route) {
   document.querySelectorAll("#site-nav a").forEach((a) => {
     a.classList.toggle("active", a.dataset.route === route);
+    if (a.dataset.route === route) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
   });
 }
 
@@ -434,7 +444,7 @@ function photoTile(photo, i) {
     : (photo.latitude != null ? `<span class="coord">${Number(photo.latitude).toFixed(2)}, ${Number(photo.longitude).toFixed(2)}</span>` : "");
   const isFav = Flags.isEnabled("favorites") && Favorites.has(photo.id);
   const favBtnHtml = Flags.isEnabled("favorites")
-    ? `<button type="button" class="photo-fav ${isFav ? "active" : ""}" data-id="${esc(photo.id)}" data-index="${i}" title="${isFav ? "Remove from favorites (F)" : "Add to favorites (F)"}" aria-label="Toggle favorite">${isFav ? "♥" : "♡"}</button>`
+    ? `<button type="button" class="photo-fav ${isFav ? "active" : ""}" data-id="${esc(photo.id)}" data-index="${i}" title="${isFav ? "Remove from favorites (F)" : "Add to favorites (F)"}" aria-label="Favorite" aria-pressed="${isFav}">${isFav ? "♥" : "♡"}</button>`
     : "";
 
   return `
@@ -475,6 +485,7 @@ async function mountPhotoGrid(photos) {
         btn.textContent = nextState ? "♥" : "♡";
         btn.classList.toggle("active", nextState);
         btn.title = nextState ? "Remove from favorites (F)" : "Add to favorites (F)";
+        btn.setAttribute("aria-pressed", String(nextState));
       }
     });
   });
@@ -717,7 +728,7 @@ async function renderHome(navRoute = "/", added = "") {
     document.getElementById("home-retry")?.addEventListener("click", () => {
       photosPromise = null;
       catalogPromise = null;
-      renderHome();
+      renderHome(navRoute, added);
     });
     return;
   }
@@ -942,7 +953,7 @@ async function renderIndex(section = "") {
       ${pageHead({
         kicker: `${plural(collections.length, "collection")} · ${plural(tags.length, "tag")}`,
         title: "Index",
-        sub: "Curated collections, and every tag across the archive.",
+        sub: "Curated collections, and the tags that run through the archive.",
       })}
       ${collections.length ? `
       <section id="index-collections" class="index-section" aria-labelledby="index-collections-h">

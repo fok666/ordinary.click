@@ -97,7 +97,7 @@ export function buildHomeControlsHtml({
   return `
     <section id="home-controls" class="home-controls" aria-label="Gallery filters and controls">
       <div class="home-controls-top">
-        <div id="home-summary" class="home-summary">${escHome(summaryText)}</div>
+        <div id="home-summary" class="home-summary" aria-live="polite">${escHome(summaryText)}</div>
         <div class="home-filters">
           ${collectionSelect}
           ${tagSelect}

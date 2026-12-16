@@ -152,6 +152,8 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 400; letter-spacing: .1px; 
   display: flex; align-items: center; gap: 22px; min-width: 0;
   border-left: 1px solid var(--border-strong); padding-left: 24px;
   overflow-x: auto; scrollbar-width: none;
+  /* overflow-x also clips vertically: leave room for the links' focus ring */
+  padding-block: 6px; padding-right: 4px;
 }
 .site-nav::-webkit-scrollbar { display: none; }
 .site-nav a {
@@ -466,6 +468,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px
 }
 #home-filter-clear:hover { color: var(--fg); }
 .layout-btn {
+  min-width: 26px; min-height: 26px; justify-content: center;
   padding: 2px 5px; border: 0; border-radius: 0; background: none;
   color: var(--muted); font-size: 15px; line-height: 1.2; border-bottom: 1px solid transparent;
 }
@@ -534,7 +537,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px
 .search-input::placeholder { color: var(--muted); font-style: italic; opacity: .8; }
 .search-input::-webkit-search-cancel-button { display: none; }
 .search-input:focus, .search-input:focus-visible {
-  outline: none; border-bottom-color: var(--accent); box-shadow: 0 1px 0 var(--accent);
+  outline: none; border-bottom-color: var(--accent); box-shadow: 0 2px 0 var(--accent);
 }
 .search-clear-btn {
   position: absolute; right: 0; bottom: 8px; background: none;
@@ -622,7 +625,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px
   :root { --gutter: 18px; }
   .site-header-inner { height: auto; flex-wrap: wrap; gap: 0 16px; padding-top: 14px; }
   .site-brand { font-size: 18px; }
-  .site-nav { order: 3; flex: 1 1 100%; border-left: 0; padding: 8px 0 10px; gap: 15px; }
+  .site-nav { order: 3; flex: 1 1 100%; border-left: 0; padding: 6px 4px 8px; margin: 0 -4px; gap: 15px; }
   .site-nav a { font-size: 10.5px; letter-spacing: 0.1em; }
   main { padding-top: 26px; padding-bottom: 56px; }
   .page-head { margin-bottom: 22px; }
@@ -637,10 +640,10 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px
   .search-input { font-size: 22px; }
   .theme-grid { grid-template-columns: 1fr; }
   /* Swipe is primary on touch — keep the arrows but out of the way. */
-  .lightbox-prev, .lightbox-next { width: 36px; height: 36px; font-size: 1.2rem; }
+  .lightbox .lightbox-prev, .lightbox .lightbox-next { width: 36px; height: 36px; font-size: 1.2rem; }
   .lightbox-prev { left: .4rem; }
   .lightbox-next { right: .4rem; }
-  .lightbox-close, .lightbox-fav { width: 38px; height: 38px; font-size: 1.2rem; top: .6rem; }
+  .lightbox .lightbox-close, .lightbox .lightbox-fav { width: 38px; height: 38px; font-size: 1.2rem; top: .6rem; }
   .lightbox-close { right: .6rem; }
   .lightbox-fav { right: 3.4rem; font-size: 1.1rem; }
 }
