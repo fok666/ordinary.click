@@ -183,6 +183,9 @@ class TestDecide(unittest.TestCase):
         self.assertEqual(link.decide(photo(SK["a"], "501648317_1850_4404_n.webp"), *ambiguous,
                                      {}, {}), ("ambiguous", "", ""))
 
+    def test_empty_media_id_attribute_counts_as_already_linked(self):
+        self.assertEqual(self._decide(photo(SK["a"], f"{MID_A}.jpg", igMediaId="")), ("already", "", ""))
+
     def test_ledger_row_for_another_photo_is_never_overwritten(self):
         row = ledger_row(MID_A, photo_id=SK["z"])
         self.assertEqual(self._decide(photo(SK["a"], f"{MID_A}.jpg"), ledger=[row]),
@@ -262,6 +265,21 @@ class TestRun(unittest.TestCase):
         self.assertTrue(any("link failed" in line for line in lines))
         self.assertEqual(table.photo(SK["b"])["igMediaId"], MID_B)
 
+    def test_failed_link_then_rerun_resumes(self):
+        table = FakeTable([photo(SK["a"], f"{MID_A}.jpg")], fail_update_for=[SK["a"]])
+        stats, _ = run_quiet(table, apply=True)
+        self.assertEqual((stats["error"], table.ledger[MID_A]["photoId"]), (1, SK["a"]))
+        table.fail_update_for.clear()
+        stats, _ = run_quiet(table, apply=True)
+        self.assertEqual((stats["resumed"], stats["linked"], len(table.puts)), (1, 0, 1))
+        self.assertEqual(table.photo(SK["a"])["igMediaId"], MID_A)
+
+    def test_claimed_ledger_is_counted_through_run(self):
+        table = FakeTable([photo(SK["a"], f"{MID_A}.jpg")],
+                          ledger=[ledger_row(MID_A, photo_id=SK["z"])])
+        stats, _ = run_quiet(table, apply=True)
+        self.assertEqual((stats["claimed_ledger"], stats["linked"], table.updates), (1, 0, []))
+
     def test_pagination_scans_every_photo(self):
         table = self._table(page_size=1)
         stats, _ = run_quiet(table)
@@ -324,6 +342,46 @@ class TestMain(unittest.TestCase):
                 rows = list(csv.reader(fh))
         self.assertEqual(rows[0], ["id", "filename", "outcome", "mediaId", "archiveId"])
         self.assertEqual(sorted(r[2] for r in rows[1:]), ["linked", "unmatched"])
+
+    def _two_archives(self, table):
+        # a2 is listed in IGARCHIVE but its index.json is missing (a throttle or a failed upload).
+        original = table.query
+
+        def query(KeyConditionExpression=None, **kw):
+            if KeyConditionExpression.get_expression()["values"][1] == "IGARCHIVE":
+                return {"Items": [{"pk": "IGARCHIVE", "sk": "a1"}, {"pk": "IGARCHIVE", "sk": "a2"}]}
+            return original(KeyConditionExpression=KeyConditionExpression, **kw)
+        table.query = query
+        return table
+
+    def test_apply_refuses_when_an_archive_index_is_missing(self):
+        table = self._two_archives(self._table())
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as ctx, contextlib.redirect_stderr(err):
+            self._run(["--table", "t", "--bucket", "bucket-x", "--apply"], table)
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("a2", err.getvalue())
+        self.assertEqual((table.puts, table.updates), ([], []))
+
+    def test_dry_run_still_reports_when_an_archive_index_is_missing(self):
+        table = self._two_archives(self._table())
+        code, out = self._run(["--table", "t", "--bucket", "bucket-x"], table)
+        self.assertEqual(code, 0)
+        self.assertIn("warning: 1 archive index(es) could not be read (a2)", out)
+        self.assertIn("linked=1", out)
+        self.assertEqual((table.puts, table.updates), ([], []))
+
+    def test_report_escapes_formula_like_filenames(self):
+        import tempfile
+        table = self._archives(FakeTable([photo(SK["a"], f"=HYPERLINK(1).jpg"),
+                                          photo(SK["b"], "IMG_1.jpg")], page_size=10))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "link.csv")
+            self._run(["--table", "t", "--bucket", "bucket-x", "--report", path], table)
+            with open(path, newline="") as fh:
+                rows = list(csv.reader(fh))
+        self.assertEqual(rows[1][1], "'=HYPERLINK(1).jpg")
+        self.assertEqual(rows[2][1], "IMG_1.jpg")
 
     def test_bucket_and_table_are_required(self):
         with mock.patch.object(link, "ENV_BUCKET", ""), mock.patch.object(link, "ENV_TABLE", ""):

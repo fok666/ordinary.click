@@ -151,7 +151,9 @@ def build_ig_geo(posts_by_archive: dict[str, list[dict[str, Any]]]) -> tuple[dic
     return _unique(coords)
 
 
-def load_ig_posts(table, s3, bucket: str, log=print) -> dict[str, list[dict[str, Any]]]:
+def load_ig_posts(table, s3, bucket: str, log=print, failed: list | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Posts per archive. An archive whose index.json cannot be read is left out and, when
+    `failed` is given, its id is appended to it (callers that write must refuse to run)."""
     posts_by_archive: dict[str, list[dict[str, Any]]] = {}
     for archive in _query_all(table, IGARCHIVE_PK):
         aid = archive.get("sk")
@@ -160,6 +162,8 @@ def load_ig_posts(table, s3, bucket: str, log=print) -> dict[str, list[dict[str,
             posts_by_archive[aid] = json.loads(raw).get("posts", [])
         except Exception as err:  # noqa: BLE001 - a missing index only loses that archive
             log(f"warning: archive {aid}: no usable index.json ({err})")
+            if failed is not None:
+                failed.append(aid)
     n_posts = sum(len(p) for p in posts_by_archive.values() if isinstance(p, list))
     log(f"instagram: {len(posts_by_archive)} archives, {n_posts} posts")
     return posts_by_archive

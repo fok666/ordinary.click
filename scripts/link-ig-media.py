@@ -15,6 +15,14 @@ conditional on no row existing; then the photo gets igMediaId, conditional on it
 A failure in between leaves a ledger row that points at the photo, which the importer already
 treats as imported. A rerun finds that row and only sets igMediaId ("resumed").
 
+The conditional writes guard only this script's own writes. An importer or admin skip that writes
+the same IGMEDIA row after this script's conditional put overwrites it (put_media_state is
+unconditional), so run this script when no import is running.
+
+--apply refuses to run when any archive's index.json cannot be read: without that archive's posts a
+filename that is ambiguous across archives would look unique and link to the wrong post. The dry run
+still reports, with a warning.
+
 source and filename are not changed. source="instagram" marks a photo the importer created;
 backfill-taken-at.py reads it to convert export dates, and this photo's date comes from its
 EXIF or filename, so claiming it would be wrong. Nothing reads the ig- filename prefix except
@@ -95,7 +103,7 @@ def build_link_index(posts_by_archive: dict[str, list[dict[str, Any]]]) -> tuple
 def decide(item: dict[str, Any], index: dict[str, tuple[str, str]], ambiguous: set[str],
            ledger: dict[str, dict[str, Any]], claimed: dict[str, str]) -> tuple[str, str, str]:
     """(outcome, mediaId, archiveId) for one photo. claimed maps mediaId -> photo id."""
-    if item.get("igMediaId"):
+    if "igMediaId" in item:  # an empty value also makes the conditional write fail
         return "already", "", ""
     key = backfill._stem(str(item.get("filename") or ""))
     if key in ambiguous:
@@ -130,6 +138,12 @@ def _link(table, sk: str, mid: str, aid: str, outcome: str, now: Callable[[], fl
     return outcome
 
 
+def _cell(value: Any) -> str:
+    """A CSV cell that spreadsheets will not read as a formula."""
+    text = str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@") else text
+
+
 def run(table, posts_by_archive: dict[str, list[dict[str, Any]]], *, apply: bool = False,
         now: Callable[[], float] = time.time, report=None, log=print) -> dict[str, int]:
     index, ambiguous = build_link_index(posts_by_archive)
@@ -154,7 +168,7 @@ def run(table, posts_by_archive: dict[str, list[dict[str, Any]]], *, apply: bool
                 log(f"error {sk}: link failed: {err}")
         stats[final] += 1
         if report is not None:
-            report.writerow([sk, item.get("filename", ""), final, mid, aid])
+            report.writerow([sk, _cell(item.get("filename", "")), final, mid, aid])
     return stats
 
 
@@ -176,7 +190,14 @@ def main(argv: list[str] | None = None, table=None, s3=None) -> int:
         s3 = boto3.client("s3", region_name=backfill.REGION)
 
     print("mode: " + ("apply" if args.apply else "dry run (no writes)"))
-    posts = backfill.load_ig_posts(table, s3, args.bucket)
+    failed: list[str] = []
+    posts = backfill.load_ig_posts(table, s3, args.bucket, failed=failed)
+    if failed:
+        msg = (f"{len(failed)} archive index(es) could not be read ({', '.join(map(str, failed))}); "
+               "their posts are missing from the index")
+        if args.apply:
+            parser.error(msg + ". Refusing to write; rerun once every index loads.")
+        print("warning: " + msg + ". This dry run is not a safe plan for --apply.")
     out = open(args.report, "w", newline="") if args.report else None
     try:
         writer = None
