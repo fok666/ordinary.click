@@ -285,7 +285,7 @@ test("6b. renderRoute hands mountRoute the live page, the full hash and working 
 
 test("7. index.html carries the Stream link, the Route help rows and the untouched ads tag", () => {
   const html = read("site/index.html");
-  assert.ok(html.includes('<a href="#/" data-route="/">Home</a>\n      <a href="#/stream" data-route="/stream">Stream</a>'));
+  assert.match(html, /<a href="#\/" data-route="\/">Home<\/a>\s+<a href="#\/stream" data-route="\/stream">Stream<\/a>/);
   const help = html.slice(html.indexOf('id="help-modal"'));
   for (const text of ["Move along the route", "Back to the parent lane", "Thumbnails auto-hide"]) {
     assert.ok(help.includes(`<tr class="route-help"><td>`) && help.includes(`<td>${text}</td>`), text);

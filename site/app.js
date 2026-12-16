@@ -55,15 +55,6 @@ const descHtml = (s) =>
 // ---------------------------------------------------------------------------
 // Theme toggle & multi-theme presets
 // ---------------------------------------------------------------------------
-const THEME_ICONS = {
-  light: "🌙",
-  dark: "☀️",
-  monochrome: "◐",
-  sepia: "📜",
-  nordic: "❄️",
-  oled: "⬛",
-};
-
 function currentTheme() {
   const set = document.documentElement.dataset.theme;
   if (set && themes.has(set)) return set;
@@ -75,20 +66,7 @@ function themeLabel() {
 }
 
 function applyThemeButton() {
-  const curr = currentTheme();
-  const themeObj = themes.get(curr);
-  const icon = THEME_ICONS[curr] || "🎨";
-  const label = themeObj?.name || curr;
-
-  const btn = document.getElementById("theme-toggle");
-  if (btn) {
-    btn.textContent = icon;
-    btn.title = `Theme: ${label} (Click to change)`;
-  }
-
-  const menuIcon = document.getElementById("menu-theme-icon");
   const menuLabel = document.getElementById("menu-theme-label");
-  if (menuIcon) menuIcon.textContent = icon;
   if (menuLabel) menuLabel.textContent = themeLabel();
 }
 
@@ -97,12 +75,9 @@ function populateThemeModal() {
   if (!grid) return;
   const curr = currentTheme();
   grid.innerHTML = themes.getAll().map((t) => `
-    <button type="button" class="theme-card-btn ${t.id === curr ? "active" : ""}" data-theme-id="${esc(t.id)}" style="display: flex; align-items: center; gap: .7rem; padding: .65rem .85rem; border: 2px solid ${t.id === curr ? "var(--accent)" : "var(--border)"}; border-radius: var(--radius-sm); background: var(--surface); color: var(--fg); cursor: pointer; text-align: left; transition: all .15s ease;">
-      <span style="width: 22px; height: 22px; border-radius: 999px; background: ${esc(t.previewColor)}; border: 1px solid rgba(128,128,128,.4); display: inline-block; flex-shrink: 0;"></span>
-      <div>
-        <div style="font-weight: 600; font-size: .9rem;">${esc(t.name)}</div>
-        <div style="font-size: .75rem; color: var(--muted);">${esc(t.description || "")}</div>
-      </div>
+    <button type="button" class="theme-card-btn${t.id === curr ? " active" : ""}" data-theme-id="${esc(t.id)}" aria-pressed="${t.id === curr}">
+      <span class="theme-swatch" style="background: ${esc(t.previewColor)};"></span>
+      <span class="theme-card-text"><strong>${esc(t.name)}</strong><span>${esc(t.description || "")}</span></span>
     </button>
   `).join("");
 
@@ -347,8 +322,8 @@ function showLightbox() {
   const dateStr = formatCaptureDate(item.takenAt); // capture time, never the upload time
   const dimStr = item.width && item.height ? `${item.width}×${item.height}` : "";
   if (dateStr || dimStr) {
-    html += `<div class="lb-header" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.4rem; font-size:0.78rem; color:#aaa;">` +
-      (dateStr ? `<span>📅 ${esc(dateStr)}</span>` : "<span></span>") +
+    html += `<div class="lb-header">` +
+      (dateStr ? `<span>${esc(dateStr)}</span>` : "<span></span>") +
       (dimStr ? `<span>${dimStr}</span>` : "") +
       `</div>`;
   }
@@ -358,12 +333,12 @@ function showLightbox() {
       `<a class="chip" href="#/t/${encodeURIComponent(c)}">${esc(c)}</a>`).join("") + `</div>`;
   }
   if (item.collectionId) {
-    html += `<div class="lb-row"><a class="chip" href="#/collection/${encodeURIComponent(item.collectionId)}">◆ collection</a></div>`;
+    html += `<div class="lb-row"><a class="chip" href="#/collection/${encodeURIComponent(item.collectionId)}">collection</a></div>`;
   }
   if (item.latitude != null && item.longitude != null) {
     const lat = Number(item.latitude).toFixed(5);
     const lon = Number(item.longitude).toFixed(5);
-    html += `<div class="lb-geo">📍 ${esc(lat)}, ${esc(lon)} — <a href="#/near/${lat},${lon},${NEAR_DEFAULT_KM}">🧭 nearby</a> · <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}" target="_blank" rel="noopener">map</a></div>`;
+    html += `<div class="lb-geo">${esc(lat)}, ${esc(lon)} — <a href="#/near/${lat},${lon},${NEAR_DEFAULT_KM}">nearby</a> · <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}" target="_blank" rel="noopener">map</a></div>`;
   }
   const hasDate = parseTakenAt(item.takenAt) !== null;
   if (hasDate) html += `<div class="lb-when"></div>`;
@@ -382,7 +357,7 @@ async function fillLightboxWhen(item) {
   if (!box || lightboxItems[lightboxIndex]?.id !== item.id) return;
   const forks = timeForks(photos, item.takenAt.slice(0, 10));
   if (!forks.length) { box.remove(); return; }
-  box.innerHTML = `🗓 around ${forks.map((f) =>
+  box.innerHTML = `around ${forks.map((f) =>
     `<a href="${esc(whenHref(f.date, f.unit))}">${esc(WHEN_LABELS[f.unit])} (${f.count})</a>`).join(" · ")}`;
 }
 
@@ -426,11 +401,29 @@ function render(html) {
   if (mapInstance) { mapInstance.remove(); mapInstance = null; }
   app.innerHTML = html;
 }
+// Page head in Home's voice: mono kicker, serif title, italic sub.
+// `kicker`, `sub` and `extra` are HTML (callers escape); `title` is text.
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+function pageHead({ kicker = "", title, sub = "", extra = "" }) {
+  return `
+    <div class="page-head">
+      ${kicker ? `<div class="kicker">${kicker}</div>` : ""}
+      <h2>${esc(title)}</h2>
+      ${sub ? `<p>${sub}</p>` : ""}
+      ${extra}
+    </div>`;
+}
+const LOADING_HTML = `<section class="loading"><p>Loading…</p></section>`;
+const gridClass = (layout) => `photo-grid${layout && layout !== "grid" ? ` photo-grid-${layout}` : ""}`;
+
 function markActiveNav(route) {
   document.querySelectorAll("#site-nav a").forEach((a) => {
     a.classList.toggle("active", a.dataset.route === route);
   });
 }
+
+const photoGridHtml = (photos, layout = "grid") =>
+  `<div class="${gridClass(layout)}">${photos.map((p, i) => photoTile(p, i)).join("")}</div>`;
 
 function photoTile(photo, i) {
   if (!photo.ready) {
@@ -438,7 +431,7 @@ function photoTile(photo, i) {
   }
   const caption = photo.description
     ? descHtml(photo.description)
-    : (photo.latitude != null ? `📍 ${Number(photo.latitude).toFixed(2)}, ${Number(photo.longitude).toFixed(2)}` : "");
+    : (photo.latitude != null ? `<span class="coord">${Number(photo.latitude).toFixed(2)}, ${Number(photo.longitude).toFixed(2)}</span>` : "");
   const isFav = Flags.isEnabled("favorites") && Favorites.has(photo.id);
   const favBtnHtml = Flags.isEnabled("favorites")
     ? `<button type="button" class="photo-fav ${isFav ? "active" : ""}" data-id="${esc(photo.id)}" data-index="${i}" title="${isFav ? "Remove from favorites (F)" : "Add to favorites (F)"}" aria-label="Toggle favorite">${isFav ? "♥" : "♡"}</button>`
@@ -505,7 +498,7 @@ function galleryControlsHtml(sortStrategy = currentSort, layoutStrategy = curren
 
   const sortPart = showSort ? `
     <div class="control-group">
-      <label for="gallery-sort">Sort:</label>
+      <label for="gallery-sort">Sort</label>
       <select id="gallery-sort" class="gallery-sort">
         <option value="date-desc" ${sortStrategy === "date-desc" ? "selected" : ""}>Newest first</option>
         <option value="date-asc" ${sortStrategy === "date-asc" ? "selected" : ""}>Oldest first</option>
@@ -517,11 +510,9 @@ function galleryControlsHtml(sortStrategy = currentSort, layoutStrategy = curren
 
   const layoutPart = showLayout ? `
     <div class="control-group layout-control">
-      <label>Layout:</label>
-      <button type="button" class="layout-btn ${layoutStrategy === "grid" ? "active" : ""}" data-layout="grid" title="Square Grid">▦</button>
-      <button type="button" class="layout-btn ${layoutStrategy === "masonry" ? "active" : ""}" data-layout="masonry" title="Masonry">▤</button>
-      <button type="button" class="layout-btn ${layoutStrategy === "justified" ? "active" : ""}" data-layout="justified" title="Justified">▬</button>
-      <button type="button" class="layout-btn ${layoutStrategy === "compact" ? "active" : ""}" data-layout="compact" title="Compact List">☰</button>
+      <span class="control-label" id="gallery-layout-label">Layout</span>
+      ${[["grid", "Square grid", "▦"], ["masonry", "Masonry", "▤"], ["justified", "Justified rows", "▬"], ["compact", "Compact list", "☰"]]
+        .map(([id, name, glyph]) => `<button type="button" class="layout-btn${layoutStrategy === id ? " active" : ""}" data-layout="${id}" title="${name}" aria-label="${name} layout" aria-pressed="${layoutStrategy === id}">${glyph}</button>`).join("")}
     </div>` : "";
 
   return `<div class="gallery-controls">${sortPart}${layoutPart}</div>`;
@@ -543,7 +534,10 @@ function wireGalleryControls(container, onSortChange, onLayoutChange) {
       const lay = btn.dataset.layout;
       layouts.set(lay);
       currentLayout = lay;
-      container.querySelectorAll(".layout-btn").forEach((b) => b.classList.toggle("active", b.dataset.layout === lay));
+      container.querySelectorAll(".layout-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.layout === lay);
+        b.setAttribute("aria-pressed", String(b.dataset.layout === lay));
+      });
       if (typeof onLayoutChange === "function") onLayoutChange(lay);
     });
   });
@@ -591,7 +585,7 @@ async function mountDrilldown(photos, baseTag = null, sortStrategy = null) {
       if (grid) {
         // Fresh node, so mountPhotoGrid's listeners don't stack up on re-filter.
         const next = document.createElement("div");
-        next.className = `photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}`;
+        next.className = gridClass(currentLayout);
         next.innerHTML = sorted.map((p, i) => photoTile(p, i)).join("");
         grid.replaceWith(next);
       }
@@ -615,7 +609,7 @@ async function mountDrilldown(photos, baseTag = null, sortStrategy = null) {
       (newLayout) => {
         currentLayout = newLayout;
         const grid = document.querySelector(".photo-grid");
-        if (grid) grid.className = `photo-grid ${newLayout !== "grid" ? `photo-grid-${newLayout}` : ""}`;
+        if (grid) grid.className = gridClass(newLayout);
       }
     );
   }
@@ -700,7 +694,7 @@ async function renderHome(navRoute = "/", added = "") {
   cleanupHome();
   document.body.classList.remove("is-spatial");
 
-  render(`<section class="loading"><p>Loading photos…</p></section>`);
+  render(pageHead({ title: "Stream" }) + `<section class="loading"><p>Loading photos…</p></section>`);
 
   let photos;
   let catalog = null;
@@ -752,7 +746,7 @@ async function renderHome(navRoute = "/", added = "") {
     galleryControlsHtml: galleryControlsHtml(sortStrategy, layoutStrategy),
   });
 
-  render(`${controlsHtml}<section id="home-stream" class="home-stream" aria-label="Photo stream"></section>`);
+  render(`${pageHead({ title: "Stream" })}${controlsHtml}<section id="home-stream" class="home-stream" aria-label="Photo stream"></section>`);
 
   const summaryEl = document.getElementById("home-summary");
   const collectionSelect = document.getElementById("home-filter-collection");
@@ -843,7 +837,7 @@ async function renderHome(navRoute = "/", added = "") {
         currentLayout = newLayout;
         layoutStrategy = newLayout;
         const grid = streamEl?.querySelector(".photo-grid");
-        if (grid) grid.className = `photo-grid${newLayout !== "grid" ? ` photo-grid-${newLayout}` : ""}`;
+        if (grid) grid.className = gridClass(newLayout);
       }
     );
   }
@@ -932,26 +926,24 @@ async function renderSpatial() {
 // #/index is the page; #/collections and #/tags (#/categories) open it at
 // their section, so breadcrumbs and old links keep working.
 // ---------------------------------------------------------------------------
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
-
 async function renderIndex(section = "") {
   markActiveNav("/index");
-  render(`<section class="loading"><p>Loading…</p></section>`);
+  render(pageHead({ title: "Index" }) + LOADING_HTML);
   try {
     const cat = await getCatalog(true);
     const collections = cat.collections || [];
     // Single-photo tags whose photo has other tags are server-marked hidden.
     const tags = (cat.tags || []).filter((t) => !t.hidden);
     if (!collections.length && !tags.length) {
-      render(`<div class="page-head"><h2>Index</h2></div><section class="empty"><p>No collections or tags yet.</p></section>`);
+      render(`${pageHead({ title: "Index" })}<section class="empty"><p>No collections or tags yet.</p></section>`);
       return;
     }
     render(`
-      <div class="page-head">
-        <div class="kicker">${plural(collections.length, "collection")} · ${plural(tags.length, "tag")}</div>
-        <h2>Index</h2>
-        <p>Curated collections, and every tag across the archive.</p>
-      </div>
+      ${pageHead({
+        kicker: `${plural(collections.length, "collection")} · ${plural(tags.length, "tag")}`,
+        title: "Index",
+        sub: "Curated collections, and every tag across the archive.",
+      })}
       ${collections.length ? `
       <section id="index-collections" class="index-section" aria-labelledby="index-collections-h">
         <h3 id="index-collections-h" class="section-label">Collections</h3>
@@ -967,7 +959,7 @@ async function renderIndex(section = "") {
     `);
     if (section) document.getElementById(`index-${section}`)?.scrollIntoView();
   } catch (err) {
-    render(`<section class="empty"><p>Couldn't load the index: ${esc(err.message)}</p></section>`);
+    render(`${pageHead({ title: "Index" })}<section class="empty"><p>Couldn't load the index: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -976,27 +968,20 @@ async function renderIndex(section = "") {
 // ---------------------------------------------------------------------------
 async function renderTag(name) {
   markActiveNav("/index");
-  render(`<div class="page-head"><div class="breadcrumb"><a href="#/tags">Tags</a> / ${esc(name)}</div><h2>${esc(name)}</h2></div><section class="loading"><p>Loading…</p></section>`);
+  const crumb = `<a href="#/tags">Tags</a>`;
+  render(pageHead({ kicker: crumb, title: name }) + LOADING_HTML);
   try {
     const data = await fetchJSON(`/api/tags/${encodeURIComponent(name)}`);
     const photos = data.images || [];
-    const sorted = sortPhotos(photos, currentSort);
-    const tiles = sorted.map((p, i) => photoTile(p, i)).join("");
-
     render(`
-      <div class="page-head">
-        <div class="breadcrumb"><a href="#/tags">Tags</a> / ${esc(name)}</div>
-        <h2>${esc(name)}</h2>
-        <p>${photos.length} photo${photos.length === 1 ? "" : "s"}</p>
-        ${DRILLDOWN_HTML}
-      </div>
-      ${galleryControlsHtml(currentSort, currentLayout)}
-      ${photos.length ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">${tiles}</div>` : `<section class="empty"><p>No photos with this tag yet.</p></section>`}
+      ${pageHead({ kicker: `${crumb} · ${plural(photos.length, "photo")}`, title: name, extra: DRILLDOWN_HTML })}
+      ${photos.length
+        ? galleryControlsHtml(currentSort, currentLayout) + photoGridHtml(sortPhotos(photos, currentSort), currentLayout)
+        : `<section class="empty"><p>No photos with this tag yet.</p></section>`}
     `);
-
     await mountDrilldown(photos, name);
   } catch (err) {
-    render(`<section class="empty"><a class="breadcrumb" href="#/tags">← Tags</a><p>Couldn't load tag: ${esc(err.message)}</p></section>`);
+    render(`${pageHead({ kicker: crumb, title: name })}<section class="empty"><p>Couldn't load tag: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -1005,13 +990,13 @@ async function renderTag(name) {
 // ---------------------------------------------------------------------------
 function collectionCard(c) {
   const cover = c.cover
-    ? `<img loading="lazy" decoding="async" src="${esc(c.cover)}" alt="${esc(c.title)}" data-fb="${esc(c.coverFallback || c.cover)}"
+    ? `<img loading="lazy" decoding="async" src="${esc(c.cover)}" alt="" data-fb="${esc(c.coverFallback || c.cover)}"
          onerror="if(this.dataset.done!=='1'){this.dataset.done='1';this.src=this.dataset.fb;}">`
-    : `<div class="placeholder">◆</div>`;
+    : `<div class="placeholder"></div>`;
   return `
     <a class="cover-card" href="#/collection/${encodeURIComponent(c.id)}">
       ${cover}
-      <span class="label"><strong>${esc(c.title)}</strong><span class="count">${c.count}</span></span>
+      <span class="label"><strong>${esc(c.title)}</strong><span class="count">${Number(c.count) || 0}</span></span>
     </a>`;
 }
 
@@ -1020,25 +1005,25 @@ function collectionCard(c) {
 // ---------------------------------------------------------------------------
 async function renderCollection(id) {
   markActiveNav("/index");
-  render(`<section class="loading"><p>Loading…</p></section>`);
+  const crumb = `<a href="#/collections">Collections</a>`;
+  render(pageHead({ kicker: crumb, title: "…" }) + LOADING_HTML);
   try {
     const data = await fetchJSON(`/api/collections/${encodeURIComponent(id)}`);
     const photos = data.images || [];
-    const sorted = sortPhotos(photos, currentSort);
-    const tiles = sorted.map((p, i) => photoTile(p, i)).join("");
     render(`
-      <div class="page-head">
-        <div class="breadcrumb"><a href="#/collections">Collections</a> / ${esc(data.title)}</div>
-        <h2>${esc(data.title)}</h2>
-        ${data.description ? `<p>${descHtml(data.description)}</p>` : `<p>${photos.length} photo${photos.length === 1 ? "" : "s"}</p>`}
-        ${DRILLDOWN_HTML}
-      </div>
-      ${galleryControlsHtml(currentSort, currentLayout)}
-      ${photos.length ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">${tiles}</div>` : `<section class="empty"><p>No photos in this collection yet.</p></section>`}
+      ${pageHead({
+        kicker: `${crumb} · ${plural(photos.length, "photo")}`,
+        title: data.title,
+        sub: data.description ? descHtml(data.description) : "",
+        extra: DRILLDOWN_HTML,
+      })}
+      ${photos.length
+        ? galleryControlsHtml(currentSort, currentLayout) + photoGridHtml(sortPhotos(photos, currentSort), currentLayout)
+        : `<section class="empty"><p>No photos in this collection yet.</p></section>`}
     `);
     await mountDrilldown(photos);
   } catch (err) {
-    render(`<section class="empty"><a class="breadcrumb" href="#/collections">← Collections</a><p>Couldn't load collection: ${esc(err.message)}</p></section>`);
+    render(`${pageHead({ kicker: crumb, title: "Collection" })}<section class="empty"><p>Couldn't load collection: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -1068,7 +1053,9 @@ function haversineKm(aLat, aLng, bLat, bLng) {
 // oldest first. The chips list the other windows that hold enough photos.
 async function renderWhen(date, unit) {
   markActiveNav("");
-  render(`<section class="loading"><p>Loading…</p></section>`);
+  const crumb = `<a href="#/">Home</a>`;
+  const title = `Around ${formatDay(date)}`;
+  render(pageHead({ kicker: crumb, title }) + LOADING_HTML);
   try {
     const photos = await getPhotos();
     const list = photosInWindow(photos, windowAround(date, unit));
@@ -1076,24 +1063,22 @@ async function renderWhen(date, unit) {
     const units = Object.keys(TIME_UNITS).filter((u) => u === unit || forks.some((f) => f.unit === u));
     const chips = units.map((u) => {
       const count = u === unit ? list.length : forks.find((f) => f.unit === u).count;
-      return `<a class="chip${u === unit ? " on" : ""}" href="${esc(whenHref(date, u))}">${esc(WHEN_LABELS[u])} (${count})</a>`;
+      return `<a class="chip${u === unit ? " on" : ""}" href="${esc(whenHref(date, u))}"${u === unit ? ' aria-current="true"' : ""}>${esc(WHEN_LABELS[u])} <span class="count">${count}</span></a>`;
     }).join("");
     const span = { day: "on this day", week: "within 3 days either side", month: "within 15 days either side" }[unit];
     render(`
-      <div class="page-head">
-        <div class="breadcrumb"><a href="#/">Home</a> / around a date</div>
-        <h2>Around ${esc(formatDay(date))}</h2>
-        <p>${list.length} photo${list.length === 1 ? "" : "s"} taken ${span}</p>
-        <div class="chip-row when-units">${chips}</div>
-        ${DRILLDOWN_HTML}
-      </div>
+      ${pageHead({
+        kicker: `${crumb} · ${plural(list.length, "photo")} taken ${span}`,
+        title,
+        extra: `<div class="chip-row when-units">${chips}</div>${DRILLDOWN_HTML}`,
+      })}
       ${list.length
-        ? `<div class="photo-grid">${list.map((p, i) => photoTile(p, i)).join("")}</div>`
+        ? photoGridHtml(list)
         : `<section class="empty"><p>No dated photos in this window.</p></section>`}
     `);
     await mountDrilldown(list, null, false);
   } catch (err) {
-    render(`<section class="empty"><a class="breadcrumb" href="#/">← Home</a><p>Couldn't load photos: ${esc(err.message)}</p></section>`);
+    render(`${pageHead({ kicker: crumb, title })}<section class="empty"><p>Couldn't load photos: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -1101,7 +1086,9 @@ async function renderWhen(date, unit) {
 // geo list is a few hundred rows. Add a server-side geohash query if it grows.
 async function renderNearby(lat, lng, km) {
   markActiveNav("/map");
-  render(`<section class="loading"><p>Loading…</p></section>`);
+  const crumb = `<a href="#/map">Map</a>`;
+  const title = `Around ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  render(pageHead({ kicker: crumb, title }) + LOADING_HTML);
   try {
     const { images } = await fetchJSON("/api/geo");
     const photos = images
@@ -1110,24 +1097,21 @@ async function renderNearby(lat, lng, km) {
       .sort((a, b) => a.d - b.d)
       .map((x) => x.p);
     const chips = NEAR_RADII.map((r) =>
-      `<a class="chip${r === km ? " on" : ""}" href="#/near/${lat.toFixed(5)},${lng.toFixed(5)},${r}">${r} km</a>`).join("");
-    const here = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      `<a class="chip${r === km ? " on" : ""}" href="#/near/${lat.toFixed(5)},${lng.toFixed(5)},${r}"${r === km ? ' aria-current="true"' : ""}>${r} km</a>`).join("");
     render(`
-      <div class="page-head">
-        <div class="breadcrumb"><a href="#/map">Map</a> / this place</div>
-        <h2>Around ${esc(here)}</h2>
-        <p>${photos.length} photo${photos.length === 1 ? "" : "s"} within ${km} km —
-          <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=12/${lat}/${lng}" target="_blank" rel="noopener">see on OSM</a></p>
-        <div class="chip-row near-radii">${chips}</div>
-        ${DRILLDOWN_HTML}
-      </div>
+      ${pageHead({
+        kicker: `${crumb} · ${plural(photos.length, "photo")} within ${km} km`,
+        title,
+        sub: `Nearest first. <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=12/${lat}/${lng}" target="_blank" rel="noopener">See this place on OpenStreetMap</a>`,
+        extra: `<div class="chip-row near-radii">${chips}</div>${DRILLDOWN_HTML}`,
+      })}
       ${photos.length
-        ? `<div class="photo-grid">${photos.map((p, i) => photoTile(p, i)).join("")}</div>`
+        ? photoGridHtml(photos)
         : `<section class="empty"><p>No photos within ${km} km. Try a wider radius.</p></section>`}
     `);
     await mountDrilldown(photos, null, false);
   } catch (err) {
-    render(`<section class="empty"><a class="breadcrumb" href="#/map">← Map</a><p>Couldn't load nearby photos: ${esc(err.message)}</p></section>`);
+    render(`${pageHead({ kicker: crumb, title })}<section class="empty"><p>Couldn't load nearby photos: ${esc(err.message)}</p></section>`);
   }
 }
 // Popup body: description first (filename is a fallback, not a headline),
@@ -1141,7 +1125,7 @@ function mapPopupHtml(img, collTitles) {
   const links = [
     ...tags.map((c) => `<a class="chip" href="#/t/${encodeURIComponent(c)}">${esc(c)}</a>`),
     img.collectionId
-      ? `<a class="chip" href="#/collection/${encodeURIComponent(img.collectionId)}">◆ ${esc(collTitles[img.collectionId] || "collection")}</a>`
+      ? `<a class="chip" href="#/collection/${encodeURIComponent(img.collectionId)}">${esc(collTitles[img.collectionId] || "collection")}</a>`
       : "",
   ].join("");
   return `
@@ -1150,14 +1134,14 @@ function mapPopupHtml(img, collTitles) {
       <div class="map-popup-info">
         <div class="map-popup-desc">${img.description ? descHtml(img.description) : esc(img.filename)}</div>
         ${links ? `<div class="map-popup-links">${links}</div>` : ""}
-        <a class="map-popup-explore" href="#/near/${lat.toFixed(5)},${lng.toFixed(5)},${NEAR_DEFAULT_KM}">🧭 Explore this place</a>
+        <a class="map-popup-explore" href="#/near/${lat.toFixed(5)},${lng.toFixed(5)},${NEAR_DEFAULT_KM}">Explore this place →</a>
       </div>
     </div>`;
 }
 
 async function renderMap() {
   markActiveNav("/map");
-  render(`<div class="page-head"><h2>Map</h2><p>Geo-tagged photos</p></div><div id="geo-map"></div>`);
+  render(`${pageHead({ kicker: "Geo-tagged photos", title: "Map" })}<div id="geo-map"></div>`);
   try {
     if (typeof L === "undefined") {
       throw new Error("Map library (Leaflet) is offline or unavailable. Check internet connection.");
@@ -1165,7 +1149,7 @@ async function renderMap() {
     const { images } = await fetchJSON("/api/geo");
     const collTitles = await collectionTitles();
     if (!images.length) {
-      render(`<div class="page-head"><h2>Map</h2></div><section class="empty"><p>No geo-tagged photos yet. Add coordinates to your photos to see them here.</p></section>`);
+      render(`${pageHead({ title: "Map" })}<section class="empty"><p>No geo-tagged photos yet.</p></section>`);
       return;
     }
     if (mapInstance) { mapInstance.remove(); mapInstance = null; }
@@ -1183,11 +1167,13 @@ async function renderMap() {
       markers.addLayer(L.marker([lat, lng]).bindPopup(mapPopupHtml(img, collTitles), { maxWidth: 300, minWidth: 180 }));
     }
     mapInstance.addLayer(markers);
+    const kicker = document.querySelector(".page-head .kicker");
+    if (kicker) kicker.textContent = plural(bounds.length, "geo-tagged photo");
     if (bounds.length === 1) mapInstance.setView(bounds[0], 14);
     else if (bounds.length > 1) mapInstance.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
     else mapInstance.setView([20, 0], 2);
   } catch (err) {
-    render(`<div class="page-head"><h2>Map</h2></div><section class="empty"><p>Couldn't load geo-tagged photos: ${esc(err.message)}</p></section>`);
+    render(`${pageHead({ title: "Map" })}<section class="empty"><p>Couldn't load geo-tagged photos: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -1196,42 +1182,31 @@ async function renderMap() {
 // ---------------------------------------------------------------------------
 async function renderRandom() {
   markActiveNav("/random");
-  render(`<div class="page-head"><h2>Random Discovery</h2><p>Picking a surprise photo…</p></div><section class="loading"><p>Loading…</p></section>`);
+  const head = (kicker = "") => pageHead({ kicker, title: "Random" });
+  render(head() + LOADING_HTML);
   try {
     const cat = await getCatalog();
     const tagList = (cat.tags || []).filter((t) => t.count > 0);
-    if (!tagList.length) {
-      render(`<div class="page-head"><h2>Random Discovery</h2></div><section class="empty"><p>No photos available in the gallery yet.</p></section>`);
-      return;
-    }
     const chosenTag = tagList[Math.floor(Math.random() * tagList.length)];
-    const data = await fetchJSON(`/api/tags/${encodeURIComponent(chosenTag.name)}`);
-    const photos = data.images || [];
+    const photos = chosenTag ? (await fetchJSON(`/api/tags/${encodeURIComponent(chosenTag.name)}`)).images || [] : [];
     if (!photos.length) {
-      render(`<div class="page-head"><h2>Random Discovery</h2></div><section class="empty"><p>No photos found.</p></section>`);
+      render(`${head()}<section class="empty"><p>No photos in the gallery yet.</p></section>`);
       return;
     }
-    const randomIdx = Math.floor(Math.random() * photos.length);
-    const photo = photos[randomIdx];
-
+    const photo = photos[Math.floor(Math.random() * photos.length)];
+    const tagHref = `#/t/${encodeURIComponent(chosenTag.name)}`;
     render(`
-      <div class="page-head">
-        <h2>🎲 Random Discovery</h2>
-        <p>A surprise moment from <a class="tag-link" href="#/t/${encodeURIComponent(chosenTag.name)}">#${esc(chosenTag.name)}</a></p>
-        <div style="margin-top: .8rem; display: flex; gap: .6rem; justify-content: center; flex-wrap: wrap;">
-          <button type="button" id="another-random" class="primary">🎲 Show another random photo</button>
-          <a href="#/t/${encodeURIComponent(chosenTag.name)}" class="ghost button">Explore #${esc(chosenTag.name)} →</a>
-        </div>
+      ${head(`A surprise from <a href="${tagHref}">${esc(chosenTag.name)}</a>`)}
+      <div class="head-actions">
+        <button type="button" id="another-random">Show another</button>
+        <a href="${tagHref}" class="btn">Explore ${esc(chosenTag.name)} →</a>
       </div>
-      <div class="photo-grid" style="max-width: 640px; margin: 1.5rem auto;">
-        ${photoTile(photo, 0)}
-      </div>
+      <div class="photo-grid photo-single">${photoTile(photo, 0)}</div>
     `);
-
     document.getElementById("another-random")?.addEventListener("click", () => renderRandom());
     await mountPhotoGrid([photo]);
   } catch (err) {
-    render(`<section class="empty"><p>Couldn't load random photo: ${esc(err.message)}</p></section>`);
+    render(`${head()}<section class="empty"><p>Couldn't load a random photo: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -1240,26 +1215,24 @@ async function renderRandom() {
 // ---------------------------------------------------------------------------
 async function renderFavorites() {
   markActiveNav("/favorites");
-  const favs = Favorites.getAll();
+  // Stored snapshots carry no `ready`; only a ready photo can be favorited.
+  const favs = Favorites.getAll().map((p) => ({ ...p, ready: true }));
   const sorted = sortPhotos(favs, currentSort);
   const count = sorted.length;
 
   render(`
-    <div class="page-head">
-      <h2>♥ Favorites</h2>
-      <p>${count ? `${count} photo${count === 1 ? "" : "s"} saved in this browser.` : "Bookmark photos with the heart button to view them here."}</p>
-    </div>
+    ${pageHead({ kicker: `${plural(count, "photo")} · saved in this browser`, title: "Favorites" })}
     <div class="favorites-bar">
-      ${galleryControlsHtml(currentSort, currentLayout)}
+      ${count ? galleryControlsHtml(currentSort, currentLayout) : ""}
       <div class="favorites-actions">
-        <button type="button" id="fav-export" class="ghost button" title="Export favorites as JSON">⬇ Export JSON</button>
-        <button type="button" id="fav-import" class="ghost button" title="Import favorites JSON">⬆ Import JSON</button>
-        ${count ? `<button type="button" id="fav-clear" class="danger ghost button" title="Remove all favorites">🗑 Clear all</button>` : ""}
+        <button type="button" id="fav-export" class="text-btn">Export JSON</button>
+        <button type="button" id="fav-import" class="text-btn">Import JSON</button>
+        ${count ? `<button type="button" id="fav-clear" class="text-btn danger">Clear all</button>` : ""}
       </div>
     </div>
     ${count
-      ? `<div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">${sorted.map((p, i) => photoTile(p, i)).join("")}</div>`
-      : `<section class="empty"><p>No favorites yet. Click the ♡ icon on any photo in the gallery or in the lightbox to save it here.</p></section>`}
+      ? photoGridHtml(sorted, currentLayout)
+      : `<section class="empty"><p>No favorites yet. The ♡ on any photo, in a grid or in the viewer, saves it here.</p></section>`}
   `);
 
   const controls = document.querySelector(".gallery-controls");
@@ -1270,7 +1243,7 @@ async function renderFavorites() {
       (newLayout) => {
         currentLayout = newLayout;
         const grid = document.querySelector(".photo-grid");
-        if (grid) grid.className = `photo-grid ${newLayout !== "grid" ? `photo-grid-${newLayout}` : ""}`;
+        if (grid) grid.className = gridClass(newLayout);
       }
     );
   }
@@ -1317,7 +1290,7 @@ async function renderFavorites() {
 // ---------------------------------------------------------------------------
 async function renderSearch() {
   markActiveNav("/search");
-  render(`<div class="page-head"><h2>Search</h2><p>Indexing catalog…</p></div><section class="loading"><p>Loading…</p></section>`);
+  render(pageHead({ title: "Search" }) + LOADING_HTML);
   try {
     const [cat, collTitles, uniquePhotos] = await Promise.all([
       getCatalog(),
@@ -1328,22 +1301,19 @@ async function renderSearch() {
     const hashParams = new URLSearchParams(location.hash.split("?")[1] || "");
     const initialQuery = hashParams.get("q") || "";
 
-    const popularTags = (cat.tags || []).slice(0, 8).map((t) =>
-      `<button type="button" class="chip tag-pill" data-query="#${esc(t.name)}">#${esc(t.name)} <span class="count">${t.count}</span></button>`
+    const popularTags = (cat.tags || []).filter((t) => !t.hidden).slice(0, 8).map((t) =>
+      `<button type="button" class="chip tag-pill" data-query="#${esc(t.name)}">${esc(t.name)} <span class="count">${Number(t.count) || 0}</span></button>`
     ).join("");
 
     render(`
-      <div class="page-head">
-        <h2>Search Catalog</h2>
-        <p>Instant search across <strong>${uniquePhotos.length}</strong> photos</p>
-      </div>
+      ${pageHead({ kicker: plural(uniquePhotos.length, "photo"), title: "Search" })}
       <div class="search-container">
         <div class="search-bar-wrap">
-          <input type="search" id="search-input" class="search-input" placeholder="Search tags, #hashtags, keywords, places… (Press /)" value="${esc(initialQuery)}" autofocus />
-          <button type="button" id="search-clear" class="search-clear-btn" title="Clear search" ${initialQuery ? "" : 'style="display:none;"'}>×</button>
+          <input type="search" id="search-input" class="search-input" aria-label="Search photos" placeholder="Tags, #hashtags, words, places" value="${esc(initialQuery)}" autofocus />
+          <button type="button" id="search-clear" class="search-clear-btn" title="Clear search" aria-label="Clear search"${initialQuery ? "" : " hidden"}>×</button>
         </div>
         <div class="search-stats" id="search-stats"></div>
-        <div class="search-suggestions" id="search-suggestions" ${initialQuery ? 'style="display:none;"' : ""}>
+        <div class="search-suggestions chip-row" id="search-suggestions"${initialQuery ? " hidden" : ""}>
           ${popularTags}
         </div>
       </div>
@@ -1362,12 +1332,12 @@ async function renderSearch() {
       const count = filtered.length;
       const sorted = sortPhotos(filtered, currentSort);
 
-      if (clearBtn) clearBtn.style.display = cleanQ ? "" : "none";
-      if (suggestionsEl) suggestionsEl.style.display = cleanQ ? "none" : "";
+      if (clearBtn) clearBtn.hidden = !cleanQ;
+      if (suggestionsEl) suggestionsEl.hidden = Boolean(cleanQ);
 
       if (statsEl) {
         statsEl.innerHTML = `
-          <span>${cleanQ ? `Found <strong>${count}</strong> match${count === 1 ? "" : "es"}` : "Popular tags to explore:"}</span>
+          <span class="kicker">${cleanQ ? `${count} match${count === 1 ? "" : "es"}` : (popularTags ? "Popular tags" : "")}</span>
           ${cleanQ ? galleryControlsHtml(currentSort, currentLayout) : ""}
         `;
         const controls = statsEl.querySelector(".gallery-controls");
@@ -1378,7 +1348,7 @@ async function renderSearch() {
             (newLayout) => {
               currentLayout = newLayout;
               const grid = resultsEl?.querySelector(".photo-grid");
-              if (grid) grid.className = `photo-grid ${newLayout !== "grid" ? `photo-grid-${newLayout}` : ""}`;
+              if (grid) grid.className = gridClass(newLayout);
             }
           );
         }
@@ -1386,19 +1356,11 @@ async function renderSearch() {
 
       if (resultsEl) {
         if (!cleanQ) {
-          resultsEl.innerHTML = `
-            <div style="text-align: center; color: var(--muted); margin: 3rem 0;">
-              <p>Type to search across tags, #hashtags, filenames, descriptions, and places.</p>
-            </div>
-          `;
+          resultsEl.innerHTML = `<section class="empty"><p>Type to search across tags, #hashtags, filenames, descriptions and places.</p></section>`;
         } else if (!count) {
           resultsEl.innerHTML = `<section class="empty"><p>No photos matched “${esc(cleanQ)}”. Try other keywords or tags.</p></section>`;
         } else {
-          resultsEl.innerHTML = `
-            <div class="photo-grid ${currentLayout !== "grid" ? `photo-grid-${currentLayout}` : ""}">
-              ${sorted.map((p, i) => photoTile(p, i)).join("")}
-            </div>
-          `;
+          resultsEl.innerHTML = photoGridHtml(sorted, currentLayout);
           mountPhotoGrid(sorted);
         }
       }
@@ -1440,7 +1402,7 @@ async function renderSearch() {
 
     execute(initialQuery);
   } catch (err) {
-    render(`<section class="empty"><p>Couldn't load search: ${esc(err.message)}</p></section>`);
+    render(`${pageHead({ title: "Search" })}<section class="empty"><p>Couldn't load search: ${esc(err.message)}</p></section>`);
   }
 }
 
@@ -1598,7 +1560,6 @@ window.addEventListener("hashchange", onHashChange);
   setHeaderVar();
   addEventListener("resize", setHeaderVar);
 
-  document.getElementById("theme-toggle")?.addEventListener("click", toggleTheme);
   applyThemeButton();
   wireHeaderMenu();
   wireThemeModal();
