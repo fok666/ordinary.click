@@ -21,6 +21,7 @@ if [ -f "$HOME/.venv/bin/activate" ]; then
 fi
 python3 tests/test_processor.py
 python3 tests/test_backfill_taken_at.py
+python3 tests/test_link_ig_media.py
 
 echo ""
 echo "=== 3. Infrastructure & Dev Server Tests ==="

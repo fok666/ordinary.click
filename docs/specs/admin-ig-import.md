@@ -37,7 +37,7 @@ Numbered so that R-references (D5 to D9) resolve.
 - D12 Parsing is pure stdlib code in `lambda/api/ig_archive.py`, with no boto3 and no import of `handler.py`. The dev server imports the same module through a `sys.path` insert of `lambda/api` (the directory `lambda` is a keyword-named path, so it is not a package import).
 - D13 Concurrency: one DynamoDB item per zip (`IGZIP`), so two concurrent `complete` calls cannot lose each other's zip. The index is written whole and is only written after every recorded zip read cleanly (Index).
 - D14 Logging: archive index and import code log counts and ids only. No caption, path, tag or coordinate is logged at any level from these paths. The generic DEBUG event dump in `handler.py` is not called on archive routes (they log a request id and status only).
-- D15 Photos created by the old local hack are not linked to Instagram media ids. A first archive import of the same post creates a second PHOTO (different bytes, different sha). This is accepted and documented. The owner can delete the hack-created photos in the gallery before the first import if zero duplicates matter for them. No backfill by filename, because the hack's filename is not a reliable media id. Test: see Tests.
+- D15 Photos created by the old local hack. They were created with no `igMediaId` and no ledger row, so a first archive import of the same post created a second PHOTO (different bytes, different sha), and the browser showed those posts as "new". Backfill: `scripts/link-ig-media.py` (dry run by default, `--apply` writes) links them. It matches each photo's filename with the matching of `scripts/backfill-taken-at.py` (media id, media file name, or that name without the trailing `_<mediaId>`) and links a photo only when the key names exactly one post and no other photo or IGMEDIA row claims that media id. For a linked photo it writes the IGMEDIA row (`state` imported, `photoId`, `archiveId`, `updatedAt`) conditional on no row existing, then sets `igMediaId` on the photo conditional on it being absent. It never changes a ledger row that exists, and it does not set `source` or change `filename`. Evidence (the reason for revisiting the earlier rejection of a filename backfill): the filename match is one-to-one for 1185 photos, with no conflicts across four archives; 30 of 30 sampled matches were pixel-identical to the archive media, so SHA dedup would not catch them. Photos the match cannot resolve (no post, an ambiguous key, or a claimed media id) stay unlinked and keep the duplicate risk; the owner can delete those in the gallery before the first import. Test: tests/test_link_ig_media.py.
 
 ## Facts verified against the code (corrections to earlier drafts)
 
@@ -350,7 +350,7 @@ Deleting a photo in the gallery needs no hook: its ledger item becomes `removed`
   - Split: part 1 has the HTML, part 2 has media only, index is complete and `unresolved` equals the count missing from both.
   - Dedup within an archive: the same media id in `posts_1` and `archived_posts` gives one post, first wins.
   - Dedup across archives and exports (main promise): archive A (2025 export, `a_b_c_n_<id>.webp`) imports the post, then archive B (2026 export, `<id>.jpg`, different bytes) lists the same id with state `imported`, and importing it from B returns `already` with the same photoId. One PHOTO.
-  - Hack-created PHOTO (no `igMediaId`, no ledger row) plus a later export import: the import creates a second PHOTO with `igMediaId`; the hack photo's fields are unchanged (D15 documented behavior).
+  - Hack-created PHOTO (no `igMediaId`, no ledger row) plus a later export import: the import creates a second PHOTO with `igMediaId`; the hack photo's fields are unchanged (D15 documented behavior for photos the link script does not match). Linked hack photos: `tests/test_link_ig_media.py`.
   - Two media ids with identical bytes: one PHOTO, first caption kept, tags merged, second ledger row points to the same photoId.
   - `mp4` and `srt` media are not indexed.
   - Truncated or non-zip input gives a zip error for that zip and the other zips still index (index result `ok:false` for the bad zip and 503, nothing written; the same input with the bad zip removed succeeds).
@@ -405,7 +405,7 @@ Each slice is green on `./test.sh` before the next starts.
 - Index in DynamoDB. Items are capped at 400 KB.
 - Thumbnails generated at index time. Previews are on demand (R5).
 - Overwriting curated fields on re-import, or syncing edits from a newer export. This is data loss.
-- Backfilling hack-created photos to Instagram media ids (D15).
+- Linking hack-created photos that the filename match cannot resolve (no post, an ambiguous key, or a media id already claimed). They stay unlinked, see D15. Linking them by hand is not planned.
 - SHA-based dedup across exports. Bytes differ, so the media id is the key.
 - Stories, reels, profile photos, DMs, likes, saved and ads. Out of scope and a privacy risk. The allowlist excludes them.
 - Video in the gallery. Photos only.
@@ -437,4 +437,4 @@ Each has a default. The build proceeds with the default unless the owner overrid
 14. Gallery delete of an imported photo. Default: the post becomes `removed` (not `new`), so re-import needs `force`. Setting `new` on a removed post is refused (State route rules) to avoid a silent re-import, so the owner uses import with `force`, or skips it (allowed: the photo is gone) to clear it from Removed.
 15. Deleting an archive with unimported posts. Default: allowed only with the exact archive name typed in the confirm prompt (`confirm` in the body). The UI shows the unimported count first. Ledger and photos are kept.
 16. Preview of `archived_posts` media paths. Default: the same media rule applies to `media/posts/` and `media/archived_posts/`.
-17. Hack-created photos (D15). Default: accepted duplicate on first archive import of the same post; the owner may delete those photos in the gallery first.
+17. Hack-created photos (D15). Default (revised): `scripts/link-ig-media.py` links the unambiguous filename matches before any archive import. Photos it cannot resolve keep the accepted duplicate on first import of the same post; the owner may delete those in the gallery first.
