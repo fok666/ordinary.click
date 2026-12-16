@@ -515,7 +515,7 @@ test("Capture Date: spatial legend shows the capture date, not the upload date",
   assert.ok(withTaken.includes("15 Dec 2026, 18:52"), "legend must show takenAt");
   assert.ok(!withTaken.includes("2023"), "legend must not show the upload year");
   const noTaken = createPhotoLegendHtml({ id: "p2", createdAt: 1700000000 });
-  assert.ok(!noTaken.includes("Nov 2023"), "no capture date means no upload date");
+  assert.ok(!noTaken.includes("2023"), "no capture date means no upload date");
 });
 
 // ---------------------------------------------------------------------------
@@ -1002,6 +1002,17 @@ test("Spatial Math: calculatePhotoCoordinates orders latest photo at front Z=0",
   assert.equal(coords[0].z, 0); // latest photo is at foreground Z=0
   assert.ok(coords[1].z < 0);   // older photo recedes into -Z
   assert.ok(coords[2].z < coords[1].z); // oldest photo is furthest back
+});
+
+test("Spatial Math: timeline orders and positions photos by takenAt, not upload time", () => {
+  const photos = [
+    { id: "old-taken-new-upload", takenAt: "2019-06-01T10:00", createdAt: 1790000000 },
+    { id: "new-taken", takenAt: "2026-01-10T10:00", createdAt: 1700000000 },
+  ];
+  const coords = calculatePhotoCoordinates(photos, { preset: "landscape" });
+  assert.equal(coords[0].id, "new-taken", "latest capture date is the front photo");
+  assert.equal(coords[1].id, "old-taken-new-upload");
+  assert.ok(coords[1].z < 0, "2019 capture recedes even though it was uploaded later");
 });
 
 test("Spatial Math: golden ratio axis scaling applies to coordinates", () => {

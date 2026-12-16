@@ -4,7 +4,7 @@
 // Depth-of-Field (DoF) blur, atmospheric fog shaders, camera controller, and
 // first-person navigation. Pure vanilla ES6+, zero external dependencies.
 
-import { formatCaptureDate, parseTakenAt } from "./sorter.js";
+import { captureSortMs, formatCaptureDate, parseTakenAt } from "./sorter.js";
 
 export const PHI = 1.61803398875;
 
@@ -116,7 +116,7 @@ export function calculateFanDisplacement(coord, cam, pointer, viewport = {}, opt
 /**
  * Maps photos to 3D spatial coordinates based on timestamps and golden ratio scaling.
  * 
- * @param {Array<Object>} photos - List of photo items (must have createdAt or updatedAt)
+ * @param {Array<Object>} photos - List of photo items (takenAt, falling back to createdAt)
  * @param {Object} [options]
  * @param {string} [options.preset="landscape"] - "landscape", "seasonal", or "ribbon"
  * @param {number} [options.goldenMultiplier=1.0] - multiplier for golden ratio coarseness
@@ -139,14 +139,11 @@ export function calculatePhotoCoordinates(photos, options = {}) {
   const scaleY = PHI * goldenMultiplier;
   const scaleZ = Math.pow(PHI, 2) * goldenMultiplier;
 
-  // Sort chronologically descending (latest photo first)
-  const sorted = [...photos].sort((a, b) => {
-    const ta = Number(a.createdAt || a.updatedAt || 0);
-    const tb = Number(b.createdAt || b.updatedAt || 0);
-    return tb - ta;
-  });
+  // Sort chronologically descending by capture time (takenAt; createdAt only as fallback).
+  // captureSortMs is in milliseconds; the layout works in seconds.
+  const sorted = [...photos].sort((a, b) => captureSortMs(b) - captureSortMs(a));
 
-  const latestTime = Number(sorted[0].createdAt || sorted[0].updatedAt || 0) || Math.floor(Date.now() / 1000);
+  const latestTime = captureSortMs(sorted[0]) / 1000 || Math.floor(Date.now() / 1000);
 
   return sorted.map((photo, index) => {
     if (index === 0) {
@@ -160,7 +157,7 @@ export function calculatePhotoCoordinates(photos, options = {}) {
       };
     }
 
-    const t = Number(photo.createdAt || photo.updatedAt || 0) || (latestTime - index * 86400);
+    const t = captureSortMs(photo) / 1000 || (latestTime - index * 86400);
     const date = new Date(t * 1000);
     const day = date.getUTCDate(); // 1..31
     const month = date.getUTCMonth(); // 0..11
