@@ -11,6 +11,7 @@ const GATED_OTHER = {
   "/search": "instantSearch",
 };
 const NEAR_RE = /^\/near\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?),(\d+(?:\.\d+)?)$/;
+const WHEN_RE = /^\/when\/\d{4}-\d{2}-\d{2},(?:day|week|month)$/;
 const TAG_RE = /^\/(?:t|c)\/(.+)$/;
 const COLLECTION_RE = /^\/collection\/(.+)$/;
 
@@ -19,7 +20,7 @@ export function routeClaims(fullHash, isEnabled) {
   const path = String(fullHash).split("?")[0];
   if (ALWAYS_OTHER.has(path)) return false;
   if (Object.hasOwn(GATED_OTHER, path)) return !isEnabled(GATED_OTHER[path]);
-  return !(NEAR_RE.test(path) || TAG_RE.test(path) || COLLECTION_RE.test(path));
+  return !(NEAR_RE.test(path) || WHEN_RE.test(path) || TAG_RE.test(path) || COLLECTION_RE.test(path));
 }
 
 export function hashAction({ routeShown, fullHash, isEnabled } = {}) {
