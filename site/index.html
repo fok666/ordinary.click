@@ -28,53 +28,27 @@
 <body>
   <header class="site-header">
     <div class="site-header-inner">
-      <div class="site-brand">
-        <h1><a href="#/">my.ordinary.click</a></h1>
-        <p class="tagline" style="font-style: italic;">What one fool can do, another can. (Ancient Simian Proverb.)</p>
-        <p class="tagline">A personal collection of ordinary, everyday moments.</p>
-      </div>
-      <div class="site-actions">
-        <div class="header-menu-container">
-          <button id="header-menu-btn" class="icon-btn header-menu-btn" title="Menu" aria-label="Menu"
-            aria-expanded="false" aria-haspopup="true">
-            <span class="menu-icon">☰</span>
-          </button>
-          <div id="header-menu-dropdown" class="header-menu-dropdown" hidden role="menu" aria-label="Site menu">
-            <div class="menu-group">
-              <button type="button" id="menu-theme-btn" class="menu-item" role="menuitem">
-                <span class="menu-item-icon" id="menu-theme-icon">🎨</span>
-                <span class="menu-item-label" id="menu-theme-label">Theme</span>
-              </button>
-              <button type="button" id="menu-help-btn" class="menu-item" role="menuitem">
-                <span class="menu-item-icon">?</span>
-                <span class="menu-item-label">Shortcuts & Help</span>
-              </button>
-            </div>
-            <div class="menu-divider"></div>
-            <div class="menu-group">
-              <a href="/admin/" id="menu-admin-link" class="menu-item" role="menuitem" style="text-decoration:none; color:inherit; display:flex; align-items:center; gap:0.5rem; width:100%;">
-                <span class="menu-item-icon">⚙️</span>
-                <span class="menu-item-label">Admin Portal</span>
-              </a>
-            </div>
-          </div>
+      <h1 class="site-brand"><a href="#/">my.ordinary<i>.click</i></a></h1>
+      <nav class="site-nav" id="site-nav" aria-label="Sections">
+        <a href="#/" data-route="/">Home</a>
+        <a href="#/stream" data-route="/stream">Stream</a>
+        <a href="#/index" data-route="/index">Index</a>
+        <a href="#/favorites" data-route="/favorites">Favorites</a>
+        <a href="#/search" data-route="/search">Search</a>
+        <a href="#/map" data-route="/map">Map</a>
+      </nav>
+      <div class="site-actions header-menu-container">
+        <button type="button" id="header-menu-btn" class="header-menu-btn" aria-expanded="false" aria-haspopup="true">Menu</button>
+        <div id="header-menu-dropdown" class="header-menu-dropdown" hidden role="menu" aria-label="Site menu">
+          <button type="button" id="menu-theme-btn" class="menu-item" role="menuitem"><span id="menu-theme-label">Theme</span></button>
+          <button type="button" id="menu-help-btn" class="menu-item" role="menuitem">Shortcuts &amp; Help</button>
+          <a href="/admin/" id="menu-admin-link" class="menu-item" role="menuitem">Admin Portal</a>
         </div>
       </div>
     </div>
   </header>
 
   <div class="layout">
-    <nav class="site-nav" id="site-nav">
-      <a href="#/" data-route="/">Home</a>
-      <a href="#/stream" data-route="/stream">Stream</a>
-      <a href="#/tags" data-route="/tags">Tags</a>
-      <a href="#/cloud" data-route="/cloud">Tag Cloud</a>
-      <a href="#/collections" data-route="/collections">Collections</a>
-      <a href="#/recent" data-route="/recent">Recent</a>
-      <a href="#/favorites" data-route="/favorites">Favorites</a>
-      <a href="#/search" data-route="/search">Search</a>
-      <a href="#/map" data-route="/map">Map</a>
-    </nav>
     <main id="app">
       <section class="loading"><p>Loading photos…</p></section>
     </main>
@@ -84,7 +58,7 @@
   <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-label="Photo viewer">
     <div class="lightbox-backdrop" aria-hidden="true"></div>
     <button class="lightbox-close" aria-label="Close">×</button>
-    <button class="lightbox-fav" title="Favorite (F)" aria-label="Toggle favorite">♡</button>
+    <button class="lightbox-fav" title="Favorite (F)" aria-label="Favorite" aria-pressed="false">♡</button>
     <button class="lightbox-prev" aria-label="Previous">‹</button>
     <img alt="" />
     <button class="lightbox-next" aria-label="Next">›</button>
@@ -130,7 +104,7 @@
           <tr class="route-help"><td><kbd>M</kbd></td><td>Thumbnails auto-hide</td></tr>
         </tbody>
       </table>
-      <div class="modal-actions" style="margin-top: 1rem;">
+      <div class="modal-actions">
         <button type="button" id="help-close" class="primary">Got it</button>
       </div>
     </div>
@@ -140,8 +114,7 @@
   <div id="theme-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="theme-modal-title">
     <div class="modal-card">
       <h3 id="theme-modal-title">Select Theme</h3>
-      <div class="theme-grid" id="theme-grid"
-        style="display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin: 1rem 0;"></div>
+      <div class="theme-grid" id="theme-grid"></div>
       <div class="modal-actions">
         <button type="button" id="theme-modal-close" class="primary">Done</button>
       </div>
@@ -149,6 +122,7 @@
   </div>
 
   <footer>
+    <p class="footer-motto">A personal collection of ordinary, everyday moments. What one fool can do, another can. (Ancient Simian Proverb.)</p>
     <small>&copy; my.ordinary.click &mdash;
       Images licensed under <a href="/license.html" rel="license">CC BY-SA 4.0 + AI Training Openness Addendum</a>.
     </small>

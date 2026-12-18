@@ -76,7 +76,8 @@ Work in small testable steps. Test after each step. Do not move on until the ste
 ### JavaScript (Frontend)
 
 - No build step, no transpilation, no framework
-- Hash-based routing (`#/`, `#/tags`, `#/t/<tag>`, `#/collections`, `#/collection/<id>`, `#/map`, `#/near/<lat>,<lng>,<km>`, `#/when/<YYYY-MM-DD>,<day|week|month>`; `#/categories` and `#/c/<tag>` are legacy aliases)
+- Hash-based routing (`#/`, `#/stream`, `#/index`, `#/t/<tag>`, `#/collection/<id>`, `#/favorites`, `#/search`, `#/map`, `#/near/<lat>,<lng>,<km>`, `#/when/<YYYY-MM-DD>,<day|week|month>`). Legacy aliases: `#/tags`, `#/categories` and `#/collections` open the Index at their section; `#/recent` and `#/latest` open the Stream filtered to the past week's uploads; `#/c/<tag>` is `#/t/<tag>`
+- Pages other than Home share Home's look: build heads with `pageHead()` (mono kicker, serif title, italic sub), no emoji in UI text, hairlines instead of boxes. A global CSS rule on a class Home also uses (`.chip`, `.empty`, `.loading`, `.count`) must be scoped with `:where(:not(#route *))` so Home does not change
 - Always escape user content with the `esc()` helper to prevent XSS
 - Use `fetchJSON()` / `fetchAuthed()` wrappers for API calls
 - Auth tokens in `localStorage`; PKCE implemented manually per RFC 7636

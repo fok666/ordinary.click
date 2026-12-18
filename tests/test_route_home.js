@@ -92,7 +92,7 @@ test("3. hashchange hands a Route hash to the shown Route and otherwise re-rende
   const first = hashChange({ routeShown: true, hash: "#/r/t%3Aalps~p2?at=p2" });
   assert.deepEqual(first.calls, [["handleHash", "/r/t%3Aalps~p2?at=p2"]]);
 
-  for (const c of [hashChange({ routeShown: false, hash: "#/r/t%3Aalps~p2?at=p2" }), hashChange({ routeShown: true, hash: "#/cloud" })]) {
+  for (const c of [hashChange({ routeShown: false, hash: "#/r/t%3Aalps~p2?at=p2" }), hashChange({ routeShown: true, hash: "#/search" })]) {
     assert.deepEqual(c.calls, [["closeLightbox", { restoreFocus: false }], ["scrollTo", 0, 0], ["route"]]);
   }
 });
@@ -120,8 +120,8 @@ function routeAt(hash, { routeShown = false, routeHome = true } = {}) {
     routeClaims,
   };
   for (const n of [
-    "renderRoute", "renderSpatial", "renderTags", "renderTagCloud", "renderCollections", "renderMap",
-    "renderRandom", "renderLatest", "renderRecent", "renderFavorites", "renderSearch", "renderNearby",
+    "renderRoute", "renderSpatial", "renderIndex", "renderMap",
+    "renderRandom", "renderFavorites", "renderSearch", "renderNearby",
     "renderTag", "renderCollection", "renderHome",
   ]) scope[n] = r.fn(n);
   const { out } = run("route", scope, { expose: ["routeView"] });
@@ -136,19 +136,26 @@ test("4. route() sends claimed hashes to Route and the rest down the existing la
   assert.deepEqual(rendered(routeAt("#/r/t%3Aalps~p2?at=p4")), [["renderRoute", "/r/t%3Aalps~p2?at=p4"]]);
   assert.deepEqual(rendered(routeAt("#/nope")), [["renderRoute", "/nope"]]);
   assert.deepEqual(rendered(routeAt("#/stream")), [["renderHome", "/stream"]]);
-  assert.deepEqual(rendered(routeAt("#/tags")), [["renderTags"]]);
+  // Recent merged into the stream: the old hashes open it narrowed to the past week's uploads
+  assert.deepEqual(rendered(routeAt("#/recent")), [["renderHome", "/stream", "week"]]);
+  assert.deepEqual(rendered(routeAt("#/latest")), [["renderHome", "/stream", "week"]]);
+  // Tags and Collections merged into the Index: the old hashes open it at their section
+  assert.deepEqual(rendered(routeAt("#/index")), [["renderIndex"]]);
+  assert.deepEqual(rendered(routeAt("#/tags")), [["renderIndex", "tags"]]);
+  assert.deepEqual(rendered(routeAt("#/categories")), [["renderIndex", "tags"]]);
+  assert.deepEqual(rendered(routeAt("#/collections")), [["renderIndex", "collections"]]);
 
-  const cloud = routeAt("#/cloud", { routeShown: true });
-  assert.deepEqual(cloud.names().filter((n) => n === "destroy" || n === "renderTagCloud"), ["destroy", "renderTagCloud"]);
-  assert.equal(cloud.names().filter((n) => n === "destroy").length, 1);
+  const search = routeAt("#/search", { routeShown: true });
+  assert.deepEqual(search.names().filter((n) => n === "destroy" || n === "renderSearch"), ["destroy", "renderSearch"]);
+  assert.equal(search.names().filter((n) => n === "destroy").length, 1);
 });
 
 test("4c. route() drops the destroyed Route handle so the next Route hash mounts fresh", () => {
   // renderRoute is stubbed, so only route() itself can have cleared the handle.
-  assert.equal(routeAt("#/cloud", { routeShown: true }).routeViewAfter, null);
+  assert.equal(routeAt("#/search", { routeShown: true }).routeViewAfter, null);
   assert.equal(routeAt("#/r/t%3Aalps~p2?at=p4", { routeShown: true }).routeViewAfter, null);
   assert.equal(routeAt("#/stream", { routeShown: true }).routeViewAfter, null);
-  assert.equal(routeAt("#/cloud").routeViewAfter, null);
+  assert.equal(routeAt("#/search").routeViewAfter, null);
 });
 
 test("4b. route() with routeHome off renders the stream for #/ and Route hashes", () => {
@@ -178,7 +185,7 @@ test("5. closing the theme modal focuses Route's Menu when Route is shown", () =
 test("6. app.js wires setHeaderVar, renderHome(navRoute) and mountRoute", () => {
   assert.match(appJs, /function setHeaderVar\(\)\s*\{[^}]*"--header-h"[^}]*offsetHeight/);
   assert.ok(appJs.includes('document.querySelector(".site-header")'));
-  assert.match(appJs, /async function renderHome\(navRoute = "\/"\)\s*\{[\s\S]*?markActiveNav\(navRoute\);/);
+  assert.match(appJs, /async function renderHome\(navRoute = "\/", added = ""\)\s*\{[\s\S]*?markActiveNav\(navRoute\);/);
   const m = appJs.match(/function renderRoute\(fullHash\)\s*\{([\s\S]*?)\n\}/);
   assert.ok(m, "renderRoute is defined");
   const body = m[1];
@@ -278,7 +285,7 @@ test("6b. renderRoute hands mountRoute the live page, the full hash and working 
 
 test("7. index.html carries the Stream link, the Route help rows and the untouched ads tag", () => {
   const html = read("site/index.html");
-  assert.ok(html.includes('<a href="#/" data-route="/">Home</a>\n      <a href="#/stream" data-route="/stream">Stream</a>'));
+  assert.match(html, /<a href="#\/" data-route="\/">Home<\/a>\s+<a href="#\/stream" data-route="\/stream">Stream<\/a>/);
   const help = html.slice(html.indexOf('id="help-modal"'));
   for (const text of ["Move along the route", "Back to the parent lane", "Thumbnails auto-hide"]) {
     assert.ok(help.includes(`<tr class="route-help"><td>`) && help.includes(`<td>${text}</td>`), text);

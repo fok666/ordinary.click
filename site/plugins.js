@@ -297,30 +297,6 @@ export class WidgetRegistry {
 
 export const widgets = new WidgetRegistry();
 
-// Register built-in widgets
-widgets.register("tagcloud", {
-  slot: "cover:tagcloud",
-  name: "3D Interactive Tag Cloud",
-  render: (container, ctx = {}) => {
-    const tags = ctx.tags || [];
-    if (!tags.length) return;
-    const maxTags = options.getValue("tagCloudMaxTags") || 35;
-    container.innerHTML = `
-      <div class="tagcloud-wrapper">
-        <div class="tagcloud-header">
-          <h3>Tag Cloud</h3>
-          <div class="tagcloud-hint">Drag with mouse or touch to rotate • Click tag to explore</div>
-        </div>
-        <canvas id="tagcloud-canvas" class="tagcloud-canvas"></canvas>
-      </div>
-    `;
-    const canvas = container.querySelector("#tagcloud-canvas");
-    if (canvas && typeof ctx.onInit === "function") {
-      ctx.onInit(canvas, maxTags);
-    }
-  },
-});
-
 // ---------------------------------------------------------------------------
 // Options Registry
 // ---------------------------------------------------------------------------
@@ -350,14 +326,6 @@ export class OptionsRegistry {
       type: "select",
       options: ["date-desc", "date-asc", "name-asc", "name-desc", "tags-desc"],
       default: "date-desc",
-    });
-    this.register("tagCloudMaxTags", {
-      name: "Tag Cloud Density",
-      description: "Maximum number of tags plotted on the 3D rotating sphere",
-      type: "number",
-      min: 10,
-      max: 60,
-      default: 35,
     });
     this.register("showMicroTips", {
       name: "Contextual Micro-Tips",

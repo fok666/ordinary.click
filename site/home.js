@@ -60,6 +60,7 @@ export function buildHomeControlsHtml({
   catalog = null,
   selectedCollection = "",
   selectedTag = "",
+  selectedAdded = "",
   galleryControlsHtml = "",
 } = {}) {
   const summaryText = formatHomeSummary({ totalPhotos, matchedPhotos, isFiltered, catalog });
@@ -86,15 +87,21 @@ export function buildHomeControlsHtml({
       </select>`
     : "";
 
+  const addedSelect = `<select id="home-filter-added" aria-label="Filter by upload time">
+        ${[["", "Added any time"], ["day", "Added in the past 24 hours"], ["week", "Added in the past 7 days"], ["month", "Added in the past 30 days"]]
+          .map(([v, label]) => `<option value="${v}"${selectedAdded === v ? " selected" : ""}>${label}</option>`).join("")}
+      </select>`;
+
   const clearBtn = `<button type="button" id="home-filter-clear"${isFiltered ? "" : " hidden"}>Clear filters</button>`;
 
   return `
     <section id="home-controls" class="home-controls" aria-label="Gallery filters and controls">
       <div class="home-controls-top">
-        <div id="home-summary" class="home-summary">${escHome(summaryText)}</div>
+        <div id="home-summary" class="home-summary" aria-live="polite">${escHome(summaryText)}</div>
         <div class="home-filters">
           ${collectionSelect}
           ${tagSelect}
+          ${addedSelect}
           ${clearBtn}
         </div>
       </div>

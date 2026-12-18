@@ -340,7 +340,7 @@ test("admin-location-modal #2: admin.css styles the picker with isolation, z-ind
 
 test("admin-location-modal #3: the visitor site ships no picker styles and never touches oc.recent-locations", () => {
   // GIVEN the visitor stylesheet, scripts and page
-  const files = ["styles.css", "app.js", "flags.js", "plugins.js", "search.js", "sorter.js", "spatial.js", "tagcloud.js", "favorites.js", "index.html"];
+  const files = ["styles.css", "app.js", "flags.js", "plugins.js", "search.js", "sorter.js", "spatial.js", "favorites.js", "index.html"];
   // WHEN they are read
   const texts = files.map((f) => [f, readSite(f)]);
   // THEN styles.css has no .location-picker selector and no file mentions the recents key

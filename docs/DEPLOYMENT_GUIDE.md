@@ -251,7 +251,7 @@ open http://localhost:8000
 ```
 
 - Click **Admin Mode** in the header or visit `http://localhost:8000/api/dev/auth` to simulate admin permissions locally.
-- Test drag-and-drop uploads, instant search, 3D tag cloud, and AI tag suggestions offline.
+- Test drag-and-drop uploads, instant search, and AI tag suggestions offline.
 
 To run all automated test suites:
 ```bash

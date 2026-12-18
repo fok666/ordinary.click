@@ -9,10 +9,7 @@ import { routeClaims, hashAction } from "../site/route-router.js";
 const DEFAULTS = {
   routeHome: true,
   spatialHome: false,
-  tagCloud: true,
   randomRoute: true,
-  latestRoute: true,
-  recentRoute: true,
   favorites: true,
   instantSearch: true,
 };
@@ -34,6 +31,9 @@ test("routeClaims: '/', Route hashes with a query and unknown paths are claimed,
 test("routeClaims: paths owned by the existing ladder are not claimed; '/spatial' depends on spatialHome", () => {
   const isEnabled = flags();
   const owned = [
+    "/recent",
+    "/latest",
+    "/index",
     "/tags",
     "/categories",
     "/collections",
@@ -55,10 +55,7 @@ test("routeClaims: paths owned by the existing ladder are not claimed; '/spatial
 
 test("routeClaims: flag-gated paths are claimed only when their flag is off; routeHome off claims nothing", () => {
   const gated = {
-    "/cloud": "tagCloud",
     "/random": "randomRoute",
-    "/latest": "latestRoute",
-    "/recent": "recentRoute",
     "/favorites": "favorites",
     "/search": "instantSearch",
   };
@@ -77,7 +74,7 @@ test("hashAction: hands off between Route hashes while Route is shown, renders o
   assert.equal(hashAction({ routeShown: true, fullHash: "/r/t%3Aalps~p2?at=p2", isEnabled }), "handoff");
   assert.equal(hashAction({ routeShown: true, fullHash: "/", isEnabled }), "handoff");
   assert.equal(hashAction({ routeShown: false, fullHash: "/r/t%3Aalps~p2?at=p2", isEnabled }), "render");
-  assert.equal(hashAction({ routeShown: true, fullHash: "/cloud", isEnabled }), "render");
+  assert.equal(hashAction({ routeShown: true, fullHash: "/search", isEnabled }), "render");
   assert.equal(
     hashAction({ routeShown: true, fullHash: "/", isEnabled: flags({ routeHome: false }) }),
     "render"

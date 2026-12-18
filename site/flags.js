@@ -30,22 +30,6 @@ export const FLAG_DEFINITIONS = {
     impact: "Adds a serendipitous discovery path. Fetches a tag photo over the network on navigation.",
     default: true,
   },
-  latestRoute: {
-    id: "latestRoute",
-    label: "Latest Photo Spotlight",
-    category: "Discovery & Navigation",
-    purpose: "Enables the #/latest route directly jumping to the single most recently uploaded photo.",
-    impact: "Convenient direct link for returning visitors to view the newest moment. Uses cached photo catalog.",
-    default: true,
-  },
-  recentRoute: {
-    id: "recentRoute",
-    label: "Recent Photo Spotlight",
-    category: "Discovery & Navigation",
-    purpose: "Enables the #/recent navigation tab and route spotlighting the single most recent picture by timestamp.",
-    impact: "Displays only the single latest photo by timestamp, preventing thousands of concurrent image requests on catalog load.",
-    default: true,
-  },
   photoSorting: {
     id: "photoSorting",
     label: "Photo Grid Sorting Controls",
@@ -68,14 +52,6 @@ export const FLAG_DEFINITIONS = {
     category: "User Experience",
     purpose: "Enables photo favoriting with heart buttons (♥) and the dedicated #/favorites archive with JSON export/import.",
     impact: "Lets visitors save personal favorites locally in localStorage without needing an account.",
-    default: true,
-  },
-  tagCloud: {
-    id: "tagCloud",
-    label: "3D Interactive Tag Cloud",
-    category: "UI & Visuals",
-    purpose: "Enables the #/cloud dedicated tab and view rendering the zero-dependency 3D rotating canvas sphere.",
-    impact: "Interactive 3D tag discovery with momentum physics and fly-by dolly navigation. 60fps HTML5 canvas rendering.",
     default: true,
   },
   customThemes: {
