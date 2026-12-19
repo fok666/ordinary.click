@@ -3443,7 +3443,7 @@ test("admin-batch-tagging #9: removing a tile tag PUTs that photo alone while th
   assert.equal(calls("GET", CATALOG_URL).length, 2);
 });
 
-test("admin-batch-tagging #10: a full reload after a photo delete rebuilds the palette and clears the selection", async () => {
+test("admin-batch-tagging #10: a full reload after a photo delete keeps the surviving selection and the armed tag", async () => {
   // GIVEN two photos, an "autumn" chip added with nothing selected, then ID_1 selected
   const server = makeServer({ photos: [photo(ID_1), photo(ID_2)] });
   await bootSignedIn(server, {
@@ -3460,13 +3460,13 @@ test("admin-batch-tagging #10: a full reload after a photo delete rebuilds the p
   await settle();
   await closeUndoWindows();
 
-  // THEN the bar lost the autumn chip and shows the idle count
-  assert.ok(!el("tag-bar").innerHTML.includes('data-name="autumn"'));
-  assert.ok(el("tag-bar").innerHTML.includes(IDLE_TEXT));
-  // AND no card is selected
+  // THEN the armed autumn chip stays (no photo carries it yet) and ID_1 stays selected
+  assert.equal(chipClass("autumn"), "tag-chip on");
+  assert.ok(el("tag-bar").innerHTML.includes('<span class="tag-bar-count">1 tag armed · 1 photo selected</span>'));
+  // AND only the surviving card is rendered, and it is the selected one
   const html = el("photos-grid").innerHTML;
   assert.equal(photoCards(html).length, 1);
-  assert.ok(!html.includes("photo-card selected"));
+  assert.equal(cardOpening(ID_1), `<div class="photo-card selected" data-id="${ID_1}">`);
 });
 
 test("admin-batch-tagging #13: without #tag-bar in the DOM the cards still render their toggle and tile tags", async () => {

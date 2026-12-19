@@ -29,6 +29,7 @@ export function createTagBar({
   let colls = [];
   let collChoice = ""; // the picker's value; only the Add button writes, so arrow keys never move photos
   let armed = [];
+  let typedNew = []; // names added via .tag-new that no photo carries yet
   const selection = createSelection();
   let draft = "";
   let collapsed = false;
@@ -127,7 +128,10 @@ export function createTagBar({
     const name = normalizeTagName(raw);
     if (name === null) return;
     const existing = names.find((x) => foldTag(x) === foldTag(name));
-    if (existing === undefined) names.push(name);
+    if (existing === undefined) {
+      names.push(name);
+      typedNew.push(name);
+    }
     const final = existing ?? name;
     armTag(final);
     draft = "";
@@ -330,19 +334,19 @@ export function createTagBar({
 
   return {
     load(ps, catalogTags, collections = []) {
-      gen += 1;
       photos = ps;
       colls = collections;
-      collChoice = "";
-      names = paletteNames(photos, catalogTags);
-      armed = [];
-      selection.clear();
+      collChoice = colls.some((c) => c.id === collChoice) || collChoice === "-" ? collChoice : "";
+      const fresh = paletteNames(photos, catalogTags);
+      const same = (list, x) => list.find((n) => foldTag(n) === foldTag(x));
+      typedNew = typedNew.filter((x) => same(armed, x) && !same(fresh, x));
+      names = [...fresh, ...typedNew];
+      armed = armed.filter((x) => same(names, x)).map((x) => same(names, x));
+      selection.prune(photos);
       queue.length = 0;
       inFlightIds.clear();
       batchBusy = false;
       queueRunning = false;
-      draft = "";
-      collapsed = false;
       bar.hidden = !photos.some((p) => p.ready);
       render();
     },
@@ -352,6 +356,7 @@ export function createTagBar({
       colls = [];
       collChoice = "";
       names = [];
+      typedNew = [];
       armed = [];
       selection.clear();
       queue.length = 0;

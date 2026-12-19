@@ -774,3 +774,98 @@ test("a failed collection PUT reports the error as a collection failure and skip
   assert.equal(afterCollectionWrite.calls.length, 0);
   assert.equal(bar.className, "tag-bar");
 });
+
+test("load keeps the photos that survive selected and drops the rest", () => {
+  const { bar, tb, pick } = setup({ photos: [mk("p0"), mk("p1"), mk("p2")] });
+  pick("p0");
+  pick("p2");
+
+  tb.load([mk("p0"), mk("p2")], []);
+
+  assert.equal(tb.isSelected("p0"), true);
+  assert.equal(tb.isSelected("p2"), true);
+  assert.equal(countText(bar), "2 photos selected");
+});
+
+test("load drops a selected photo that is no longer ready", () => {
+  const { tb, pick } = setup({ photos: [mk("p0"), mk("p2")] });
+  pick("p0");
+  pick("p2");
+
+  tb.load([mk("p0"), { id: "p2", ready: false, categories: [] }], []);
+
+  assert.equal(tb.isSelected("p0"), true);
+  assert.equal(tb.isSelected("p2"), false);
+});
+
+test("load keeps Hide tags (collapsed)", () => {
+  const { bar, tb } = setup({ photos: [mk("p0")] });
+  bar.dispatch("click", { target: actionBtn("toggle-palette") });
+
+  tb.load([mk("p0")], []);
+
+  assert.ok(bar.className.includes("collapsed"));
+});
+
+test("load keeps the typed .tag-new draft", () => {
+  const { bar, tb } = setup({ photos: [mk("p0")] });
+  bar.dispatch("input", { target: tagInput("nat") });
+
+  tb.load([mk("p0")], []);
+
+  assert.ok(bar.innerHTML.includes('value="nat"'));
+});
+
+test("load keeps an armed stored tag that is still in the palette, spelled as the palette spells it", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Nature"])] });
+  bar.dispatch("click", { target: paletteChip("nature") });
+  assert.equal(tb.hasArmed(), true);
+
+  tb.load([mk("p0", ["Nature"])], []);
+
+  assert.equal(tb.hasArmed(), true);
+  assert.equal(chipClass(bar, "Nature"), "tag-chip on");
+  assert.equal(chips(bar).length, 1);
+});
+
+test("load drops an armed stored tag that vanished (renamed or deleted)", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Old"])] });
+  bar.dispatch("click", { target: paletteChip("Old") });
+
+  tb.load([mk("p0", ["New"])], []);
+
+  assert.equal(tb.hasArmed(), false);
+  assert.ok(!bar.innerHTML.includes('data-name="Old"'));
+  assert.equal(chipClass(bar, "New"), "tag-chip off");
+});
+
+test("load keeps an armed new tag that no photo carries yet", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Alpine"])] });
+  bar.dispatch("keydown", { key: "Enter", target: tagInput("autumn") });
+
+  tb.load([mk("p0", ["Alpine"])], []);
+
+  assert.equal(tb.hasArmed(), true);
+  assert.equal(chipClass(bar, "autumn"), "tag-chip on");
+});
+
+test("load drops a typed new tag once it is disarmed", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Alpine"])] });
+  bar.dispatch("keydown", { key: "Enter", target: tagInput("autumn") });
+  bar.dispatch("click", { target: paletteChip("autumn") });
+
+  tb.load([mk("p0", ["Alpine"])], []);
+
+  assert.ok(!bar.innerHTML.includes('data-name="autumn"'));
+});
+
+test("load drops a typed new tag once a photo carries it, and keeps one chip for it", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Alpine"])] });
+  bar.dispatch("keydown", { key: "Enter", target: tagInput("autumn") });
+
+  tb.load([mk("p0", ["autumn"])], []);
+
+  assert.equal(chips(bar).filter((c) => c.name === "autumn").length, 1);
+  assert.equal(chipClass(bar, "autumn"), "tag-chip on");
+  assert.equal(tb.hasArmed(), true);
+});
