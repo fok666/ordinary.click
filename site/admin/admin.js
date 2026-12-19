@@ -24,6 +24,7 @@ import { createUploadBatch } from "./upload-batch.js";
 import { createPendingPoller } from "./pending-poll.js";
 import { createUndoToasts } from "./toast.js";
 import { createSelection } from "./photo-selection.js";
+import { createTagSelection, createDoubleTapDetector } from "./tag-manager.js";
 import {
   PAGE_SIZE,
   parseCoordinatePair,
@@ -118,7 +119,10 @@ const tagRenameModal = createModal({
   el: $("tag-rename-modal"),
   cancel: $("tag-rename-cancel"),
   initialFocus: $("tag-rename-input"),
-  onClose: () => clearBanner($("tag-rename-error")),
+  onClose: () => {
+    renamingTags = [];
+    clearBanner($("tag-rename-error"));
+  },
   focusAfterClose,
 });
 const helpModal = createModal({
@@ -178,6 +182,10 @@ let photos = [];
 let collections = [];
 let catalogTags = []; // catalog tags from the last dashboard load
 let activeTagFilter = ""; // fold-compared tag filter for #photos-grid; "" = all
+const tagSelection = createTagSelection();
+const tagDoubleTap = createDoubleTapDetector();
+const pendingTagGroups = new Map(); // undoKey -> Set<foldedName> for multi-tag delete
+let renamingTags = []; // 1 tag for rename, 2+ tags for multi-tag merge
 let coverChoices = []; // ready member photos of the collection being edited
 let coverChoice = ""; // selected cover photo id; "" = Auto
 let uploadTags = new Set(); // pre-upload tags; page memory only
@@ -252,9 +260,23 @@ function photoCardHtml(p) {
 }
 
 // Items whose delete is still inside the undo window are hidden from every view.
+const isTagDeletePending = (name) => {
+  if (undo.isPending(`tag:${name}`)) return true;
+  const f = foldTag(name);
+  for (const [k, names] of pendingTagGroups) {
+    if (!undo.isPending(k)) pendingTagGroups.delete(k);
+    else if (names.has(f)) return true;
+  }
+  return false;
+};
 const shownPhotos = () => photos.filter((p) => !undo.isPending(`photo:${p.id}`));
 const shownCollections = () => collections.filter((c) => !undo.isPending(`collection:${c.id}`));
-const shownTags = () => catalogTags.filter((t) => !undo.isPending(`tag:${t.name}`));
+const shownTags = () => catalogTags.filter((t) => !isTagDeletePending(t.name));
+const storedTagSet = () => new Set(photos.flatMap((p) => (p.categories || []).map(foldTag)));
+const storedTags = (tags = shownTags()) => {
+  const s = storedTagSet();
+  return tags.filter((t) => s.has(foldTag(t.name)));
+};
 
 function visiblePhotos() {
   const base = shownPhotos();
@@ -346,12 +368,44 @@ function renderCollections() {
     : mutedNote("No collections yet.");
 }
 
+function renderTagsMenu(tags, stored) {
+  const menu = $("tags-menu");
+  if (!menu) return;
+  const selectable = tags.filter((t) => stored.has(foldTag(t.name)));
+  tagSelection.prune(selectable);
+  if (!selectable.length) {
+    menu.hidden = true;
+    menu.innerHTML = "";
+    return;
+  }
+  menu.hidden = false;
+  const selected = tagSelection.selected(selectable);
+  const n = selected.length;
+  const allSelected = n > 0 && n === selectable.length;
+  const status = n
+    ? `<span class="tags-menu-status"><strong>${n}</strong> selected</span>`
+    : `<span class="tags-menu-status">Click to select · Double-click or double-tap to rename</span>`;
+  const actions = [
+    n === 1 ? `<button type="button" class="ghost sm" data-action="filter-selected-tag">Filter</button>` : "",
+    n === 1 ? `<button type="button" class="ghost sm" data-action="rename-selected-tag">Rename</button>` : "",
+    n >= 2 ? `<button type="button" class="ghost sm" data-action="merge-selected-tags">Merge\u2026</button>` : "",
+    n >= 1 ? `<button type="button" class="danger sm" data-action="delete-selected-tags">${n === 1 ? "Delete" : `Delete (${n})`}</button>` : "",
+    !allSelected ? `<button type="button" class="ghost sm" data-action="select-all-tags">Select all</button>` : "",
+    n > 0 ? `<button type="button" class="ghost sm" data-action="clear-tag-selection">Clear</button>` : "",
+  ].join("");
+  menu.innerHTML = `${status}<div class="tags-menu-actions">${actions}</div>`;
+}
+
 function renderTags(tags) {
-  const stored = new Set(photos.flatMap((p) => (p.categories || []).map(foldTag)));
+  const stored = storedTagSet();
+  renderTagsMenu(tags, stored);
   $("admin-tag-options").innerHTML = tags.map((t) => `<option value="${esc(t.name)}"></option>`).join("");
   $("tags-list").innerHTML = tags.length
     ? tags.map((t) => stored.has(foldTag(t.name))
-      ? `<span class="tag-item"><span class="tag-badge">#${esc(t.name)} (${t.count})</span><button type="button" class="ghost sm" data-action="rename-tag" data-name="${esc(t.name)}">Rename</button><button type="button" class="danger sm" data-action="delete-tag" data-name="${esc(t.name)}">Delete</button></span>`
+      ? (() => {
+          const sel = tagSelection.has(t.name);
+          return `<button type="button" class="tag-badge tag-selectable${sel ? " selected" : ""}" data-name="${esc(t.name)}" aria-pressed="${sel}" title="Click to select · Double-click or double-tap to rename">#${esc(t.name)} (${t.count})</button>`;
+        })()
       : `<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#${esc(t.name)} (${t.count})</span>`).join("")
     : mutedNote("No tags yet.");
 }
@@ -497,12 +551,18 @@ export async function loadAdminDashboard() {
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
     activeTagFilter = "";
+    tagSelection.clear();
+    tagDoubleTap.reset();
     undo.cancelPending(); // sign-out or expiry: a pending DELETE must not fire without a session
     pendingPoller.stop();
     if (helpModal.isOpen) helpModal.close();
     clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
+    if ($("tags-menu")) {
+      $("tags-menu").hidden = true;
+      $("tags-menu").innerHTML = "";
+    }
     $("tags-list").innerHTML = "";
     $("admin-tag-options").innerHTML = "";
     renderFilterBar(0);
@@ -778,6 +838,7 @@ function tagMergeTarget(old, norm) {
 
 function openTagRename(name, opener) {
   if (!requireSession()) return;
+  renamingTags = [name];
   $("tag-rename-title").textContent = `Rename tag "${name}"`;
   $("tag-rename-old").value = name;
   $("tag-rename-input").value = name;
@@ -786,7 +847,29 @@ function openTagRename(name, opener) {
   tagRenameModal.open(opener);
 }
 
+function openTagMerge(names, opener) {
+  if (!requireSession() || names.length < 2) return;
+  renamingTags = [...names];
+  $("tag-rename-title").textContent = `Merge ${names.length} tags`;
+  $("tag-rename-old").value = names[0];
+  $("tag-rename-input").value = names[0];
+  updateTagRenameMerge();
+  clearBanner($("tag-rename-error"));
+  tagRenameModal.open(opener);
+}
+
 function updateTagRenameMerge() {
+  if (renamingTags.length > 1) {
+    const norm = normTagInput($("tag-rename-input").value);
+    const existing = norm ? catalogTags.find((t) => foldTag(t.name) === foldTag(norm)) : null;
+    const dest = existing ? existing.name : norm;
+    $("tag-rename-merge-warning").hidden = !dest;
+    $("tag-rename-merge-warning").textContent = dest
+      ? `All ${renamingTags.length} selected tags will be merged into "${dest}".`
+      : "";
+    $("tag-rename-save").textContent = "Merge";
+    return;
+  }
   const old = $("tag-rename-old").value;
   const target = tagMergeTarget(old, normTagInput($("tag-rename-input").value));
   $("tag-rename-merge-warning").hidden = !target;
@@ -799,8 +882,39 @@ function updateTagRenameMerge() {
 async function submitTagRename(e) {
   e.preventDefault();
   if ($("tag-rename-save").disabled) return;
-  const old = $("tag-rename-old").value;
   const norm = normTagInput($("tag-rename-input").value);
+  if (renamingTags.length > 1) {
+    if (!norm) {
+      tagRenameModal.close();
+      return;
+    }
+    const existing = catalogTags.find((t) => foldTag(t.name) === foldTag(norm));
+    const dest = existing ? existing.name : norm;
+    const sources = renamingTags.filter((name) => name !== dest);
+    if (!sources.length) {
+      tagRenameModal.close();
+      return;
+    }
+    clearBanner($("tag-rename-error"));
+    const r = await runBusy(
+      $("tag-rename-save"),
+      "Saving\u2026",
+      async () => {
+        for (const old of sources) {
+          await fetchAuthed(`/api/admin/tags/${encodeURIComponent(old)}`, jsonRequest("PUT", { newName: dest }));
+        }
+      },
+      (b) => tagRenameModal.setBusy(b),
+    );
+    if (r.ok) {
+      tagSelection.clear();
+      tagRenameModal.close();
+      await loadAdminDashboard();
+    } else if (isUnauthorized(r.error)) expireSession();
+    else showBanner($("tag-rename-error"), `Failed to merge tags: ${errorText(r.error)}`);
+    return;
+  }
+  const old = $("tag-rename-old").value;
   if (!norm || norm === old) {
     tagRenameModal.close();
     return;
@@ -814,6 +928,7 @@ async function submitTagRename(e) {
     (b) => tagRenameModal.setBusy(b),
   );
   if (r.ok) {
+    tagSelection.setSelected(old, false);
     tagRenameModal.close();
     await loadAdminDashboard();
   } else if (isUnauthorized(r.error)) expireSession();
@@ -822,7 +937,33 @@ async function submitTagRename(e) {
 
 function deleteTag(name) {
   if (!requireSession()) return;
+  tagSelection.setSelected(name, false);
   scheduleDelete(`tag:${name}`, `tag "${name}"`, "tag", `/api/admin/tags/${encodeURIComponent(name)}`);
+}
+
+function deleteTags(names) {
+  if (!requireSession() || !names.length) return;
+  if (names.length === 1) {
+    deleteTag(names[0]);
+    return;
+  }
+  for (const name of names) tagSelection.setSelected(name, false);
+  const key = `tags:${names.map(foldTag).sort().join(",")}`;
+  pendingTagGroups.set(key, new Set(names.map(foldTag)));
+  undo.schedule({
+    key,
+    label: `${names.length} tags`,
+    commit: async () => {
+      for (const name of names) {
+        await fetchAuthed(`/api/admin/tags/${encodeURIComponent(name)}`, { method: "DELETE" });
+      }
+      await loadAdminDashboard();
+    },
+    onError: (err) => {
+      if (isUnauthorized(err)) expireSession();
+      else showBanner($("dashboard-error"), `Failed to delete tags: ${errorText(err)}`);
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1466,18 +1607,76 @@ delegate("collections-list", {
   "edit-collection": (d, c) => openCollectionModal(c, d.id),
   "delete-collection": (d) => deleteCollection(d.id),
 });
-delegate("tags-list", {
-  "rename-tag": (d, c) => openTagRename(d.name, c),
-  "delete-tag": (d) => deleteTag(d.name),
-});
+if ($("tags-menu")) {
+  delegate("tags-menu", {
+    "filter-selected-tag": () => {
+      const sel = tagSelection.selected(storedTags());
+      if (sel.length !== 1) return;
+      activeTagFilter = foldTag(activeTagFilter) === foldTag(sel[0].name) ? "" : sel[0].name;
+      renderPhotos();
+    },
+    "rename-selected-tag": (_d, c) => {
+      const sel = tagSelection.selected(storedTags());
+      if (sel.length === 1) openTagRename(sel[0].name, c);
+    },
+    "merge-selected-tags": (_d, c) => {
+      const sel = tagSelection.selected(storedTags());
+      if (sel.length >= 2) openTagMerge(sel.map((t) => t.name), c);
+    },
+    "delete-selected-tags": () => {
+      const sel = tagSelection.selected(storedTags());
+      if (sel.length) deleteTags(sel.map((t) => t.name));
+    },
+    "select-all-tags": () => {
+      tagSelection.selectAll(storedTags());
+      renderTags(shownTags());
+    },
+    "clear-tag-selection": () => {
+      tagSelection.clear();
+      renderTags(shownTags());
+    },
+  });
+}
 $("tags-list").addEventListener("click", (e) => {
-  if (e.target.closest?.("[data-action]")) return;
   const badge = e.target.closest?.(".tag-badge");
   if (!badge) return;
+  if (badge.dataset?.name) {
+    tagSelection.toggle(storedTags(), badge.dataset.name, Boolean(e.shiftKey));
+    renderTags(shownTags());
+    return;
+  }
   const m = /^#(.+?)\s+\(\d+\)$/.exec((badge.textContent || "").trim());
   if (!m) return;
   activeTagFilter = foldTag(activeTagFilter) === foldTag(m[1]) ? "" : m[1];
   renderPhotos();
+});
+$("tags-list").addEventListener("dblclick", (e) => {
+  const badge = e.target.closest?.(".tag-badge");
+  if (!badge?.dataset?.name) return;
+  tagDoubleTap.reset();
+  openTagRename(badge.dataset.name, badge);
+});
+$("tags-list").addEventListener("touchstart", (e) => {
+  if (e.touches?.length === 1) tagDoubleTap.onTouchStart(e.touches[0]);
+  else tagDoubleTap.reset();
+});
+$("tags-list").addEventListener("touchend", (e) => {
+  if (e.changedTouches?.length !== 1) return;
+  const badge = e.target.closest?.(".tag-badge");
+  if (!badge?.dataset?.name) return;
+  if (tagDoubleTap.onTouchEnd(badge.dataset.name, e.changedTouches[0])) {
+    e.preventDefault?.();
+    tagSelection.toggle(storedTags(), badge.dataset.name, false);
+    renderTags(shownTags());
+    openTagRename(badge.dataset.name, badge);
+  }
+});
+$("tags-list").addEventListener("keydown", (e) => {
+  if (e.key !== "F2") return;
+  const badge = e.target.closest?.(".tag-badge");
+  if (!badge?.dataset?.name) return;
+  e.preventDefault?.();
+  openTagRename(badge.dataset.name, badge);
 });
 delegate("photos-filter-bar", {
   "clear-tag-filter": () => {

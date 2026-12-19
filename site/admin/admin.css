@@ -848,12 +848,64 @@ button:disabled {
   color: var(--fg);
 }
 
+.tags-menu {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 0.85rem;
+}
+
+.tags-menu-status {
+  color: var(--fg-muted);
+}
+
+.tags-menu-status strong {
+  color: var(--fg);
+}
+
+.tags-menu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 #tags-list .tag-badge {
+  display: inline-flex;
+  align-items: center;
+  font: inherit;
+  font-size: 0.82rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
   cursor: pointer;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 #tags-list .tag-badge:hover {
-  border: 1px solid var(--primary);
+  border-color: var(--primary);
+  color: var(--fg);
+}
+
+#tags-list .tag-badge.selected,
+#tags-list .tag-badge[aria-pressed="true"] {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+#tags-list .tag-badge[data-hashtag-only="true"] {
+  border-style: dashed;
 }
 
 .photos-filter-bar {
@@ -1091,6 +1143,20 @@ button:disabled {
 
   .drag-drop-box {
     padding: 2rem 1.25rem;
+  }
+
+  .tags-menu {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .tags-menu-actions {
+    justify-content: flex-start;
+  }
+
+  #tags-list .tag-badge {
+    padding: 0.35rem 0.75rem;
+    font-size: 0.85rem;
   }
 }
 
