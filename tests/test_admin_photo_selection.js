@@ -125,3 +125,59 @@ test("addTagged adds ready photos with a fold-equal stored tag and leaves the an
   assert.equal(sel.has("p4"), false);
   assert.equal(sel.anchor, 2);
 });
+
+test("prune keeps selected ids that are still ready and present and drops the rest", () => {
+  const p0 = photo("p0");
+  const p1 = photo("p1");
+  const p2 = photo("p2");
+  const sel = createSelection();
+  sel.toggleAt([p0, p1, p2], 0, false);
+  sel.selectAll([p0, p1, p2]);
+
+  sel.prune([p0, p2]);
+
+  assert.equal(sel.has("p0"), true);
+  assert.equal(sel.has("p2"), true);
+  assert.equal(sel.has("p1"), false);
+  assert.deepEqual(ids(sel, [p0, p2]), ["p0", "p2"]);
+});
+
+test("prune drops a selected photo that is no longer ready", () => {
+  const p0 = photo("p0");
+  const p1 = photo("p1");
+  const sel = createSelection();
+  sel.selectAll([p0, p1]);
+
+  sel.prune([p0, photo("p1", false)]);
+
+  assert.equal(sel.has("p1"), false);
+  assert.equal(sel.has("p0"), true);
+});
+
+test("prune keeps the anchor only while its photo is still at the same index", () => {
+  const p0 = photo("p0");
+  const p1 = photo("p1");
+  const sel = createSelection();
+  sel.toggleAt([p0, p1], 0, false);
+
+  sel.prune([p0, p1]);
+  assert.equal(sel.anchor, 0);
+
+  sel.prune([p1, p0]);
+  assert.equal(sel.anchor, null);
+
+  sel.toggleAt([p0, p1], 0, false);
+  sel.prune([p1]);
+  assert.equal(sel.anchor, null);
+});
+
+test("prune leaves an unchanged selection alone", () => {
+  const p0 = photo("p0");
+  const sel = createSelection();
+  sel.toggleAt([p0], 0, false);
+
+  sel.prune([p0]);
+
+  assert.equal(sel.has("p0"), true);
+  assert.equal(sel.anchor, 0);
+});

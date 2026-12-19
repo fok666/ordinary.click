@@ -5,6 +5,7 @@ import { foldTag } from "./tag-rules.js";
 export function createSelection() {
   const ids = new Set();
   let anchor = null;
+  let anchorId = null;
   return {
     get anchor() {
       return anchor;
@@ -24,6 +25,7 @@ export function createSelection() {
       }
       if (!ids.delete(photo.id)) ids.add(photo.id);
       anchor = index;
+      anchorId = photo.id;
     },
     selectAll(photos) {
       for (const p of photos) if (p.ready) ids.add(p.id);
@@ -31,6 +33,18 @@ export function createSelection() {
     clear() {
       ids.clear();
       anchor = null;
+      anchorId = null;
+    },
+    // Keeps the ids whose photo is still ready and present; the anchor only while the same photo is still at its index.
+    prune(photos) {
+      for (const id of [...ids]) {
+        if (!photos.some((p) => p.ready && p.id === id)) ids.delete(id);
+      }
+      const kept = anchor !== null && photos[anchor]?.ready && photos[anchor].id === anchorId;
+      if (!kept) {
+        anchor = null;
+        anchorId = null;
+      }
     },
     addTagged(photos, name) {
       const f = foldTag(name);
