@@ -234,3 +234,10 @@ Do not push and do not open a PR (the owner's instruction for this run).
 - Changing `stampTags`, `approveAiPhotos` or `setCollection` to check `gen` or to read from the current objects (see the edge cases above; follow-ups).
 - Changing the spec's other rules (R1 to R5, D3 to D9, the deferred items).
 - Pushing, opening a PR, or touching `main`.
+
+## As built (deviations from the steps above)
+
+- Steps 2 and 3 landed in one commit. The amended `#10` dashboard test needs the armed-tag rule (step 3) to pass, so step 2 alone left it red.
+- Step 4's queue test queues a third photo (`p3`) that the reload removes, so the drop branch of the re-pointing loop is exercised. The original test only removed an in-flight photo.
+- Step 5's optional `#14` pending-poll test was not added. The 4 s poll timer is a real timer in the dashboard harness (`setTimeout` shim routes only 5 s undo timers), so the test would need a timer hook or a 4 s real wait. The reload path is covered by the `#10` dashboard test (delete reload) and the `tag-bar` unit tests.
+- The spec's `D10` sentence was amended: `load()` re-points or drops queued jobs, and does not touch `batchBusy`, `queueRunning` or the queue's existence while a run is in flight.
