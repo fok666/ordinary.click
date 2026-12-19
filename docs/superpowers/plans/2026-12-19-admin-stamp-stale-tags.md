@@ -53,3 +53,10 @@ Audit item 3. Branch `fix/admin-stamp-stale-tags` (from `feat/admin-tags-menu` @
 - `activeTagFilter` is not cleared when the filtered tag disappears from all photos mid-session (see above).
 - `refreshCatalogLists` does not re-check the active filter against the catalog.
 - `tileTagsHtml`, `photoCardHtml` and `hasAllTags` read `categories` only, so hashtag-only tags never show as removable chips. Intended, not changed.
+
+## Implementation deviations (recorded by the implementer)
+
+- `approveAiPhotos` takes `approve(id)` (not `save`); its unit test passes `approve` directly. Code and assertions otherwise as planned.
+- `tests/test_admin_dashboard.js` cannot reuse the shared `tagBadge()` fake for the `#tags-list` click because it has no `textContent`, which the filter click reads. The test builds a small badge stub with `textContent: "#Nature (1)"` and sends a PUT response with `tags: []`, as the real API does.
+- Red check for step 2 was done by making `adoptTags` a no-op: the dashboard test fails with the card still rendered (`1 !== 0`). Restored afterwards.
+- `tag-paint.js` helper is `adoptTags(p, res)` (module-private), as decided.
