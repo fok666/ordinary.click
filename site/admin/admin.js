@@ -578,10 +578,13 @@ export async function loadAdminDashboard() {
   }
   clearBanner($("dashboard-error"));
   try {
+    const writesBefore = tagBar.writeCount?.() ?? 0;
     const [adminPhotos, catalog] = await Promise.all([
       fetchAuthed("/api/admin/photos"),
       fetchJSON(`/api/catalog?t=${Date.now()}`),
     ]);
+    // A batch write landed while this read was in flight, so the answer may predate it: read again.
+    if ((tagBar.writeCount?.() ?? 0) !== writesBefore) return loadAdminDashboard();
     photos = adminPhotos.photos || [];
     collections = catalog.collections || [];
     catalogTags = catalog.tags || [];

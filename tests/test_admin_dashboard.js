@@ -3443,7 +3443,7 @@ test("admin-batch-tagging #9: removing a tile tag PUTs that photo alone while th
   assert.equal(calls("GET", CATALOG_URL).length, 2);
 });
 
-test("admin-batch-tagging #10: a full reload after a photo delete rebuilds the palette and clears the selection", async () => {
+test("admin-batch-tagging #10: a full reload after a photo delete keeps the surviving selection and the armed tag", async () => {
   // GIVEN two photos, an "autumn" chip added with nothing selected, then ID_1 selected
   const server = makeServer({ photos: [photo(ID_1), photo(ID_2)] });
   await bootSignedIn(server, {
@@ -3460,13 +3460,13 @@ test("admin-batch-tagging #10: a full reload after a photo delete rebuilds the p
   await settle();
   await closeUndoWindows();
 
-  // THEN the bar lost the autumn chip and shows the idle count
-  assert.ok(!el("tag-bar").innerHTML.includes('data-name="autumn"'));
-  assert.ok(el("tag-bar").innerHTML.includes(IDLE_TEXT));
-  // AND no card is selected
+  // THEN the armed autumn chip stays (no photo carries it yet) and ID_1 stays selected
+  assert.equal(chipClass("autumn"), "tag-chip on");
+  assert.ok(el("tag-bar").innerHTML.includes('<span class="tag-bar-count">1 tag armed · 1 photo selected</span>'));
+  // AND only the surviving card is rendered, and it is the selected one
   const html = el("photos-grid").innerHTML;
   assert.equal(photoCards(html).length, 1);
-  assert.ok(!html.includes("photo-card selected"));
+  assert.equal(cardOpening(ID_1), `<div class="photo-card selected" data-id="${ID_1}">`);
 });
 
 test("admin-batch-tagging #13: without #tag-bar in the DOM the cards still render their toggle and tile tags", async () => {
@@ -4593,4 +4593,83 @@ test("admin-tags-menu #5: F2 on a focused stored tag opens the rename modal", as
   el("tags-list").dispatch("keydown", { key: "F2", target: badge });
   assert.equal(el("tag-rename-modal").hidden, false);
   assert.equal(el("tag-rename-old").value, "nature");
+});
+
+test("admin-batch-tagging #15: a reload keeps the selection and busy state, and a read that predates a batch write cannot overwrite the adopted tag", async () => {
+  // GIVEN two photos, ID_2 selected with "Alpine" armed; the owner's reload read (#2) and the stamp PUT are both held
+  const server = makeServer({ photos: [photo(ID_1), photo(ID_2)] });
+  const gate = () => {
+    let open;
+    const promise = new Promise((r) => (open = r));
+    return { promise, open };
+  };
+  const readHeld = gate();
+  const putHeld = gate();
+  const reloadHeld = gate();
+  let gets = 0;
+  const tick = () => new Promise((r) => REAL_SET_TIMEOUT(r, 8));
+  const mod = await bootSignedIn(server, {
+    "GET /api/admin/photos": () => {
+      gets += 1;
+      const body = { photos: JSON.parse(JSON.stringify(server.photos)) };
+      if (gets === 2) return readHeld.promise.then(() => jsonResponse(body));
+      if (gets === 3) return reloadHeld.promise.then(() => jsonResponse(body));
+      return jsonResponse(body);
+    },
+    [`PUT /api/admin/photos/${ID_2}`]: async (init) => {
+      const { categories } = JSON.parse(init.body);
+      await putHeld.promise;
+      server.photos = server.photos.map((p) => (p.id === ID_2 ? { ...p, categories } : p));
+      return jsonResponse({ categories });
+    },
+  });
+  addTagChip("Alpine");
+  clickSelect(ID_2);
+  const staleReload = mod.loadAdminDashboard(); // read #2 is sent before the write
+  el("tag-bar").dispatch("click", { target: actionBtn("stamp-selected") }); // PUT is sent, held
+  await tick();
+
+  // WHEN a second reload completes while the batch is still writing
+  reloadHeld.open();
+  await mod.loadAdminDashboard();
+  await tick();
+
+  // THEN the selection and the busy state survive the reload
+  assert.equal(cardOpening(ID_2), `<div class="photo-card selected" data-id="${ID_2}">`);
+  assert.ok(el("tag-bar").className.includes("busy"));
+
+  // WHEN the held PUT lands and then the stale read answers
+  putHeld.open();
+  await tick();
+  readHeld.open();
+  await staleReload;
+  await tick();
+
+  // THEN the card shows the adopted Alpine tag and the batch is no longer busy
+  assert.deepEqual(tileTagNames(ID_2), ["Alpine"]);
+  assert.equal(cardOpening(ID_2), `<div class="photo-card selected stamped" data-id="${ID_2}">`);
+  assert.ok(!el("tag-bar").className.includes("busy"));
+});
+
+test("admin-batch-tagging #16: a reload while a delete's undo window is open keeps the selection and hides the pending photo", async () => {
+  // GIVEN ID_1 selected and ID_2's delete started, its undo window still open
+  const server = makeServer({ photos: [photo(ID_1), photo(ID_2)] });
+  const mod = await bootSignedIn(server, {
+    [`DELETE /api/admin/photos/${ID_2}`]: () => {
+      server.photos = server.photos.filter((p) => p.id !== ID_2);
+      return noContent();
+    },
+  });
+  clickSelect(ID_1);
+  el("photos-grid").dispatch("click", { target: deletePhotoClick(ID_2) });
+  await settle();
+
+  // WHEN a full reload runs while the undo window is open
+  await mod.loadAdminDashboard();
+  await settle();
+
+  // THEN ID_1 stays selected, ID_2 is not rendered, and no DELETE has been sent yet
+  assert.equal(cardOpening(ID_1), `<div class="photo-card selected" data-id="${ID_1}">`);
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
+  assert.equal(calls("DELETE", `/api/admin/photos/${ID_2}`).length, 0);
 });

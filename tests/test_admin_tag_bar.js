@@ -774,3 +774,247 @@ test("a failed collection PUT reports the error as a collection failure and skip
   assert.equal(afterCollectionWrite.calls.length, 0);
   assert.equal(bar.className, "tag-bar");
 });
+
+test("load keeps the photos that survive selected and drops the rest", () => {
+  const { bar, tb, pick } = setup({ photos: [mk("p0"), mk("p1"), mk("p2")] });
+  pick("p0");
+  pick("p2");
+
+  tb.load([mk("p0"), mk("p2")], []);
+
+  assert.equal(tb.isSelected("p0"), true);
+  assert.equal(tb.isSelected("p2"), true);
+  assert.equal(countText(bar), "2 photos selected");
+});
+
+test("load drops a selected photo that is no longer ready", () => {
+  const { tb, pick } = setup({ photos: [mk("p0"), mk("p2")] });
+  pick("p0");
+  pick("p2");
+
+  tb.load([mk("p0"), { id: "p2", ready: false, categories: [] }], []);
+
+  assert.equal(tb.isSelected("p0"), true);
+  assert.equal(tb.isSelected("p2"), false);
+});
+
+test("load keeps Hide tags (collapsed)", () => {
+  const { bar, tb } = setup({ photos: [mk("p0")] });
+  bar.dispatch("click", { target: actionBtn("toggle-palette") });
+
+  tb.load([mk("p0")], []);
+
+  assert.ok(bar.className.includes("collapsed"));
+});
+
+test("load keeps the typed .tag-new draft", () => {
+  const { bar, tb } = setup({ photos: [mk("p0")] });
+  bar.dispatch("input", { target: tagInput("nat") });
+
+  tb.load([mk("p0")], []);
+
+  assert.ok(bar.innerHTML.includes('value="nat"'));
+});
+
+test("load keeps an armed stored tag that is still in the palette, spelled as the palette spells it", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Nature"])] });
+  bar.dispatch("click", { target: paletteChip("nature") });
+  assert.equal(tb.hasArmed(), true);
+
+  tb.load([mk("p0", ["Nature"])], []);
+
+  assert.equal(tb.hasArmed(), true);
+  assert.equal(chipClass(bar, "Nature"), "tag-chip on");
+  assert.equal(chips(bar).length, 1);
+});
+
+test("load drops an armed stored tag that vanished (renamed or deleted)", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Old"])] });
+  bar.dispatch("click", { target: paletteChip("Old") });
+
+  tb.load([mk("p0", ["New"])], []);
+
+  assert.equal(tb.hasArmed(), false);
+  assert.ok(!bar.innerHTML.includes('data-name="Old"'));
+  assert.equal(chipClass(bar, "New"), "tag-chip off");
+});
+
+test("load keeps an armed new tag that no photo carries yet", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Alpine"])] });
+  bar.dispatch("keydown", { key: "Enter", target: tagInput("autumn") });
+
+  tb.load([mk("p0", ["Alpine"])], []);
+
+  assert.equal(tb.hasArmed(), true);
+  assert.equal(chipClass(bar, "autumn"), "tag-chip on");
+});
+
+test("load drops a typed new tag once it is disarmed", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Alpine"])] });
+  bar.dispatch("keydown", { key: "Enter", target: tagInput("autumn") });
+  bar.dispatch("click", { target: paletteChip("autumn") });
+
+  tb.load([mk("p0", ["Alpine"])], []);
+
+  assert.ok(!bar.innerHTML.includes('data-name="autumn"'));
+});
+
+test("load drops a typed new tag once a photo carries it, and keeps one chip for it", () => {
+  const { bar, tb } = setup({ photos: [mk("p0", ["Alpine"])] });
+  bar.dispatch("keydown", { key: "Enter", target: tagInput("autumn") });
+
+  tb.load([mk("p0", ["autumn"])], []);
+
+  assert.equal(chips(bar).filter((c) => c.name === "autumn").length, 1);
+  assert.equal(chipClass(bar, "autumn"), "tag-chip on");
+  assert.equal(tb.hasArmed(), true);
+});
+
+test("a reload during a batch keeps busy and refuses a second run", async () => {
+  const d = deferred();
+  const { bar, tb, saves, pick, arm } = setup({
+    photos: [mk("p0"), mk("p1"), mk("p2", ["Alpine"])],
+    respond: (id) => (id === "p0" ? d.promise : echo(id)),
+  });
+  pick("p0");
+  pick("p1");
+  arm("Alpine");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+  assert.equal(saves.length, 1);
+
+  tb.load([mk("p0"), mk("p1"), mk("p2", ["Alpine"])], []);
+  assert.ok(bar.className.includes("busy"));
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+  assert.equal(saves.length, 1);
+
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+  assert.ok(!bar.className.includes("busy"));
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0", "p1"],
+  );
+});
+
+test("a late reply after a reload updates the reloaded photo object", async () => {
+  const d = deferred();
+  const { tb, pick, arm, bar } = setup({
+    photos: [mk("p0"), mk("p2", ["Alpine"])],
+    respond: () => d.promise,
+  });
+  pick("p0");
+  arm("Alpine");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+  const freshP0 = mk("p0");
+
+  tb.load([freshP0, mk("p2", ["Alpine"])], []);
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+
+  assert.deepEqual(freshP0.categories, ["Alpine"]);
+  assert.equal(bar.className.includes("busy"), false);
+});
+
+test("a queued job for a photo removed by a reload is dropped and the others use the reloaded object", async () => {
+  const d = deferred();
+  const { saves, tb, arm, bar, clickCard } = setup({
+    photos: [mk("p0"), mk("p1"), mk("p2", ["Alpine"]), mk("p3")],
+    respond: (id) => (id === "p0" ? d.promise : echo(id)),
+  });
+  arm("Alpine");
+  clickCard("p0");
+  clickCard("p3");
+  clickCard("p1");
+  assert.equal(saves.length, 1);
+
+  const freshP1 = mk("p1", ["Zebra"]);
+  tb.load([freshP1, mk("p2", ["Alpine"])], []);
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+  await flush();
+
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0", "p1"],
+  );
+  assert.deepEqual(saves[1].categories, ["Zebra", "Alpine"]);
+  assert.deepEqual(freshP1.categories, ["Zebra", "Alpine"]);
+  assert.equal(bar.className.includes("busy"), false);
+});
+
+test("reset still wipes everything and a late reply after reset changes nothing", async () => {
+  const d = deferred();
+  const { bar, tb, pick, arm, afterWrite } = setup({
+    photos: [mk("p0"), mk("p2", ["Alpine"])],
+    respond: () => d.promise,
+  });
+  pick("p0");
+  arm("Alpine");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+
+  tb.reset();
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+
+  assert.equal(bar.hidden, true);
+  assert.equal(bar.innerHTML, "");
+  assert.equal(bar.className, "tag-bar");
+  assert.equal(afterWrite.calls.length, 0);
+});
+
+test("R13/D10: a queued stamp drops a tag name that a reload renamed away, and never re-creates it", async () => {
+  // GIVEN "Old" armed, p0 stamping (PUT held) and p1 queued behind it with ["Old"]
+  const d = deferred();
+  let n = 0;
+  const { tb, saves, pick, arm, clickCard } = setup({
+    photos: [mk("p0"), mk("p1"), mk("keep", ["Old"])],
+    catalogTags: ["Old"],
+    respond: (id, categories) => (n++ === 0 ? d.promise : echo(id, categories)),
+  });
+  arm("Old");
+  clickCard("p0");
+  clickCard("p1");
+
+  // WHEN a reload renames Old to New before the held PUT resolves
+  tb.load([mk("p0", ["New"]), mk("p1", ["New"]), mk("keep", ["New"])], ["New"]);
+  d.resolve({ categories: ["Old"] });
+  await flush();
+  await flush();
+
+  // THEN only p0's PUT was sent: p1's job lost its only name and nothing re-creates Old
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0"],
+  );
+});
+
+test("R13/D10: an in-flight batch stops stamping a tag name that a reload renamed away", async () => {
+  // GIVEN "Old" armed and a stamp of p0 and p1 whose first PUT is held
+  const d = deferred();
+  let n = 0;
+  const { tb, saves, pick, arm, bar } = setup({
+    photos: [mk("p0"), mk("p1"), mk("keep", ["Old"])],
+    catalogTags: ["Old"],
+    respond: (id, categories) => (n++ === 0 ? d.promise : echo(id, categories)),
+  });
+  pick("p0");
+  pick("p1");
+  arm("Old");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+
+  // WHEN a reload renames Old to New while the batch is still writing
+  tb.load([mk("p0", ["New"]), mk("p1", ["New"]), mk("keep", ["New"])], ["New"]);
+  d.resolve({ categories: ["Old"] });
+  await flush();
+  await flush();
+
+  // THEN p1 is not written with the renamed-away name
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0"],
+  );
+});
