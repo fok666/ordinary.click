@@ -714,6 +714,14 @@ function commitTagInput() {
   renderChips();
 }
 
+// Cmd/Ctrl+Enter anywhere in the editor form submits it (capture phase, so field handlers never see it)
+function onMetaFormShortcut(e) {
+  if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  $("meta-form").requestSubmit();
+}
+
 async function saveMeta(e) {
   e.preventDefault();
   if (!editingPhoto || $("meta-save").disabled) return;
@@ -1749,6 +1757,7 @@ delegate("ig-section", {
 
 onTagEntry("meta-tag-input", commitTagInput, () => popLastTag(editingTags, renderChips));
 $("meta-form").addEventListener("submit", saveMeta);
+$("meta-form").addEventListener("keydown", onMetaFormShortcut, true);
 $("collection-form").addEventListener("submit", saveCollection);
 $("collection-cover-picker")?.addEventListener("click", onCoverPickerClick);
 $("tag-rename-form")?.addEventListener("submit", submitTagRename);
