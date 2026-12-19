@@ -3082,6 +3082,22 @@ test("admin-location-modal #11c: an out-of-range latitude is refused before the 
   assert.equal(el("meta-error").innerHTML, "Enter both latitude and longitude, or clear both");
 });
 
+test("admin-location-modal #11c2: an unparsable latitude (badInput, empty value) is refused even though the pair reads as blank", async () => {
+  // GIVEN photo A in the modal
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK });
+
+  // WHEN latitude is typed as text the browser rejects (value reads "") with longitude cleared, and the form is submitted
+  typeInto("meta-lng", "");
+  el("meta-lat").value = "";
+  el("meta-lat").validity = { badInput: true };
+  await submitMeta();
+
+  // THEN no PUT is sent and the pair banner shows
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-error").hidden, false);
+  assert.equal(el("meta-error").innerHTML, "Enter both latitude and longitude, or clear both");
+});
+
 test("admin-location-modal #11d: clearing both coordinates still sends a PUT with null latitude and longitude", async () => {
   // GIVEN photo A with coordinates in the modal
   await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK });
