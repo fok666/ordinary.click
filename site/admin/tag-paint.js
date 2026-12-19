@@ -63,3 +63,22 @@ export const approveAiPhotos = async ({ photos, approve, onUpdate } = {}) => {
   }
   return { changed, error: null };
 };
+
+// Sequential latitude/longitude PUT per photo not already at the pair; stops at the first failure.
+// Resolves { changed, total, error }: total counts the photos it set out to write.
+export const setLocation = async ({ photos, lat, lng, save, onUpdate } = {}) => {
+  const todo = photos.filter((p) => !(p.latitude === lat && p.longitude === lng));
+  let changed = 0;
+  for (const p of todo) {
+    try {
+      await save(p.id, lat, lng);
+      p.latitude = lat;
+      p.longitude = lng;
+      changed += 1;
+      onUpdate?.(p);
+    } catch (error) {
+      return { changed, total: todo.length, error };
+    }
+  }
+  return { changed, total: todo.length, error: null };
+};

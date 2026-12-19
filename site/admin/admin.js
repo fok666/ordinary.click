@@ -17,6 +17,7 @@ import {
 import { uploadFile, uploadContentType } from "./upload.js";
 import { createLocationPicker } from "./location-picker.js";
 import { createTagBar } from "./tag-bar.js";
+import { createBulkLocationForm } from "./bulk-location.js";
 import { foldTag, MAX_TAGS_PER_PHOTO } from "./tag-rules.js";
 import { esc, SESSION_EXPIRED, errorText, isUnauthorized, showBanner, clearBanner, runBusy } from "./feedback.js";
 import { createModal } from "./modal.js";
@@ -134,7 +135,28 @@ const helpModal = createModal({
   initialFocus: $("admin-help-modal-title"),
   focusAfterClose,
 });
-const allModals = [uploadModal, metaModal, collectionModal, tagRenameModal, helpModal];
+const bulkForm = createBulkLocationForm({
+  els: {
+    dialog: $("bulk-location"),
+    title: $("bulk-location-title"),
+    form: $("bulk-location-form"),
+    error: $("bulk-location-error"),
+    search: $("bulk-location-search"),
+    searchBtn: $("bulk-location-search-btn"),
+    results: $("bulk-location-results"),
+    lat: $("bulk-lat"),
+    lng: $("bulk-lng"),
+    mapBtn: $("bulk-location-map-btn"),
+    map: $("bulk-location-map"),
+    recent: $("bulk-location-recent"),
+    cancel: $("bulk-location-cancel"),
+  },
+  esc,
+  storage: localStorage,
+  run: (lat, lng) => tagBar.setLocation(lat, lng),
+  focusAfterClose,
+});
+const allModals = [uploadModal, metaModal, collectionModal, tagRenameModal, helpModal, bulkForm.modal];
 const anyModalOpen = () => allModals.some((m) => m.isOpen);
 const batch = createUploadBatch({ list: $("upload-list"), upload: uploadFile });
 const pendingPoller = createPendingPoller({
@@ -337,21 +359,39 @@ const tagBar = tagBarEl
       afterApprove: () => loadAdminDashboard(),
       savePhotoCollection: (id, collectionId) =>
         fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { collectionId })),
+      // A failed write reads as the API's own message ("Internal error"), not the bare "500 Internal Server Error".
+      savePhotoLocation: (id, latitude, longitude) =>
+        fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { latitude, longitude })).catch((err) => {
+          if (typeof err?.body?.error !== "string" || !err.body.error) throw err;
+          throw Object.assign(new Error(err.body.error), { status: err.status, body: err.body });
+        }),
+      onSetLocation: (n, opener) => bulkForm.open(n, opener),
       afterWrite: async () => {
         if (isLoggedIn()) await refreshCatalogLists();
       },
       afterCollectionWrite: async () => {
         if (isLoggedIn()) await refreshCatalogLists();
       },
-      onError: (err, what = "tags") =>
+      onError: (err, what = "tags", counts) =>
         isUnauthorized(err)
           ? expireSession()
-          : showBanner($("dashboard-error"), `Failed to update ${what}: ${errorText(err)}`),
+          : showBanner(
+              $("dashboard-error"),
+              `Failed to update ${what}: ${errorText(err)}${counts ? ` (${counts.changed} of ${counts.total} photos updated)` : ""}`,
+            ),
       onChange: () => {
         if (isLoggedIn()) renderPhotos();
       },
     })
-  : { load() {}, reset() {}, isSelected: () => false, hasArmed: () => false, isStamped: () => false, isStamping: () => false };
+  : {
+      load() {},
+      reset() {},
+      isSelected: () => false,
+      hasArmed: () => false,
+      isStamped: () => false,
+      isStamping: () => false,
+      setLocation: async () => null,
+    };
 
 function renderCollections() {
   const list = shownCollections();
@@ -561,6 +601,7 @@ export async function loadAdminDashboard() {
     undo.cancelPending(); // sign-out or expiry: a pending DELETE must not fire without a session
     pendingPoller.stop();
     if (helpModal.isOpen) helpModal.close();
+    if (bulkForm.modal.isOpen) bulkForm.modal.close();
     clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";

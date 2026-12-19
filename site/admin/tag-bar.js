@@ -1,7 +1,7 @@
 // ordinary.click — #tag-bar controller: stamp palette, click-to-stamp queue, bulk actions
 
 import { createSelection } from "./photo-selection.js";
-import { approveAiPhotos, setCollection, stampTags } from "./tag-paint.js";
+import { approveAiPhotos, setCollection, setLocation as setPhotoLocation, stampTags } from "./tag-paint.js";
 import {
   countLabel,
   foldTag,
@@ -20,6 +20,8 @@ export function createTagBar({
   afterCollectionWrite = async () => {},
   approveAiTags = async () => ({}),
   afterApprove = async () => {},
+  savePhotoLocation = async () => ({}),
+  onSetLocation = () => {},
   afterWrite,
   onError = () => {},
   onChange,
@@ -106,6 +108,7 @@ export function createTagBar({
           : `<button type="button" class="primary sm" data-action="stamp-selected">Stamp selected (${n})</button>`
         : "",
       n && colls.length ? collectionPickHtml(sel) : "",
+      n ? `<button type="button" class="ghost sm" data-action="set-location">Set location (${n})</button>` : "",
       aiCount ? `<button type="button" class="ghost sm" data-action="approve-ai">Approve AI tags (${aiCount})</button>` : "",
       `<button type="button" class="ghost sm" data-action="select-all">Select all</button>`,
       anyUntagged()
@@ -233,12 +236,16 @@ export function createTagBar({
     } finally {
       if (myGen === gen) {
         batchBusy = false;
-        if (result.error) onError(result.error, what);
+        if (result.error) {
+          if (what === "location") onError(result.error, what, { changed: result.changed, total: result.total });
+          else onError(result.error, what);
+        }
         render();
         onChange();
       }
     }
-    if (myGen === gen && result.changed > 0) await after();
+    if (myGen === gen && result.changed > 0) await after?.();
+    return result;
   }
 
   const runBatch = (sel, tagNames, add) => {
@@ -267,6 +274,15 @@ export function createTagBar({
       ["collectionId"],
     );
 
+  // No after-callback: a location write needs no catalog refresh.
+  const writeLocation = (sel, lat, lng) =>
+    runJob(
+      (onUpdate) => setPhotoLocation({ photos: sel, lat, lng, save: savePhotoLocation, onUpdate }),
+      undefined,
+      "location",
+      ["latitude", "longitude"],
+    );
+
   bar.addEventListener("click", (e) => {
     if (isBusy()) return;
     const a = e.target.closest?.("[data-action]");
@@ -286,6 +302,10 @@ export function createTagBar({
         const sel = selection.selected(photos);
         if (sel.length && collChoice) moveToCollection(sel, collChoice === "-" ? null : collChoice);
         collChoice = "";
+        return;
+      } else if (action === "set-location") {
+        const n = selection.selected(photos).length;
+        if (n) onSetLocation(n, a);
         return;
       } else if (action === "approve-ai") {
         const list = withAi(selection.selected(photos));
@@ -440,5 +460,7 @@ export function createTagBar({
     hasArmed: () => armed.length > 0,
     isStamped: (photo) => armed.length > 0 && hasAllTags(photo?.categories || [], armed),
     isStamping: (id) => inFlightIds.has(id),
+    // Writes one latitude/longitude pair onto every selected photo; null while another job runs.
+    setLocation: async (lat, lng) => (isBusy() ? null : writeLocation(selection.selected(photos), lat, lng)),
   };
 }

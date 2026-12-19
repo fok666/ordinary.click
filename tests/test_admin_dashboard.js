@@ -338,6 +338,22 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("meta-location-map-btn");
   add("meta-location-recent");
   add("meta-cancel");
+  add("bulk-location", { hidden: true });
+  add("bulk-location-title");
+  add("bulk-location-form");
+  add("bulk-location-error", { hidden: true });
+  add("bulk-location-picker");
+  add("bulk-location-search");
+  add("bulk-location-search-btn");
+  add("bulk-location-attribution");
+  add("bulk-location-results");
+  add("bulk-lat");
+  add("bulk-lng");
+  add("bulk-location-map-btn");
+  add("bulk-location-map", { hidden: true });
+  add("bulk-location-recent");
+  add("bulk-location-cancel");
+  add("bulk-location-save");
   add("collection-modal", { hidden: true });
   add("collection-modal-title");
   add("collection-form");
@@ -6037,4 +6053,410 @@ test("admin-editor-save-shortcut #16: the form's one keydown listener is capture
   assert.equal(keydowns.filter((r) => !r.capture).length, 0);
   assert.equal(shortcutPuts().length, 1);
   assert.equal(nominatimCalls().length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Bulk location from the tag bar (admin-bulk-location #1-#11): real tag bar, bulk form, picker and modal
+// ---------------------------------------------------------------------------
+const PUT_URL = (id) => `/api/admin/photos/${id}`;
+const LOCATION_BODY = '{"latitude":46.6242,"longitude":8.0414}';
+const LOCATION_PAIR = { latitude: 46.6242, longitude: 8.0414 };
+const GRINDELWALD = { name: "Grindelwald", lat: 46.6242, lng: 8.0414 };
+const barText = () => /<span class="tag-bar-count">(.*?)<\/span>/.exec(el("tag-bar").innerHTML)?.[1];
+const barBusy = () => el("tag-bar").className.includes("busy");
+const noAlerts = () => assert.deepEqual(env.alertCalls, []);
+
+// Boots signed in with every `setTimeout(fn, 4000)` (the pending poll) captured in env.pollTicks instead of armed.
+async function bootCapturingPoll(server, extra = {}) {
+  installFakes({ signedIn: true, routes: { ...server.routes, ...extra } });
+  const wrapped = globalThis.setTimeout;
+  env.pollTicks = [];
+  setGlobal("setTimeout", (fn, ms, ...args) => {
+    if (ms !== 4000) return wrapped(fn, ms, ...args);
+    const handle = { poll: true, unref() {} };
+    env.pollTicks.push({ handle, fn: () => fn(...args) });
+    return handle;
+  });
+  const mod = await boot();
+  await mod.ready;
+  return mod;
+}
+
+// A PUT route per id that records its call and answers only when the test resolves the returned deferred.
+function heldPuts(ids, answer = () => jsonResponse({ ok: true })) {
+  const held = Object.fromEntries(ids.map((id) => [id, deferred()]));
+  const routes = Object.fromEntries(ids.map((id) => [`PUT ${PUT_URL(id)}`, () => held[id].promise]));
+  return { held, routes, answer };
+}
+
+const setLocationButton = () => mustFind(el("tag-bar").innerHTML, "set-location");
+const clickSetLocation = () => el("tag-bar").dispatch("click", { target: setLocationButton() });
+const clickSetLocationWhileBusy = () => el("tag-bar").dispatch("click", { target: actionBtn("set-location") });
+
+async function openBulkForm(ids, { recents } = {}) {
+  for (const id of ids) clickSelect(id);
+  if (recents !== undefined) env.local.setItem(RECENTS_KEY, recents);
+  clickSetLocation();
+  await flush();
+}
+
+function fillBulk(lat, lng, search = "") {
+  el("bulk-lat").value = lat;
+  el("bulk-lng").value = lng;
+  el("bulk-location-search").value = search;
+}
+
+const submitBulk = async () => {
+  el("bulk-location-form").dispatch("submit");
+  await flush();
+};
+
+const readyPhotos = (...ids) => ids.map((id) => photo(id));
+const putsTo = (id) => calls("PUT", PUT_URL(id));
+
+test("admin-bulk-location #1: the bar's Set location (3) opens #bulk-location titled for 3 photos with focus in the search box", async () => {
+  // GIVEN the signed-in dashboard with ready p1-p3 loaded and all three selected
+  await bootSignedIn(makeServer({ photos: readyPhotos(ID_1, ID_2, ID_3) }));
+  for (const id of [ID_1, ID_2, ID_3]) clickSelect(id);
+  assert.match(el("tag-bar").innerHTML, />Set location \(3\)</);
+  assert.equal(el("bulk-location").hidden, true);
+
+  // WHEN the bar's Set location (3) button is clicked
+  clickSetLocation();
+  await flush();
+
+  // THEN the dialog is shown, titled for 3 photos, with focus in its search box
+  assert.equal(el("bulk-location").hidden, false);
+  assert.equal(el("bulk-location-title").textContent, "Set location for 3 photos");
+  assert.equal(document.activeElement, el("bulk-location-search"));
+  assert.equal(el("bulk-location-error").hidden, true);
+});
+
+test("admin-bulk-location #2: a valid submit PUTs each selected photo in order, one at a time, with the bearer token and exactly {latitude, longitude}", async () => {
+  // GIVEN selected p1, p2, p3 with the form holding '46.624200' / '8.041400' and each PUT held
+  const server = makeServer({ photos: readyPhotos(ID_1, ID_2, ID_3) });
+  const { held, routes } = heldPuts([ID_1, ID_2, ID_3]);
+  await bootSignedIn(server, routes);
+  await openBulkForm([ID_1, ID_2, ID_3]);
+  fillBulk("46.624200", "8.041400");
+
+  // WHEN the form is submitted and the PUTs are answered one at a time
+  await submitBulk();
+  assert.equal(putsTo(ID_1).length, 1);
+  assert.equal(photoPuts().length, 1, "p2 waits for p1");
+  held[ID_1].resolve(jsonResponse({ ok: true }));
+  await flush();
+
+  // THEN p2 was sent only after p1 answered, and while p2 is unanswered the bar is busy and the form is closed
+  assert.deepEqual(photoPuts().map((c) => c.url), [PUT_URL(ID_1), PUT_URL(ID_2)]);
+  assert.equal(barBusy(), true);
+  assert.equal(el("bulk-location").hidden, true);
+  held[ID_2].resolve(jsonResponse({ ok: true }));
+  await flush();
+  assert.deepEqual(photoPuts().map((c) => c.url), [PUT_URL(ID_1), PUT_URL(ID_2), PUT_URL(ID_3)]);
+  held[ID_3].resolve(jsonResponse({ ok: true }));
+  await settle();
+
+  // AND every PUT carried the bearer token and exactly the pair
+  assert.equal(photoPuts().length, 3);
+  for (const c of photoPuts()) {
+    assert.equal(header(c.init, "authorization"), `Bearer ${TOKEN}`);
+    assert.equal(c.init.body, LOCATION_BODY);
+  }
+});
+
+test("admin-bulk-location #3: a completed run keeps the selection, shows the pair in the editor, and records the search text in recents", async () => {
+  // GIVEN selected p1-p3, empty recents, 'Grindelwald' in the search box, and every PUT answering 200
+  const ok = () => jsonResponse({ ok: true });
+  await bootSignedIn(makeServer({ photos: readyPhotos(ID_1, ID_2, ID_3) }), {
+    [`PUT ${PUT_URL(ID_1)}`]: ok,
+    [`PUT ${PUT_URL(ID_2)}`]: ok,
+    [`PUT ${PUT_URL(ID_3)}`]: ok,
+  });
+  await openBulkForm([ID_1, ID_2, ID_3], { recents: "[]" });
+  fillBulk("46.624200", "8.041400", "Grindelwald");
+
+  // WHEN the form is submitted, the run settles and the editor is opened for p3
+  await submitBulk();
+  await settle();
+  await openEdit(ID_3);
+
+  // THEN the bar still counts 3 selected photos, the cards stay selected, and the bar is idle
+  assert.equal(barText(), "3 photos selected");
+  for (const id of [ID_1, ID_2, ID_3]) assert.ok(cardOpening(id).includes("photo-card selected"));
+  assert.equal(barBusy(), false);
+  // AND the editor shows the pair, and the recents hold the place
+  assert.equal(el("meta-lat").value, "46.6242");
+  assert.equal(el("meta-lng").value, "8.0414");
+  assert.deepEqual(storedRecents(), [GRINDELWALD]);
+  assert.match(el("meta-location-recent").innerHTML, /<button type="button" class="recent-loc-chip"[^>]*>Grindelwald<\/button>/);
+  noAlerts();
+});
+
+test("admin-bulk-location #4: a recent chip in the bulk form fills only the bulk fields", async () => {
+  // GIVEN known values in the editor's and upload form's fields and a stored 'Grindelwald' recent
+  await bootSignedIn(makeServer({ photos: readyPhotos(ID_1, ID_2, ID_3) }));
+  el("meta-lat").value = "1.5";
+  el("meta-lng").value = "2.5";
+  el("upload-lat").value = "3.5";
+  el("upload-lng").value = "4.5";
+  await openBulkForm([ID_1], { recents: JSON.stringify([GRINDELWALD]) });
+  assert.match(el("bulk-location-recent").innerHTML, /Grindelwald/);
+
+  // WHEN the bulk form's 'Grindelwald' chip is clicked
+  el("bulk-location-recent").dispatch("click", { target: recentChip("Grindelwald", 46.6242, 8.0414) });
+
+  // THEN the bulk fields hold the six-decimal pair and the other pickers' fields are untouched
+  assert.equal(el("bulk-lat").value, "46.624200");
+  assert.equal(el("bulk-lng").value, "8.041400");
+  assert.equal(el("meta-lat").value, "1.5");
+  assert.equal(el("meta-lng").value, "2.5");
+  assert.equal(el("upload-lat").value, "3.5");
+  assert.equal(el("upload-lng").value, "4.5");
+});
+
+test("admin-bulk-location #5: a 500 on the third of five PUTs stops the run and reports 2 of 5 in the banner, with no alert", async () => {
+  // GIVEN five selected photos without a location and PUTs answering 200, 200, then 500
+  const ids = [ID_1, ID_2, ID_3, ID_A, ID_B];
+  const ok = () => jsonResponse({ ok: true });
+  await bootSignedIn(makeServer({ photos: readyPhotos(...ids) }), {
+    [`PUT ${PUT_URL(ID_1)}`]: ok,
+    [`PUT ${PUT_URL(ID_2)}`]: ok,
+    [`PUT ${PUT_URL(ID_3)}`]: () => jsonResponse({ error: "Internal error" }, 500, "Internal Server Error"),
+    [`PUT ${PUT_URL(ID_A)}`]: ok,
+    [`PUT ${PUT_URL(ID_B)}`]: ok,
+  });
+  await openBulkForm(ids);
+  fillBulk("46.6242", "8.0414");
+
+  // WHEN the form is submitted and the run settles
+  await submitBulk();
+  await settle();
+
+  // THEN the run stopped after the third PUT, the bar is idle and the banner counts the written photos
+  assert.deepEqual(photoPuts().map((c) => c.url), [ID_1, ID_2, ID_3].map(PUT_URL));
+  assert.equal(barBusy(), false);
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to update location: Internal error (2 of 5 photos updated)");
+  noAlerts();
+});
+
+test("admin-bulk-location #5b: a network failure on the second PUT reaches the banner with its own message and the counts", async () => {
+  // GIVEN three selected photos and PUTs answering 200, then a rejected fetch (no response at all)
+  const ids = [ID_1, ID_2, ID_3];
+  await bootSignedIn(makeServer({ photos: readyPhotos(...ids) }), {
+    [`PUT ${PUT_URL(ID_1)}`]: () => jsonResponse({ ok: true }),
+    [`PUT ${PUT_URL(ID_2)}`]: () => Promise.reject(new TypeError("Network down")),
+    [`PUT ${PUT_URL(ID_3)}`]: () => jsonResponse({ ok: true }),
+  });
+  await openBulkForm(ids);
+  fillBulk("46.6242", "8.0414");
+
+  // WHEN the form is submitted and the run settles
+  await submitBulk();
+  await settle();
+
+  // THEN the run stopped and the banner carries the original error message, not an empty one
+  assert.deepEqual(photoPuts().map((c) => c.url), [ID_1, ID_2].map(PUT_URL));
+  assert.equal(barBusy(), false);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to update location: Network down (1 of 3 photos updated)");
+  noAlerts();
+});
+
+test("admin-bulk-location #5c: a 500 whose body has no error string reports the status text with the counts", async () => {
+  // GIVEN two selected photos and a first PUT answering 500 with an empty JSON body
+  const ids = [ID_1, ID_2];
+  await bootSignedIn(makeServer({ photos: readyPhotos(...ids) }), {
+    [`PUT ${PUT_URL(ID_1)}`]: () => jsonResponse({}, 500, "Internal Server Error"),
+    [`PUT ${PUT_URL(ID_2)}`]: () => jsonResponse({ ok: true }),
+  });
+  await openBulkForm(ids);
+  fillBulk("46.6242", "8.0414");
+
+  // WHEN the form is submitted and the run settles
+  await submitBulk();
+  await settle();
+
+  // THEN the banner falls back to the fetch error's own "<status> <statusText>" message
+  assert.deepEqual(photoPuts().map((c) => c.url), [ID_1].map(PUT_URL));
+  assert.equal(el("dashboard-error").innerHTML, "Failed to update location: 500 Internal Server Error (0 of 2 photos updated)");
+  noAlerts();
+});
+
+test("admin-bulk-location #6: a 401 on the second PUT expires the session and sends no third PUT", async () => {
+  // GIVEN three selected photos and PUTs answering 200, then 401
+  const ids = [ID_1, ID_2, ID_3];
+  await bootSignedIn(makeServer({ photos: readyPhotos(...ids) }), {
+    [`PUT ${PUT_URL(ID_1)}`]: () => jsonResponse({ ok: true }),
+    [`PUT ${PUT_URL(ID_2)}`]: UNAUTH,
+    [`PUT ${PUT_URL(ID_3)}`]: () => jsonResponse({ ok: true }),
+  });
+  await openBulkForm(ids);
+  fillBulk("46.6242", "8.0414");
+
+  // WHEN the form is submitted and the run settles
+  await submitBulk();
+  await settle();
+
+  // THEN no third PUT went out, the tokens are cleared and the banner asks to sign in again
+  assert.deepEqual(photoPuts().map((c) => c.url), [ID_1, ID_2].map(PUT_URL));
+  assertSessionExpired();
+  noAlerts();
+});
+
+test("admin-bulk-location #7: Set location clicked during a run sends no further PUT and opens no form", async () => {
+  // GIVEN a run in flight on three selected photos: the bar is busy and p1's PUT is unanswered
+  const ids = [ID_1, ID_2, ID_3];
+  const { held, routes } = heldPuts(ids);
+  await bootSignedIn(makeServer({ photos: readyPhotos(...ids) }), routes);
+  await openBulkForm(ids);
+  fillBulk("46.6242", "8.0414");
+  await submitBulk();
+  assert.equal(barBusy(), true);
+  assert.equal(photoPuts().length, 1);
+
+  // WHEN Set location is clicked
+  clickSetLocationWhileBusy();
+  await flush();
+
+  // THEN no PUT was added and the form stays hidden
+  assert.equal(photoPuts().length, 1);
+  assert.equal(el("bulk-location").hidden, true);
+  for (const id of ids) held[id].resolve(jsonResponse({ ok: true }));
+  await settle();
+});
+
+test("admin-bulk-location #8: a pending-poll reload mid-run keeps the bar busy and the later write lands on the reloaded photo", async () => {
+  // GIVEN p2 selected with its PUT held, and a not-ready p9 so the 4 s pending poll runs
+  const server = makeServer({ photos: [photo(ID_1), photo(ID_2), photo(ID_3, { ready: false })] });
+  const { held, routes } = heldPuts([ID_2]);
+  await bootCapturingPoll(server, routes);
+  assert.equal(env.pollTicks.length, 1, "the pending poll is armed");
+  await openBulkForm([ID_2]);
+  fillBulk("46.6242", "8.0414");
+  await submitBulk();
+  assert.equal(putsTo(ID_2).length, 1);
+  const readsBefore = calls("GET", "/api/admin/photos").length;
+
+  // WHEN the poll's reload completes before the PUT answers
+  env.pollTicks.shift().fn();
+  await flush();
+  assert.equal(calls("GET", "/api/admin/photos").length, readsBefore + 1, "the poll reloaded the photos");
+
+  // THEN the bar is still busy after the reload
+  assert.equal(barBusy(), true);
+  // AND once the PUT answers 200, the editor for p2 shows the pair
+  held[ID_2].resolve(jsonResponse({ ok: true }));
+  await settle();
+  assert.equal(barBusy(), false);
+  await openEdit(ID_2);
+  assert.equal(el("meta-lat").value, "46.6242");
+  assert.equal(el("meta-lng").value, "8.0414");
+});
+
+test("admin-bulk-location #9: a dashboard read that predates a bulk write is read again and shows the pair", async () => {
+  // GIVEN p1 selected and a dashboard reload whose GET was sent before the write and is held
+  const server = makeServer({ photos: [photo(ID_1)] });
+  const gate = deferred();
+  let gets = 0;
+  const bodies = [];
+  const mod = await bootSignedIn(server, {
+    "GET /api/admin/photos": () => {
+      gets += 1;
+      const body = { photos: JSON.parse(JSON.stringify(server.photos)) };
+      bodies.push(body);
+      return gets === 2 ? gate.promise.then(() => jsonResponse(body)) : jsonResponse(body);
+    },
+    [`PUT ${PUT_URL(ID_1)}`]: () => {
+      server.photos = server.photos.map((p) => ({ ...p, ...LOCATION_PAIR }));
+      return jsonResponse({ ok: true });
+    },
+  });
+  await openBulkForm([ID_1]);
+  fillBulk("46.6242", "8.0414");
+  const reload = mod.loadAdminDashboard();
+  await flush();
+  assert.equal(gets, 2, "the reload's GET is held");
+
+  // WHEN the write answers 200 before the held GET returns, then the GET returns
+  await submitBulk();
+  assert.equal(putsTo(ID_1).length, 1);
+  gate.resolve();
+  await reload;
+  await settle();
+
+  // THEN the dashboard read again: the held answer lacked the pair, the second carries it
+  assert.equal(gets, 3);
+  assert.equal(bodies[1].photos[0].latitude, undefined);
+  assert.equal(bodies[2].photos[0].latitude, 46.6242);
+  assert.equal(bodies[2].photos[0].longitude, 8.0414);
+  await openEdit(ID_1);
+  assert.equal(el("meta-lat").value, "46.6242");
+  assert.equal(el("meta-lng").value, "8.0414");
+});
+
+test("admin-bulk-location #10: while the form is open the poll reload and the r, u, n and ? shortcuts are suppressed", async () => {
+  // GIVEN the form open with focus on #bulk-location-save and a not-ready photo keeping the poll armed
+  const server = makeServer({ photos: [photo(ID_1), photo(ID_2, { ready: false })] });
+  await bootCapturingPoll(server);
+  await openBulkForm([ID_1]);
+  el("bulk-location-save").focus();
+  const reads = calls("GET", "/api/admin/photos").length;
+  const uploadClicks = el("upload-file-input").clickCalls;
+
+  // WHEN the poll tick fires and the keys r, u, n and ? are pressed on the page
+  env.pollTicks.shift().fn();
+  await flush();
+  for (const key of ["r", "u", "n", "?"]) document.dispatch("keydown", { key, target: el("bulk-location-save") });
+  await flush();
+
+  // THEN nothing was reloaded or opened and the form stays shown
+  assert.equal(calls("GET", "/api/admin/photos").length, reads);
+  assert.equal(el("upload-file-input").clickCalls, uploadClicks);
+  assert.equal(el("collection-modal").hidden, true);
+  assert.equal(el("admin-help-modal").hidden, true);
+  assert.equal(el("bulk-location").hidden, false);
+});
+
+test("admin-bulk-location #11: Cancel and Escape close the form without any PUT, keeping the selection and recents", async () => {
+  // GIVEN the form open for three selected photos with a valid pair and one stored recent
+  const ids = [ID_1, ID_2, ID_3];
+  await bootSignedIn(makeServer({ photos: readyPhotos(...ids) }));
+  const recents = JSON.stringify([GRINDELWALD]);
+  await openBulkForm(ids, { recents });
+
+  for (const close of [() => el("bulk-location-cancel").dispatch("click"), () => escapeKey("bulk-location")]) {
+    fillBulk("46.6242", "8.0414", "Zurich");
+
+    // WHEN the form is cancelled, then (second opening) closed with Escape
+    close();
+    await flush();
+
+    // THEN it is hidden, cleared, nothing was written and the selection and recents are unchanged
+    assert.equal(el("bulk-location").hidden, true);
+    assert.equal(el("bulk-lat").value, "");
+    assert.equal(el("bulk-lng").value, "");
+    assert.equal(el("bulk-location-search").value, "");
+    assert.equal(photoPuts().length, 0);
+    assert.equal(barText(), "3 photos selected");
+    assert.equal(env.local.getItem(RECENTS_KEY), recents);
+    clickSetLocation();
+    await flush();
+    assert.equal(el("bulk-location").hidden, false);
+  }
+});
+
+test("admin-bulk-location #12: signing out while the form is open closes it", async () => {
+  // GIVEN the form open for one selected photo
+  await bootSignedIn(makeServer({ photos: readyPhotos(ID_1) }));
+  await openBulkForm([ID_1]);
+  assert.equal(el("bulk-location").hidden, false);
+
+  // WHEN the owner signs out
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+
+  // THEN the form is closed and no write was sent
+  assert.equal(el("bulk-location").hidden, true);
+  assert.equal(photoPuts().length, 0);
 });

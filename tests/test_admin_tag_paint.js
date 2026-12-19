@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { approveAiPhotos, paintTag, setCollection, stampTags } from "../site/admin/tag-paint.js";
+import { approveAiPhotos, paintTag, setCollection, setLocation, stampTags } from "../site/admin/tag-paint.js";
 
 const flush = () => new Promise((r) => setImmediate(r));
 
@@ -237,4 +237,142 @@ test("approveAiPhotos adopts the response tags", async () => {
   assert.deepEqual(p.categories, ["sky", "sea"]);
   assert.deepEqual(p.ai_tags, []);
   assert.deepEqual(result, { changed: 1, error: null });
+});
+
+// setLocation: recording fake whose calls are [id, lat, lng]; `respond(id, n)` returns the value or promise per call.
+const makeLocationSave = (respond) => {
+  const calls = [];
+  const save = (id, lat, lng) => {
+    calls.push([id, lat, lng]);
+    return respond(id, calls.length - 1);
+  };
+  return { save, calls };
+};
+
+test("setLocation writes the pair to each photo one at a time, in order", async () => {
+  const photos = [{ id: "1" }, { id: "2" }, { id: "3" }];
+  const pending = [deferred(), deferred(), deferred()];
+  const { save, calls } = makeLocationSave((id, n) => pending[n].promise);
+
+  const run = setLocation({ photos, lat: 46.6242, lng: 8.0414, save });
+
+  await flush();
+  assert.equal(calls.length, 1);
+  pending[0].resolve({});
+  await flush();
+  assert.equal(calls.length, 2);
+  pending[1].resolve({});
+  await flush();
+  assert.equal(calls.length, 3);
+  pending[2].resolve({});
+  const result = await run;
+
+  assert.deepEqual(calls, [
+    ["1", 46.6242, 8.0414],
+    ["2", 46.6242, 8.0414],
+    ["3", 46.6242, 8.0414],
+  ]);
+  for (const p of photos) {
+    assert.equal(p.latitude, 46.6242);
+    assert.equal(p.longitude, 8.0414);
+  }
+  assert.deepEqual(result, { changed: 3, total: 3, error: null });
+});
+
+test("setLocation skips photos already at the pair and counts only the rest", async () => {
+  const p1 = { id: "1", latitude: 46.6242, longitude: 8.0414 };
+  const p2 = { id: "2", latitude: 47.3769, longitude: 8.5417 };
+  const { save, calls } = makeLocationSave(async () => ({}));
+
+  const result = await setLocation({ photos: [p1, p2], lat: 46.6242, lng: 8.0414, save });
+
+  assert.deepEqual(calls, [["2", 46.6242, 8.0414]]);
+  assert.equal(p2.latitude, 46.6242);
+  assert.equal(p2.longitude, 8.0414);
+  assert.deepEqual(result, { changed: 1, total: 1, error: null });
+});
+
+test("setLocation writes photos that match the pair in only one coordinate", async () => {
+  const sameLat = { id: "1", latitude: 46.6242, longitude: 7.0 };
+  const sameLng = { id: "2", latitude: 47.0, longitude: 8.0414 };
+  const { save, calls } = makeLocationSave(async () => ({}));
+
+  const result = await setLocation({ photos: [sameLat, sameLng], lat: 46.6242, lng: 8.0414, save });
+
+  assert.deepEqual(calls, [
+    ["1", 46.6242, 8.0414],
+    ["2", 46.6242, 8.0414],
+  ]);
+  for (const p of [sameLat, sameLng]) {
+    assert.equal(p.latitude, 46.6242);
+    assert.equal(p.longitude, 8.0414);
+  }
+  assert.deepEqual(result, { changed: 2, total: 2, error: null });
+});
+
+test("setLocation stops at the first rejection and leaves later photos untouched", async () => {
+  const photos = [1, 2, 3, 4, 5].map((n) => ({ id: String(n) }));
+  const err = new Error("boom");
+  const { save, calls } = makeLocationSave(async (id, n) => {
+    if (n === 2) throw err;
+    return {};
+  });
+
+  const result = await setLocation({ photos, lat: 46.6242, lng: 8.0414, save });
+
+  assert.equal(calls.length, 3);
+  assert.deepEqual(result, { changed: 2, total: 5, error: err });
+  for (const p of photos.slice(0, 2)) {
+    assert.equal(p.latitude, 46.6242);
+    assert.equal(p.longitude, 8.0414);
+  }
+  for (const p of photos.slice(2)) {
+    assert.ok(!("latitude" in p));
+    assert.ok(!("longitude" in p));
+  }
+});
+
+test("setLocation total excludes photos already at the pair when the first write fails", async () => {
+  const photos = [1, 2, 3, 4, 5].map((n) => ({ id: String(n) }));
+  photos[0].latitude = photos[1].latitude = 46.6242;
+  photos[0].longitude = photos[1].longitude = 8.0414;
+  const err = new Error("nope");
+  const { save, calls } = makeLocationSave(async () => {
+    throw err;
+  });
+
+  const result = await setLocation({ photos, lat: 46.6242, lng: 8.0414, save });
+
+  assert.deepEqual(calls, [["3", 46.6242, 8.0414]]);
+  assert.deepEqual(result, { changed: 0, total: 3, error: err });
+});
+
+test("setLocation calls onUpdate per photo right after its write lands", async () => {
+  const p1 = { id: "1" };
+  const p2 = { id: "2" };
+  const { save, calls } = makeLocationSave(async () => ({}));
+  const seen = [];
+  const onUpdate = (p) => seen.push({ p, latitude: p.latitude, longitude: p.longitude, saves: calls.length });
+
+  await setLocation({ photos: [p1, p2], lat: 46.5, lng: 7.25, save, onUpdate });
+
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0].p, p1);
+  assert.equal(seen[1].p, p2);
+  assert.equal(seen[0].latitude, 46.5);
+  assert.equal(seen[0].longitude, 7.25);
+  assert.equal(seen[0].saves, 1);
+});
+
+test("setLocation does nothing when every photo is already at the pair", async () => {
+  const photos = [
+    { id: "1", latitude: 46.6242, longitude: 8.0414 },
+    { id: "2", latitude: 46.6242, longitude: 8.0414 },
+  ];
+  const { save, calls } = makeLocationSave(async () => ({}));
+
+  const result = await setLocation({ photos, lat: 46.6242, lng: 8.0414, save });
+
+  assert.equal(calls.length, 0);
+  assert.deepEqual(result, { changed: 0, total: 0, error: null });
 });

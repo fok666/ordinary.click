@@ -1286,3 +1286,332 @@ test("scope R9: a rescope that follows an absorbed visible-set change renders no
   tb.rescope();
   assert.equal(renders.n, 1);
 });
+
+// ---------------------------------------------------------------------------
+// Set location (bulk latitude/longitude)
+// ---------------------------------------------------------------------------
+const LAT = 46.6242;
+const LNG = 8.0414;
+const LOC_BTN = '<button type="button" class="ghost sm" data-action="set-location">Set location (3)</button>';
+
+// Bar + fakes for the location job. locationRespond(id, lat, lng, n, defs) decides each PUT's outcome (default: resolves at once);
+// collectionRespond(id, cid, null, n, defs) does the same for collection PUTs.
+const setupLoc = ({ photos, collections, catalogTags = [], locationRespond, collectionRespond } = {}) => {
+  const bar = makeEl();
+  const grid = makeEl();
+  const locSaves = [];
+  const locDefs = [];
+  const tagSaves = [];
+  const collSaves = [];
+  const collDefs = [];
+  const afterWrite = recorder();
+  const afterCollectionWrite = recorder();
+  const afterApprove = recorder();
+  const onError = recorder();
+  const onChange = recorder();
+  const onSetLocation = recorder();
+  const tb = createTagBar({
+    bar,
+    grid,
+    esc,
+    savePhotoTags: (id, categories) => {
+      tagSaves.push([id, categories]);
+      return Promise.resolve({ categories });
+    },
+    savePhotoCollection: (id, cid) => {
+      collSaves.push([id, cid]);
+      return collectionRespond ? collectionRespond(id, cid, null, collSaves.length - 1, collDefs) : Promise.resolve({});
+    },
+    savePhotoLocation: (id, lat, lng) => {
+      locSaves.push([id, lat, lng]);
+      return locationRespond ? locationRespond(id, lat, lng, locSaves.length - 1, locDefs) : Promise.resolve({});
+    },
+    onSetLocation,
+    afterWrite,
+    afterCollectionWrite,
+    afterApprove,
+    onError,
+    onChange,
+  });
+  tb.load(photos, catalogTags, collections);
+  const pick = (id, extra = {}) => grid.dispatch("click", { target: selectBox(id), ...extra });
+  const clickSetLocation = (btn = { dataset: { action: "set-location" } }) =>
+    bar.dispatch("click", { target: target({ "[data-action]": btn }) });
+  return {
+    bar,
+    grid,
+    tb,
+    photos,
+    pick,
+    clickSetLocation,
+    locSaves,
+    locDefs,
+    tagSaves,
+    collSaves,
+    collDefs,
+    afterWrite,
+    afterCollectionWrite,
+    afterApprove,
+    onError,
+    onChange,
+    onSetLocation,
+  };
+};
+
+// A PUT outcome that stays pending until the test settles defs[n].
+const hold = (id, a, b, n, defs) => {
+  const d = deferred();
+  defs[n] = d;
+  return d.promise;
+};
+
+const pickAll = (pick, ids) => ids.forEach((id, i) => pick(id, { shiftKey: i > 0 }));
+
+test("with photos selected the Set location (N) button follows the collection picker and precedes Approve AI tags", () => {
+  // GIVEN ready photos p1-p3 all selected, one collection loaded and p1 carrying ai_tags
+  const photos = [mk("p1", [], { ai_tags: ["sky"] }), mk("p2"), mk("p3")];
+  const { bar, pick } = setupLoc({ photos, collections: COLLS.slice(0, 1) });
+  pickAll(pick, ["p1", "p2", "p3"]);
+
+  // WHEN the bar has rendered
+  const html = bar.innerHTML.slice(bar.innerHTML.indexOf('class="tag-bar-actions"'));
+
+  // THEN the button sits right after the closing </span> of .coll-pick-row and before the approve button
+  const pickIdx = html.indexOf("coll-pick-row");
+  const btnIdx = html.indexOf(LOC_BTN);
+  const approveIdx = html.indexOf('data-action="approve-ai"');
+  assert.ok(pickIdx >= 0 && approveIdx >= 0);
+  assert.ok(btnIdx >= 0, "Set location (3) button is rendered");
+  assert.ok(html.includes(`</span>${LOC_BTN}`), "directly after the picker's closing span");
+  assert.ok(pickIdx < btnIdx && btnIdx < approveIdx);
+});
+
+test("with nothing selected the bar has no Set location button", () => {
+  const { bar } = setupLoc({ photos: [mk("p1"), mk("p2"), mk("p3")], collections: COLLS });
+  assert.ok(!bar.innerHTML.includes('data-action="set-location"'));
+});
+
+test("clicking Set location while idle calls onSetLocation once with the selected count and the button", () => {
+  // GIVEN 3 of 4 ready photos selected (p4 stays unselected, so the count differs from the grid total), not busy
+  const { pick, clickSetLocation, onSetLocation } = setupLoc({ photos: [mk("p1"), mk("p2"), mk("p3"), mk("p4")] });
+  pickAll(pick, ["p1", "p2", "p3"]);
+  const btn = { dataset: { action: "set-location" } };
+
+  // WHEN the button is clicked
+  clickSetLocation(btn);
+
+  // THEN the form opens for 3 photos
+  assert.equal(onSetLocation.calls.length, 1);
+  assert.equal(onSetLocation.calls[0][0], 3);
+  assert.equal(onSetLocation.calls[0][1], btn);
+});
+
+test("clicking Set location while a collection Add is in flight does nothing", async () => {
+  // GIVEN 3 selected photos whose collection Add job is held in flight
+  const { bar, pick, clickSetLocation, onSetLocation, collSaves } = setupLoc({
+    photos: [mk("p1"), mk("p2"), mk("p3")],
+    collections: COLLS,
+    collectionRespond: hold,
+  });
+  pickAll(pick, ["p1", "p2", "p3"]);
+  choose(bar, "c1");
+  add(bar);
+  await flush();
+  assert.equal(collSaves.length, 1);
+  assert.ok(bar.className.includes("busy"));
+
+  // WHEN the Set location button is clicked
+  clickSetLocation();
+
+  // THEN onSetLocation is not called
+  assert.equal(onSetLocation.calls.length, 0);
+});
+
+test("setLocation writes one PUT per selected photo in order, busy while running, selection kept, resolves the runner result", async () => {
+  // GIVEN p1-p3 selected without a location and every PUT held
+  const photos = [mk("p1"), mk("p2"), mk("p3")];
+  const { bar, tb, pick, locSaves, locDefs } = setupLoc({ photos, locationRespond: hold });
+  pickAll(pick, ["p1", "p2", "p3"]);
+
+  // WHEN setLocation runs and the saves resolve one by one
+  const run = tb.setLocation(LAT, LNG);
+  await flush();
+  assert.deepEqual(locSaves, [["p1", LAT, LNG]], "only the first PUT is out");
+  locDefs[0].resolve({});
+  await flush();
+  assert.deepEqual(locSaves, [
+    ["p1", LAT, LNG],
+    ["p2", LAT, LNG],
+  ]);
+  assert.ok(bar.className.includes("busy"), "busy while p2 is pending");
+  locDefs[1].resolve({});
+  await flush();
+  assert.equal(locSaves.length, 3);
+  locDefs[2].resolve({});
+  const result = await run;
+
+  // THEN the order was p1, p2, p3, the bar is idle, the selection stays, and the runner's result comes back
+  assert.deepEqual(locSaves, [
+    ["p1", LAT, LNG],
+    ["p2", LAT, LNG],
+    ["p3", LAT, LNG],
+  ]);
+  assert.ok(!bar.className.includes("busy"));
+  assert.equal(countText(bar), "3 photos selected");
+  assert.ok(["p1", "p2", "p3"].every((id) => tb.isSelected(id)));
+  assert.deepEqual(result, { changed: 3, total: 3, error: null });
+});
+
+test("setLocation never writes an unselected photo", async () => {
+  const photos = [mk("p1"), mk("p2"), mk("p3"), mk("p4")];
+  const { tb, pick, locSaves } = setupLoc({ photos });
+  pickAll(pick, ["p1", "p2", "p3"]);
+  await tb.setLocation(LAT, LNG);
+  assert.ok(!locSaves.some(([id]) => id === "p4"));
+});
+
+test("setLocation while a collection Add is in flight writes nothing and resolves null", async () => {
+  const { bar, tb, pick, locSaves } = setupLoc({
+    photos: [mk("p1"), mk("p2"), mk("p3")],
+    collections: COLLS,
+    collectionRespond: hold,
+  });
+  pickAll(pick, ["p1", "p2", "p3"]);
+  choose(bar, "c1");
+  add(bar);
+  await flush();
+  assert.ok(bar.className.includes("busy"));
+
+  const result = await tb.setLocation(LAT, LNG);
+
+  assert.equal(locSaves.length, 0);
+  assert.equal(result, null);
+});
+
+test("a reload during a location run keeps busy and later writes land on the reloaded photos", async () => {
+  // GIVEN p1-p3 selected and a run with p2's save pending
+  const photos = [mk("p1"), mk("p2"), mk("p3"), mk("p4")];
+  const { bar, tb, pick, locSaves, locDefs } = setupLoc({
+    photos,
+    locationRespond: hold,
+  });
+  pickAll(pick, ["p1", "p2", "p3"]);
+  const writesBefore = tb.writeCount();
+  const run = tb.setLocation(LAT, LNG);
+  await flush();
+  assert.equal(locSaves.length, 1);
+  locDefs[0].resolve({});
+  await flush();
+  assert.equal(locSaves.length, 2);
+
+  // WHEN load() swaps in fresh copies and then p2's and p3's saves resolve
+  const fresh = [mk("p1"), mk("p2"), mk("p3"), mk("p4")];
+  tb.load(fresh, []);
+  const busyAfterLoad = bar.className.includes("busy");
+  locDefs[1].resolve({});
+  await flush();
+  locDefs[2].resolve({});
+  await run;
+
+  // THEN the bar stayed busy through the load and the reloaded objects carry the pair, one write counted each
+  assert.ok(busyAfterLoad);
+  assert.equal(fresh[1].latitude, LAT);
+  assert.equal(fresh[1].longitude, LNG);
+  assert.equal(fresh[2].latitude, LAT);
+  assert.equal(fresh[2].longitude, LNG);
+  assert.equal(tb.writeCount() - writesBefore, 3);
+});
+
+test("a failed location PUT stops the run and reports (err, 'location', { changed, total }) once", async () => {
+  // GIVEN 5 selected photos and a third PUT that rejects
+  const err = new Error("boom");
+  const photos = ["p1", "p2", "p3", "p4", "p5"].map((id) => mk(id));
+  const { bar, tb, pick, locSaves, onError } = setupLoc({
+    photos,
+    locationRespond: (id, lat, lng, n) => (n === 2 ? Promise.reject(err) : Promise.resolve({})),
+  });
+  pickAll(pick, ["p1", "p2", "p3", "p4", "p5"]);
+
+  // WHEN setLocation completes
+  await tb.setLocation(LAT, LNG);
+
+  // THEN it stopped after 3 calls and reported the partial count
+  assert.equal(locSaves.length, 3);
+  assert.deepEqual(onError.calls, [[err, "location", { changed: 2, total: 5 }]]);
+  assert.ok(!bar.className.includes("busy"));
+});
+
+test("a successful location run refreshes nothing: no afterWrite, afterCollectionWrite or afterApprove", async () => {
+  const { tb, pick, afterWrite, afterCollectionWrite, afterApprove } = setupLoc({
+    photos: [mk("p1"), mk("p2"), mk("p3")],
+  });
+  pickAll(pick, ["p1", "p2", "p3"]);
+  await tb.setLocation(LAT, LNG);
+  await flush();
+  assert.equal(afterWrite.calls.length, 0);
+  assert.equal(afterCollectionWrite.calls.length, 0);
+  assert.equal(afterApprove.calls.length, 0);
+});
+
+test("a PUT that fails after reset() reports nothing and leaves the bar idle", async () => {
+  // GIVEN a location run with p1's save pending
+  const err = new Error("late");
+  const { bar, tb, pick, locDefs, onError } = setupLoc({
+    photos: [mk("p1"), mk("p2")],
+    locationRespond: hold,
+  });
+  pickAll(pick, ["p1", "p2"]);
+  const run = tb.setLocation(LAT, LNG);
+  await flush();
+
+  // WHEN reset() runs and then p1's save rejects
+  tb.reset();
+  locDefs[0]?.reject(err);
+  await run;
+  await flush();
+
+  // THEN nothing is reported and the bar is not busy
+  assert.equal(onError.calls.length, 0);
+  assert.ok(!bar.className.includes("busy"));
+});
+
+test("while a location run is pending, collection Add, Stamp selected and a card click start nothing", async () => {
+  // GIVEN p1-p3 selected, p4 not, collection c1 loaded, 'alps' armed, and a location run with p1's save pending
+  const photos = [mk("p1"), mk("p2"), mk("p3"), mk("p4")];
+  const { bar, grid, tb, pick, locSaves, locDefs, tagSaves, collSaves } = setupLoc({
+    photos,
+    collections: COLLS.slice(0, 1),
+    catalogTags: ["alps"],
+    locationRespond: hold,
+  });
+  pickAll(pick, ["p1", "p2", "p3"]);
+  bar.dispatch("click", { target: paletteChip("alps") });
+  const run = tb.setLocation(LAT, LNG);
+  await flush();
+  assert.equal(locSaves.length, 1);
+
+  // WHEN the picker is set to c1 and Add clicked, Stamp selected (3) clicked, and p4's card clicked
+  choose(bar, "c1");
+  add(bar);
+  assert.ok(bar.innerHTML.includes('data-action="stamp-selected">Stamp selected (3)</button>'));
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+  grid.dispatch("click", { target: cardBody("p4") });
+  await flush();
+
+  // THEN no tag or collection write started and the bar is still busy
+  assert.equal(tagSaves.length, 0);
+  assert.equal(collSaves.length, 0);
+  assert.ok(bar.className.includes("busy"));
+
+  // AND after the saves resolve exactly 3 location PUTs went out and p4 was never stamped
+  locDefs[0].resolve({});
+  await flush();
+  locDefs[1].resolve({});
+  await flush();
+  locDefs[2].resolve({});
+  await run;
+  assert.equal(locSaves.length, 3);
+  assert.ok(!(photos[3].categories || []).includes("alps"));
+  assert.equal(tagSaves.length, 0);
+  assert.equal(collSaves.length, 0);
+});

@@ -922,3 +922,136 @@ test("admin-save-shortcut: exactly one help row documents the save shortcut", ()
   // THEN exactly one row has it
   assert.equal(matches.length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// Bulk location dialog (bulk-location-markup #1-#4)
+// ---------------------------------------------------------------------------
+const FORM_OPEN = '<form id="bulk-location-form" novalidate>';
+
+// Markup between the bulk form's opening tag and its closing </form>, or null.
+function bulkFormBody(html) {
+  const at = html.indexOf(FORM_OPEN);
+  if (at === -1) return null;
+  const close = html.indexOf("</form>", at);
+  return close === -1 ? null : html.slice(at + FORM_OPEN.length, close);
+}
+
+test("bulk-location-markup #1: #bulk-location is a hidden modal dialog whose card holds the title before the form", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the #bulk-location opening tag and its contents are read
+  const dialog = openingTag(html, "bulk-location");
+  assert.ok(dialog, "element id=\"bulk-location\" exists");
+  const body = divBody(html, "bulk-location");
+  assert.ok(body, "#bulk-location is closed by a balanced </div>");
+  // THEN the tag carries the exact dialog attributes
+  assert.equal(
+    dialog.tag,
+    '<div id="bulk-location" class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-location-title" hidden>',
+  );
+  // AND a .modal-card holds the title heading before the novalidate form
+  const card = /<div class="modal-card">/.exec(body);
+  assert.ok(card, "a .modal-card is inside #bulk-location");
+  // Close the card at its balanced </div>, so content after it does not count as inside.
+  let depth = 1;
+  let cardEnd = -1;
+  const divs = /<(\/?)div\b[^>]*>/g;
+  divs.lastIndex = card.index + card[0].length;
+  for (let m = divs.exec(body); m; m = divs.exec(body)) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) {
+      cardEnd = m.index;
+      break;
+    }
+  }
+  assert.ok(cardEnd > -1, "the .modal-card is closed by a balanced </div>");
+  const inCard = body.slice(card.index + card[0].length, cardEnd);
+  const title = inCard.indexOf('<h3 id="bulk-location-title">');
+  const form = inCard.indexOf(FORM_OPEN);
+  assert.ok(title > -1, "the title is inside the card");
+  assert.ok(form > title, "the form is inside the card, after the title");
+});
+
+test("bulk-location-markup #2: #bulk-location-form starts with the error banner, then the picker parts in order", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the form body is read in document order
+  const form = bulkFormBody(html);
+  assert.ok(form, "#bulk-location-form (novalidate) exists");
+  // THEN it starts with the hidden error banner
+  assert.ok(
+    form.trimStart().startsWith('<div id="bulk-location-error" class="admin-banner admin-banner-error" role="alert" hidden></div>'),
+    "error banner comes first",
+  );
+  // AND the picker holds the search, results, attribution, coordinates, map button, map and recent parts
+  const picker = openingTag(form, "bulk-location-picker");
+  assert.ok(picker, "#bulk-location-picker is inside the form");
+  assert.equal(tagAttrs(picker.tag).class, "location-picker");
+  const body = divBody(form, "bulk-location-picker");
+  assert.ok(body, "#bulk-location-picker is closed by a balanced </div>");
+  const search = openingTag(body, "bulk-location-search");
+  assert.equal(tagAttrs(search?.tag ?? "").placeholder, "Search city or place…");
+  const searchBtn = openingTag(body, "bulk-location-search-btn");
+  assert.equal(tagAttrs(searchBtn?.tag ?? "").title, "Search place");
+  assert.equal(enclosed(body, "bulk-location-search-btn", "</button>"), "🔍");
+  const results = openingTag(body, "bulk-location-results");
+  assert.ok(results, "#bulk-location-results exists");
+  const attribution = openingTag(body, "bulk-location-attribution");
+  assert.ok(attribution, "#bulk-location-attribution exists");
+  assert.equal(enclosed(body, "bulk-location-attribution", "</small>"), "Search © OpenStreetMap contributors");
+  const lat = openingTag(body, "bulk-lat");
+  const lng = openingTag(body, "bulk-lng");
+  assert.deepEqual(
+    { type: tagAttrs(lat?.tag ?? "").type, step: tagAttrs(lat?.tag ?? "").step, min: tagAttrs(lat?.tag ?? "").min, max: tagAttrs(lat?.tag ?? "").max, label: tagAttrs(lat?.tag ?? "")["aria-label"] },
+    { type: "number", step: "any", min: "-90", max: "90", label: "Latitude" },
+  );
+  assert.deepEqual(
+    { type: tagAttrs(lng?.tag ?? "").type, step: tagAttrs(lng?.tag ?? "").step, min: tagAttrs(lng?.tag ?? "").min, max: tagAttrs(lng?.tag ?? "").max, label: tagAttrs(lng?.tag ?? "")["aria-label"] },
+    { type: "number", step: "any", min: "-180", max: "180", label: "Longitude" },
+  );
+  const mapBtn = openingTag(body, "bulk-location-map-btn");
+  assert.equal(tagAttrs(mapBtn?.tag ?? "").title, "Pick on map");
+  assert.equal(enclosed(body, "bulk-location-map-btn", "</button>"), "📍");
+  const map = openingTag(body, "bulk-location-map");
+  assert.ok(map, "#bulk-location-map exists");
+  assert.match(map.tag, /\shidden(?=[\s>=])/);
+  const recent = openingTag(body, "bulk-location-recent");
+  assert.ok(recent, "#bulk-location-recent exists");
+  const order = [search, searchBtn, results, attribution, lat, lng, mapBtn, map, recent].map((t) => t.start);
+  for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `picker part ${i} follows part ${i - 1}`);
+});
+
+test("bulk-location-markup #3: Cancel and Set location sit after the coordinate fields inside the same form", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the buttons of #bulk-location-form are read
+  const form = bulkFormBody(html);
+  assert.ok(form, "#bulk-location-form (novalidate) exists");
+  const cancelAt = form.indexOf('<button type="button" id="bulk-location-cancel"');
+  const saveAt = form.indexOf('<button type="submit" id="bulk-location-save"');
+  // THEN both buttons are inside the form and follow #bulk-lat and #bulk-lng
+  assert.ok(cancelAt !== -1, "Cancel button is inside the form");
+  assert.ok(saveAt !== -1, "submit button is inside the form");
+  const lat = openingTag(form, "bulk-lat");
+  const lng = openingTag(form, "bulk-lng");
+  assert.ok(lat && lng, "coordinate fields are inside the form");
+  assert.ok(cancelAt > lat.start && cancelAt > lng.start, "Cancel follows both coordinate fields");
+  assert.ok(saveAt > lat.start && saveAt > lng.start, "Set location follows both coordinate fields");
+  // AND their texts are exact
+  assert.equal(enclosed(form, "bulk-location-cancel", "</button>"), "Cancel");
+  assert.equal(enclosed(form, "bulk-location-save", "</button>"), "Set location");
+});
+
+test("bulk-location-markup #4: the dialog holds no pictographic characters beyond the search and map-pin buttons", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the pictographic characters of the #bulk-location dialog are collected
+  // (the (c) sign in the OpenStreetMap attribution is text, not an emoji, so it is left out)
+  const at = openingTag(html, "bulk-location");
+  assert.ok(at, "#bulk-location exists");
+  const dialog = divBody(html, "bulk-location");
+  assert.ok(dialog, "#bulk-location is closed by a balanced </div>");
+  const found = (dialog.match(/\p{Extended_Pictographic}/gu) ?? []).filter((c) => c !== "\u00A9");
+  // THEN they are exactly the search and map-pin buttons
+  assert.deepEqual(found.sort(), ["🔍", "📍"].sort());
+});
