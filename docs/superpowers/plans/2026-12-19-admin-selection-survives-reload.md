@@ -14,12 +14,12 @@ A full dashboard reload in `/admin/` must no longer wipe the catalog selection, 
 - `load()` in `site/admin/tag-bar.js` (lines 332-348) sets `armed = []`, `selection.clear()`, `queue.length = 0`, `inFlightIds.clear()`, `batchBusy = false`, `queueRunning = false`, `draft = ""`, `collapsed = false`, and bumps `gen`.
 - Resetting `batchBusy` and `queueRunning` during a run lets a second batch start while the first is still writing. Decision `D9` forbids that.
 - `collapsed` is reset on every load, so "Hide tags" lasts only until the next poll tick.
-- `reset()` (lines 349-366) is the sign-out wipe. It is called from `loadAdminDashboard()` in the signed-out branch (`admin.js` line 569) and from the 401 path in `tag-bar.js` tests. It must stay a full wipe.
+- `reset()` (lines 349-366) is the sign-out wipe. It is called from `loadAdminDashboard()` in the signed-out branch (`admin.js` line 569), which `expireSession()` (`admin.js` lines 152-155) reaches on a 401. `tests/test_admin_tag_bar.js` line 303 calls it from `onError`. It must stay a full wipe.
 
 ## Decisions (see spec `D10`)
 
 1. `load()` prunes the selection with a new `selection.prune(photos)` (in `photo-selection.js`) instead of `selection.clear()`. Selectable means `ready: true` and present in the array passed to `load()`, which is `shownPhotos()` (pending-delete photos are excluded there, so they are dropped).
-2. The range anchor is stored as an index today. `prune()` keeps it only when the photo at that index is still the anchored photo. To make that check possible, the selection also remembers the anchor's id.
+2. The range anchor is stored as an index today. `prune()` keeps it only when the photo at the same index is still the anchored photo (same id, still `ready`), otherwise it clears it, as `R13` says. It does not follow the id to a new index. To make that check possible, the selection also remembers the anchor's id.
 3. Armed tags: keep an armed name when it still matches (fold-equal) a name in the new palette, and spell it as the palette spells it. Keep an armed name that was typed via `.tag-new` and that no photo carries yet (tracked in a new `typedNew` list). Drop any other armed name, which covers renamed, merged, deleted, and no-longer-carried stored tags. Reason: the 4 s poll would otherwise silently disarm a new tag the owner is in the middle of using.
 4. `draft` (the `.tag-new` text and palette filter) is kept, because the poll would otherwise erase typing. `collChoice` is kept only while it still names a listed collection or is `"-"`.
 5. `collapsed` is kept.
@@ -83,9 +83,11 @@ prune(photos) {
   for (const id of [...ids]) {
     if (!photos.some((p) => p.ready && p.id === id)) ids.delete(id);
   }
-  const at = anchorId === null ? -1 : photos.findIndex((p) => p.id === anchorId);
-  anchor = at >= 0 && photos[at].ready ? at : null;
-  if (anchor === null) anchorId = null;
+  const kept = anchor !== null && photos[anchor]?.ready && photos[anchor].id === anchorId;
+  if (!kept) {
+    anchor = null;
+    anchorId = null;
+  }
 },
 ```
 
@@ -123,9 +125,11 @@ Tests to write first:
 
 Expected first result: the selection test fails (`isSelected("p0")` is false after load). The collapsed test fails (`collapsed` class is gone).
 
-Implementation: the `load()` body above, without the armed and queue parts yet (keep the existing `armed = []` for now so step 3 is a separate change), and the `prune` call instead of `selection.clear()`. Also remove `gen += 1`, `batchBusy = false`, `queueRunning = false`, `collapsed = false`, `draft = ""` from `load()`. Keep `inFlightIds.clear()` and `queue.length = 0` for this step only if step 4 is not yet done; the simplest is to do step 4 right after this step (see note).
+Implementation: the `load()` body above, but only its selection, `collapsed`, `draft`, `collChoice` and `gen` parts. Replace `selection.clear()` with `selection.prune(photos)`, and remove `gen += 1`, `collapsed = false` and `draft = ""`. Leave the `armed`, `queue`, `inFlightIds`, `batchBusy` and `queueRunning` lines as they are: step 3 changes `armed`, step 4 changes the queue and the flags. Dropping `gen += 1` is safe on its own: `runJob` and `drainQueue` only reset their flags when `myGen === gen`, and nothing else bumps `gen` except `reset()`.
 
-Note on ordering: step 2 removes the `batchBusy`/`queueRunning` reset. Do this together with step 4 (the queue handling), otherwise a run that is still in flight will be left without a `busy` flag while its queue is cleared. If you prefer small commits, do step 2 with `queue.length = 0` and `inFlightIds.clear()` still in place and `batchBusy`/`queueRunning` still reset, and move the flag removal into step 4.
+Also in this step, the `#10` amendment in `tests/test_admin_dashboard.js` (see Step 5). After `load()` keeps the selection, `#10` fails at this step, so it is amended here, not later.
+
+Note on ordering: the `batchBusy`/`queueRunning` reset and the queue clear stay until step 4. Do not remove the flag resets in step 2 without also changing the queue, or a run in flight loses its `busy` flag while the queue is cleared.
 
 ### Step 3: armed tags survive, with the typed-new rule
 
@@ -148,7 +152,7 @@ Test file: `tests/test_admin_tag_bar.js`. Use `setup` with a `respond` that retu
 
 Tests to write first:
 - `a reload during a batch keeps busy and refuses a second run`: photos `p0`, `p1`, select both, arm `"Alpine"`, click the stamp-selected action (`[data-action="stamp-selected"]`) with `respond` deferred for `p0`. Call `tb.load([mk("p0"), mk("p1")], [])` with fresh objects. Expect `bar.className` to include `busy`. Click the `Alpine` chip or stamp again; expect `saves.length` unchanged. Resolve `p0`, flush, then expect `bar.className` without `busy` (exactly `"tag-bar"` or the collapsed/other class as applicable) and the save of `p1` happened once.
-- `a late reply after a reload updates the reloaded photo object and not the stale one`: same setup with one photo `p0` selected, deferred `respond`, arm `"Alpine"`, stamp. Call `tb.load([freshP0], [])` where `freshP0 = mk("p0", [])`. Resolve the deferred with `{categories:["Alpine"]}`, flush. Expect `freshP0.categories` (the object the grid renders) to equal `["Alpine"]`. Check this by rendering: `grid.dispatch` a click on the `p0` card's `.photo-select` is not needed; instead assert via the next `stampTags` (e.g. stamping the same photo again should compute `add=false` when `Alpine` is already there, so no `save` is sent). The simplest assertion is a second stamp of `Alpine` on `p0` that sends no PUT.
+- `a late reply after a reload updates the reloaded photo object and not the stale one`: same setup with one photo `p0` selected, deferred `respond`, arm `"Alpine"`, stamp. Call `tb.load([freshP0], [])` where `freshP0 = mk("p0", [])`. Resolve the deferred with `{categories:["Alpine"]}`, flush. Expect `freshP0.categories` (the object the test passed to `load`, which the grid renders) to deep-equal `["Alpine"]`. Do not assert through a second card click: with `Alpine` already on the photo, a card click computes `add = false` (`grid` click handler, `add = !hasAllTags(...)`) and sends a removal PUT, so "no PUT" is the wrong expectation.
 - `a queued job for a photo removed by a reload is dropped and the others use the reloaded object`: enqueue `p0` and `p1` by clicking cards while armed (the queue path in `grid` click handler, lines 315-321), with `respond` deferred for `p0`. Call `tb.load([freshP1], [])` (`p0` gone). Resolve `p0`, flush. Expect no `save` call with `p0` after the load, and that `p1` was saved with the categories of `freshP1` (use `mk("p1", ["Zebra"])` as fresh data to see the difference).
 - `reset still wipes everything and a late reply after reset changes nothing`: deferred `respond`, run started, `tb.reset()`, resolve, flush. Expect `bar.hidden === true`, `bar.innerHTML === ""`, `bar.className === "tag-bar"`, and `afterWrite.calls.length === 0`. (The existing 401 test at line 303 covers part of this; keep both.)
 
@@ -178,15 +182,15 @@ Expected after step: all tag-bar tests pass, including the existing `busy` tests
 
 Test file: `tests/test_admin_dashboard.js`. The batch-tagging tests are at lines 3167-3480 (`admin-batch-tagging #10` is at line 3446).
 
-Amend first (these are currently passing and will fail after steps 1-4; they encode the old rule):
-- `admin-batch-tagging #10`: rename the title to `"a full reload after a photo delete rebuilds the palette and keeps the surviving selection"`. Change the assertions: `ID_1` is still selected (`photo-card selected` for `ID_1`, count `"1 photo selected"`), and the `autumn` chip is kept because it is still armed (`data-name="autumn"` present and `tag-chip on`). Update the comment lines accordingly.
+This step adds no code change beyond steps 1-4. The `#10` amendment is made in Step 2, the step that first breaks it (see Step 2).
+- `admin-batch-tagging #10` (line 3446, in Step 2): rename the title to `"a full reload after a photo delete rebuilds the palette and keeps the surviving selection"`. Replace the assertions: `ID_1` stays selected (`photo-card selected` for `ID_1`, `photoCards(html).length` still 1), the `autumn` chip stays (`data-name="autumn"` present with class `tag-chip on`, because it is armed), and the count text is `"1 tag armed · 1 photo selected"` (`countLabel`), not `IDLE_TEXT`. Update the `GIVEN`/`WHEN`/`THEN`/`AND` comment lines to match.
 
 Add (optional but recommended):
 - `admin-batch-tagging #14: the pending-poll reload keeps the selection and an armed tag`: reuse the `bootSignedIn` helper with a pending photo (`ready: false`) so the poller starts, select a ready photo, arm a chip, advance the poll (use the same timer approach the existing pending-poll dashboard tests use; grep `pending` in `tests/test_admin_dashboard.js` for the pattern), and assert the selection and the armed chip persist.
 
 Run: `node --test tests/test_admin_dashboard.js`.
 
-Expected: the amended #10 fails before the implementation (it still expects clearing if run before steps 1-4; so run the amendment after step 4 and confirm it goes green, then check the old assertion would have failed against `main` to prove the test is meaningful).
+Expected: the amended #10 fails until the Step 2 change lands, then passes and stays green through Step 4.
 
 ### Step 6: full suite and spec cross-check
 
@@ -213,6 +217,8 @@ Do not push and do not open a PR (the owner's instruction for this run).
 - Pending-delete photo (undo window): `shownPhotos()` excludes it, so `prune` drops it from the selection when the delete is scheduled. Undoing the delete does not restore the selection. This is intended by the owner's rule (not selectable while hidden). Not tested beyond the dashboard #10 amendment.
 - Tag filter (`activeTagFilter`): `tagBar.load` receives `shownPhotos()`, which does not apply the filter, so filtered-out photos stay selectable and selected. This matches today. Do not change it (out of scope).
 - Anchor after reorder (step 1 test) and after the anchored photo disappears (step 1 test).
+- Focus: `render()` rewrites the whole `#tag-bar` every 4 s tick, so a `.tag-new` input loses focus during a poll even though `draft` keeps its text. Pre-existing (the poll already rewrote the bar); not fixed here. Follow-up: keep focus across `render()`, or skip the input rewrite.
+- Smaller alternative not taken: store job ids in `queue` and look the photo up in `drainQueue`, which removes the re-pointing loop in `load()`. Kept as written because `runBatch` still holds object references, so `adopt` is needed either way.
 - Reload that makes the armed photo count zero (all selected photos deleted): `selection` becomes empty, the bar shows the idle count, armed tags stay armed. Covered by the `load drops ... no longer ready` test plus `hasArmed` assertions.
 - Late reply after reload from a run that started before it: covered in step 4 (reply lands on the reloaded object, busy clears).
 - Late reply after sign-out: `reset()` bumps `gen`, the `drainQueue` loop stops and `runJob` skips its `finally` work (step 4 test). Note: `stampTags` (and `approveAiPhotos`, `setCollection`) loops do not check `gen`, so a `runBatch` already inside its loop keeps issuing `PUT`s until it finishes or errors. That is pre-existing behaviour, not introduced here, and is out of scope; record it as a follow-up if the owner cares.
