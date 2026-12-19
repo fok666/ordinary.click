@@ -282,6 +282,7 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("upload-location-recent");
   add("upload-meta-clear");
   add("collections-list", { html: "Loading collections…" });
+  add("tags-menu", { hidden: true });
   add("tags-list", { html: "Loading tags…" });
   add("photos-filter-bar", { hidden: true });
   add("undo-toasts");
@@ -593,11 +594,38 @@ const tagCalls = (method) =>
 
 const TAG_OK = (url, method) => ({ [`${method} ${url}`]: () => jsonResponse({ ok: true }) });
 
-// Clicks a tag control built from the documented attributes, so a missing render only fails the THEN.
+function tagBadge(name) {
+  const b = {
+    tagName: "BUTTON",
+    dataset: { name },
+    focus() {
+      document.activeElement = b;
+    },
+    closest: (sel) => (sel === ".tag-badge" ? b : null),
+  };
+  return b;
+}
+
+function selectTag(name, { shiftKey = false } = {}) {
+  el("tags-list").dispatch("click", { target: tagBadge(name), shiftKey });
+}
+
+function dblClickTag(name, opener = tagBadge(name)) {
+  el("tags-list").dispatch("dblclick", { target: opener });
+}
+
+function clickTagsMenu(action, opener = control(action)) {
+  el("tags-menu").dispatch("click", { target: opener });
+}
+
+// Triggers the tag action through the new UI: double-click to rename, select + single menu to delete.
 async function clickTagControl(action, name) {
-  el("tags-list").dispatch("click", {
-    target: controlFromTag("button", { "data-action": action, "data-name": name }),
-  });
+  if (action === "rename-tag") {
+    dblClickTag(name);
+  } else if (action === "delete-tag") {
+    selectTag(name);
+    clickTagsMenu("delete-selected-tags");
+  }
   await settle();
 }
 
@@ -634,9 +662,9 @@ function assertOnePut(url, newName) {
   assertRefreshedAfter(puts[0]);
 }
 
-const hasNamedControl = (html, action, name) =>
-  [...html.matchAll(/<(\w+)\b([^>]*)>/g)].some(
-    (m) => new RegExp(`data-action="${action}"`).test(m[2]) && new RegExp(`data-name="${name}"`).test(m[2]),
+const hasTagBadge = (html, name) =>
+  [...html.matchAll(/<button\b([^>]*)>/g)].some(
+    (m) => /tag-selectable/.test(m[1]) && new RegExp(`data-name="${name}"`).test(m[1]),
   );
 
 const WOODS_NATURE = [photo(ID_1, { categories: ["woods"] }), photo(ID_2, { categories: ["Nature"] })];
@@ -854,15 +882,16 @@ test("admin-dashboard #8: stored tags get Rename and Delete buttons, hashtag-onl
   // WHEN ready is awaited
   await bootSignedIn(server);
 
-  // THEN each stored tag is a badge followed by its Rename and Delete buttons
+  // THEN each stored tag is a selectable pill with no per-tag buttons, and the single menu is visible
   const html = el("tags-list").innerHTML;
   for (const [name, count] of [["nature", 2], ["solo", 1]]) {
     const expected =
-      `<span class="tag-item"><span class="tag-badge">#${name} (${count})</span>` +
-      `<button type="button" class="ghost sm" data-action="rename-tag" data-name="${name}">Rename</button>` +
-      `<button type="button" class="danger sm" data-action="delete-tag" data-name="${name}">Delete</button></span>`;
-    assert.ok(html.replace(/>\s+</g, "><").includes(expected), `${name} renders badge and buttons: ${html}`);
+      `<button type="button" class="tag-badge tag-selectable" data-name="${name}" aria-pressed="false" title="Click to select · Double-click or double-tap to rename">#${name} (${count})</button>`;
+    assert.ok(html.includes(expected), `${name} renders selectable pill: ${html}`);
   }
+  assert.ok(!html.includes('data-action="rename-tag"'), "no per-tag rename button");
+  assert.ok(!html.includes('data-action="delete-tag"'), "no per-tag delete button");
+  assert.equal(el("tags-menu").hidden, false);
   // AND the hashtag-only tag is a read-only badge with no controls
   assert.ok(
     html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
@@ -871,18 +900,18 @@ test("admin-dashboard #8: stored tags get Rename and Delete buttons, hashtag-onl
   assert.ok(!html.includes('data-name="sunlight"'), "no control carries data-name=sunlight");
 });
 
-test("admin-dashboard #40: no tags renders the empty note and no tag controls", async () => {
+test("admin-dashboard #40: no tags renders the empty note and hides the tags menu", async () => {
   // GIVEN no photos and an empty catalog
   const server = makeServer({ photos: [], tags: [], collections: [] });
 
   // WHEN ready is awaited
   await bootSignedIn(server);
 
-  // THEN the placeholder shows and no rename or delete control exists
+  // THEN the placeholder shows and the tags menu is hidden
   const html = el("tags-list").innerHTML;
   assert.ok(html.includes("No tags yet."), html);
-  assert.ok(!html.includes('data-action="rename-tag"'));
-  assert.ok(!html.includes('data-action="delete-tag"'));
+  assert.equal(el("tags-menu").hidden, true);
+  assert.equal(el("tags-menu").innerHTML, "");
 });
 
 test("admin-dashboard #41: signed out leaves the tag list empty, the rename modal hidden and sends no tag request", async () => {
@@ -1752,7 +1781,7 @@ test("admin-dashboard #48: a rejected rename shows an inline banner, keeps the m
   assert.equal(el("tag-rename-error").hidden, false);
   assert.equal(el("tag-rename-error").innerHTML, "Failed to rename tag: 400 Bad Request");
   assert.equal(el("tag-rename-modal").hidden, false);
-  assert.ok(hasNamedControl(el("tags-list").innerHTML, "rename-tag", "nature"));
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "nature"));
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
 });
 
@@ -1835,7 +1864,7 @@ test("admin-dashboard #54: a Delete hides the tag at once and sends an encoded D
   await clickTagControl("delete-tag", "münchen");
 
   // THEN the tag is hidden at once, the toast names it and no DELETE has gone out
-  assert.ok(!hasNamedControl(el("tags-list").innerHTML, "delete-tag", "münchen"));
+  assert.ok(!hasTagBadge(el("tags-list").innerHTML, "münchen"));
   assert.match(el("undo-toasts").innerHTML, /Deleted tag &quot;münchen&quot;\./);
   assert.deepEqual(tagCalls("DELETE"), []);
 
@@ -1861,7 +1890,7 @@ test("admin-dashboard #55: undoing a tag delete keeps the tag listed and sends n
   await closeUndoWindows();
 
   // THEN the tag is listed again and no tag request was sent
-  assert.ok(hasNamedControl(el("tags-list").innerHTML, "delete-tag", "nature"));
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "nature"));
   assert.deepEqual(tagCalls("DELETE"), []);
 });
 
@@ -1879,7 +1908,7 @@ test("admin-dashboard #56: a failed Delete shows a dashboard banner and leaves t
   assert.deepEqual(env.alertCalls, []);
   assert.equal(el("dashboard-error").hidden, false);
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete tag: 500 Internal Server Error");
-  assert.ok(hasNamedControl(el("tags-list").innerHTML, "delete-tag", "nature"));
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "nature"));
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
 });
 
@@ -1937,8 +1966,7 @@ test("admin-dashboard #60: a catalog tag is editable when its stored match diffe
 
   // THEN it renders Rename and Delete controls instead of a hashtag-only badge
   const html = el("tags-list").innerHTML;
-  assert.ok(hasNamedControl(html, "rename-tag", "münchen"), html);
-  assert.ok(hasNamedControl(html, "delete-tag", "münchen"), html);
+  assert.ok(hasTagBadge(html, "münchen"), html);
   assert.ok(!html.includes("data-hashtag-only"), html);
 });
 
@@ -3379,7 +3407,7 @@ test("admin-batch-tagging #8: Enter in .tag-new strips the #, arms the new tag w
   assert.ok(tileTagNames(ID_1).includes("sunset"));
   assert.ok(cardOf(ID_1).html.includes("stamped"));
   assert.equal(calls("GET", CATALOG_URL).length, 2);
-  assert.ok(hasNamedControl(el("tags-list").innerHTML, "rename-tag", "sunset"));
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "sunset"));
 });
 
 test("admin-batch-tagging #9: removing a tile tag PUTs that photo alone while the bar is busy and keeps the selection", async () => {
@@ -3543,15 +3571,15 @@ test("admin-ux-wiring #5: the collection modal focuses its title and Escape retu
   assert.equal(document.activeElement, el("btn-new-collection"));
 });
 
-test("admin-ux-wiring #6: the rename modal focuses its input and Escape returns focus to the Rename control", async () => {
+test("admin-ux-wiring #6: the rename modal focuses its input and Escape returns focus to the double-clicked tag", async () => {
   await bootWiring();
-  const rename = control("rename-tag", { "data-name": "nature" }, "Rename");
-  el("tags-list").dispatch("click", { target: rename });
+  const badge = tagBadge("nature");
+  dblClickTag("nature", badge);
   assert.equal(el("tag-rename-modal").hidden, false);
   assert.equal(document.activeElement, el("tag-rename-input"));
   escapeKey("tag-rename-modal");
   assert.equal(el("tag-rename-modal").hidden, true);
-  assert.equal(document.activeElement, rename);
+  assert.equal(document.activeElement, badge);
 });
 
 test("admin-ux-wiring #7: #upload-modal ignores Escape and Close during a batch, then closes to the dropzone", async () => {
@@ -3706,8 +3734,11 @@ test("admin-ux-wiring #18: every gated action expires the session before sending
     "window drop": () => env.window.dispatch("drop", { dataTransfer: { types: ["Files"], files: [jpg("s", "sunset.jpg")] } }),
     "new collection": () => el("btn-new-collection").dispatch("click"),
     "collection Edit": () => el("collections-list").dispatch("click", { target: control("edit-collection", { "data-id": "c_alps" }, "Edit") }),
-    "tag Rename": () => el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "nature" }, "Rename") }),
-    "tag Delete": () => el("tags-list").dispatch("click", { target: control("delete-tag", { "data-name": "nature" }, "Delete") }),
+    "tag Rename": () => dblClickTag("nature"),
+    "tag Delete": () => {
+      selectTag("nature");
+      clickTagsMenu("delete-selected-tags");
+    },
   };
   for (const [name, act] of Object.entries(actions)) {
     await bootWiring();
@@ -3839,7 +3870,7 @@ test("admin-ux-wiring #25: a failed rename restores Merge and shows the inline e
     makeServer({ photos: [photo(ID_1, { categories: ["water"] })], tags: [{ name: "water", count: 1 }, { name: "lake", count: 1 }] }),
     { "PUT /api/admin/tags/water": () => pending.promise },
   );
-  el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "water" }, "Rename") });
+  dblClickTag("water");
   el("tag-rename-input").value = "Lake";
   el("tag-rename-input").dispatch("input");
   assert.equal(el("tag-rename-save").textContent, "Merge");
@@ -3869,11 +3900,11 @@ test("admin-ux-wiring #26: a repeated Delete while its undo window is open sched
   });
   const photoDel = control("delete-photo", { "data-id": ID_A }, "Delete");
   const collDel = control("delete-collection", { "data-id": "c_alps" }, "Delete");
-  const tagDel = control("delete-tag", { "data-name": "nature" }, "Delete");
   for (let i = 0; i < 2; i++) {
     clickGrid(photoDel);
     el("collections-list").dispatch("click", { target: collDel });
-    el("tags-list").dispatch("click", { target: tagDel });
+    selectTag("nature");
+    clickTagsMenu("delete-selected-tags");
   }
   await flush();
   // THEN each delete opened one undo window and nothing has been sent yet
@@ -3932,7 +3963,8 @@ test("admin-ux-wiring #29: collection, tag and trimmed-status failures all land 
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete collection: 500 Internal Server Error");
 
   await bootWiring({ "DELETE /api/admin/tags/nature": ISE });
-  el("tags-list").dispatch("click", { target: control("delete-tag", { "data-name": "nature" }, "Delete") });
+  selectTag("nature");
+  clickTagsMenu("delete-selected-tags");
   await settle();
   await closeUndoWindows();
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete tag: 500 Internal Server Error");
@@ -4018,7 +4050,7 @@ test("admin-ux-wiring #35: opening a modal empties a stale banner", async () => 
   stale("collection-error", "Failed to save collection: 500 Internal Server Error");
   el("btn-new-collection").dispatch("click");
   stale("tag-rename-error", "Failed to rename tag: 500 Internal Server Error");
-  el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "nature" }, "Rename") });
+  dblClickTag("nature");
   for (const [modal, banner] of [["meta-modal", "meta-error"], ["collection-modal", "collection-error"], ["tag-rename-modal", "tag-rename-error"]]) {
     assert.equal(el(modal).hidden, false, modal);
     assert.equal(el(banner).hidden, true, banner);
@@ -4043,7 +4075,10 @@ test("admin-ux-wiring #36: a 401 on a photo, collection or tag delete expires th
     [
       "tag",
       { "DELETE /api/admin/tags/nature": UNAUTH },
-      () => el("tags-list").dispatch("click", { target: control("delete-tag", { "data-name": "nature" }, "Delete") }),
+      () => {
+        selectTag("nature");
+        clickTagsMenu("delete-selected-tags");
+      },
     ],
   ];
   for (const [name, routes, act] of cases) {
@@ -4066,7 +4101,7 @@ async function openCollectionWith(routes, title = "Alps") {
 
 async function openRenameWith(routes, name = "Lake") {
   await bootWiring(routes);
-  el("tags-list").dispatch("click", { target: control("rename-tag", { "data-name": "nature" }, "Rename") });
+  dblClickTag("nature");
   el("tag-rename-input").value = name;
 }
 
@@ -4410,4 +4445,152 @@ test("admin-enhance #4: labels arriving after the modal was closed and reopened 
   await settle();
   assert.deepEqual(chipLabels(), ["nature"]);
   assert.equal(el("meta-enhance-note").textContent, "");
+});
+
+// ---------------------------------------------------------------------------
+// Tags panel: single menu, multi-select, multi-merge, multi-delete, double-tap
+// ---------------------------------------------------------------------------
+test("admin-tags-menu #1: single menu adapts to 0, 1, and multiple selected tags, with Select all, Clear and Filter", async () => {
+  await bootTags(
+    [photo(ID_1, { categories: ["nature", "woods"] }), photo(ID_2, { categories: ["water"] })],
+    [{ name: "nature", count: 1 }, { name: "woods", count: 1 }, { name: "water", count: 1 }],
+  );
+  // 0 selected: hint + Select all
+  assert.equal(el("tags-menu").hidden, false);
+  assert.match(el("tags-menu").innerHTML, /Double-click or double-tap to rename/);
+  assert.match(el("tags-menu").innerHTML, /data-action="select-all-tags"/);
+  assert.doesNotMatch(el("tags-menu").innerHTML, /data-action="delete-selected-tags"/);
+
+  // 1 selected: Filter, Rename, Delete, Select all, Clear
+  selectTag("nature");
+  assert.match(el("tags-menu").innerHTML, /<strong>1<\/strong> selected/);
+  assert.match(el("tags-menu").innerHTML, /data-action="filter-selected-tag"/);
+  assert.match(el("tags-menu").innerHTML, /data-action="rename-selected-tag"/);
+  assert.match(el("tags-menu").innerHTML, /data-action="delete-selected-tags"/);
+  assert.match(el("tags-menu").innerHTML, /data-action="clear-tag-selection"/);
+
+  // Filter action filters #photos-grid
+  clickTagsMenu("filter-selected-tag");
+  assert.equal(el("photos-filter-bar").hidden, false);
+  assert.match(el("photos-filter-bar").innerHTML, /#nature/);
+
+  // 2 selected: Merge… and Delete (2) replace Filter/Rename
+  selectTag("woods");
+  assert.match(el("tags-menu").innerHTML, /<strong>2<\/strong> selected/);
+  assert.match(el("tags-menu").innerHTML, /data-action="merge-selected-tags"/);
+  assert.match(el("tags-menu").innerHTML, />Delete \(2\)</);
+  assert.doesNotMatch(el("tags-menu").innerHTML, /data-action="rename-selected-tag"/);
+
+  // Select all selects all 3 and hides Select all
+  clickTagsMenu("select-all-tags");
+  assert.match(el("tags-menu").innerHTML, /<strong>3<\/strong> selected/);
+  assert.doesNotMatch(el("tags-menu").innerHTML, /data-action="select-all-tags"/);
+
+  // Clear resets to 0 selected
+  clickTagsMenu("clear-tag-selection");
+  assert.match(el("tags-menu").innerHTML, /Double-click or double-tap to rename/);
+});
+
+test("admin-tags-menu #2: merging multiple selected tags PUTs each non-target tag into the destination", async () => {
+  await bootTags(
+    [photo(ID_1, { categories: ["alps", "peaks"] }), photo(ID_2, { categories: ["mountain"] })],
+    [{ name: "alps", count: 1 }, { name: "peaks", count: 1 }, { name: "mountain", count: 1 }],
+    {
+      ...TAG_OK("/api/admin/tags/alps", "PUT"),
+      ...TAG_OK("/api/admin/tags/peaks", "PUT"),
+    },
+  );
+  selectTag("alps");
+  selectTag("peaks");
+  clickTagsMenu("merge-selected-tags");
+
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-title").textContent, "Merge 2 tags");
+  assert.equal(el("tag-rename-save").textContent, "Merge");
+
+  el("tag-rename-input").value = "Mountain";
+  el("tag-rename-input").dispatch("input");
+  assert.match(el("tag-rename-merge-warning").textContent, /merged into "mountain"/);
+
+  await submitRename();
+  assert.equal(el("tag-rename-modal").hidden, true);
+  const puts = tagCalls("PUT");
+  assert.equal(puts.length, 2);
+  assert.deepEqual(puts.map((c) => [c.url, JSON.parse(c.init.body).newName]), [
+    ["/api/admin/tags/alps", "mountain"],
+    ["/api/admin/tags/peaks", "mountain"],
+  ]);
+  assertRefreshedAfter(puts[1]);
+});
+
+test("admin-tags-menu #3: deleting multiple selected tags uses one undo toast; Undo restores all and expiry deletes all", async () => {
+  await bootTags(
+    [photo(ID_1, { categories: ["alps", "peaks"] }), photo(ID_2, { categories: ["water"] })],
+    [{ name: "alps", count: 1 }, { name: "peaks", count: 1 }, { name: "water", count: 1 }],
+    {
+      ...TAG_OK("/api/admin/tags/alps", "DELETE"),
+      ...TAG_OK("/api/admin/tags/peaks", "DELETE"),
+    },
+  );
+  selectTag("alps");
+  selectTag("peaks");
+  clickTagsMenu("delete-selected-tags");
+
+  // Hidden at once under a single undo toast
+  assert.ok(!hasTagBadge(el("tags-list").innerHTML, "alps"));
+  assert.ok(!hasTagBadge(el("tags-list").innerHTML, "peaks"));
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "water"));
+  assert.equal(env.undoWindows.length, 1);
+  assert.match(el("undo-toasts").innerHTML, /Deleted 2 tags\./);
+  assert.deepEqual(tagCalls("DELETE"), []);
+
+  // Undo restores both tags and sends no DELETE
+  clickUndo();
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "alps"));
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "peaks"));
+  assert.deepEqual(tagCalls("DELETE"), []);
+
+  // Re-select and let the undo window expire
+  selectTag("alps");
+  selectTag("peaks");
+  clickTagsMenu("delete-selected-tags");
+  await closeUndoWindows();
+  assert.deepEqual(tagCalls("DELETE").map((c) => c.url), [
+    "/api/admin/tags/alps",
+    "/api/admin/tags/peaks",
+  ]);
+});
+
+test("admin-tags-menu #4: mobile double-tap on a tag opens the rename modal and reverts tap-1 selection", async () => {
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS);
+  const badge = tagBadge("nature");
+  const touch = { clientX: 40, clientY: 20 };
+
+  // Tap 1: touchstart -> touchend -> click (selects tag)
+  el("tags-list").dispatch("touchstart", { touches: [touch] });
+  el("tags-list").dispatch("touchend", { target: badge, changedTouches: [touch] });
+  el("tags-list").dispatch("click", { target: badge });
+  assert.match(el("tags-menu").innerHTML, /<strong>1<\/strong> selected/);
+  assert.equal(el("tag-rename-modal").hidden, true);
+
+  // Tap 2 within 350ms: opens rename modal and reverts selection back to 0
+  let prevented = false;
+  el("tags-list").dispatch("touchstart", { touches: [touch] });
+  el("tags-list").dispatch("touchend", {
+    target: badge,
+    changedTouches: [touch],
+    preventDefault: () => { prevented = true; },
+  });
+  assert.equal(prevented, true);
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-old").value, "nature");
+  assert.doesNotMatch(el("tags-menu").innerHTML, /selected/);
+});
+
+test("admin-tags-menu #5: F2 on a focused stored tag opens the rename modal", async () => {
+  await bootTags(NATURE_ONE, NATURE_ONE_TAGS);
+  const badge = tagBadge("nature");
+  el("tags-list").dispatch("keydown", { key: "F2", target: badge });
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-old").value, "nature");
 });

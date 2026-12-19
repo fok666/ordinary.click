@@ -510,12 +510,19 @@ test("admin markup embeds the location picker inside #upload-section with hidden
   assert.match(openingTag(uploadBody, "upload-location-map").tag, /\shidden(?=[\s>=])/);
 });
 
-test("admin markup and css include #photos-filter-bar, collection cover thumbnails, and AI pending badge styles", () => {
+test("admin markup and css include #photos-filter-bar, #tags-menu, collection cover thumbnails, and AI pending badge styles", () => {
   const html = read("index.html");
   const filterBar = openingTag(html, "photos-filter-bar");
   assert.ok(filterBar, "#photos-filter-bar exists");
   assert.match(filterBar.tag, /\shidden(?=[\s>=])/);
+  const tagsMenu = openingTag(html, "tags-menu");
+  assert.ok(tagsMenu, "#tags-menu exists");
+  assert.match(tagsMenu.tag, /\shidden(?=[\s>=])/);
+  assert.match(tagsMenu.tag, /role="toolbar"/);
   const css = read("admin.css");
+  assert.match(css, /\.tags-menu\b/);
+  assert.match(css, /touch-action:\s*manipulation/);
+  assert.match(css, /user-select:\s*none/);
   assert.match(css, /\.collection-cover-thumb/);
   assert.match(css, /\.collection-cover-placeholder/);
   assert.match(css, /\.ai-pending-badge/);

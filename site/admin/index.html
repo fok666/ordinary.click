@@ -87,8 +87,9 @@
     </section>
 
     <!-- Tags Management -->
-    <section class="admin-card">
+    <section class="admin-card" id="tags-section">
       <h2>🏷️ Tags</h2>
+      <div id="tags-menu" class="tags-menu" role="toolbar" aria-label="Tag actions" hidden></div>
       <div id="tags-list" class="admin-list">Loading tags…</div>
     </section>
 
@@ -270,7 +271,7 @@
         <div id="tag-rename-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
         <input type="hidden" id="tag-rename-old" />
         <label class="field">New name
-          <input type="text" id="tag-rename-input" maxlength="64" />
+          <input type="text" id="tag-rename-input" maxlength="64" list="admin-tag-options" />
         </label>
         <p id="tag-rename-merge-warning" hidden></p>
         <div class="modal-actions">

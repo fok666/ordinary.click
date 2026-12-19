@@ -42,7 +42,7 @@ const GLOBAL_NAMES = [
 
 const IDS = [
   "auth-nav", "upload-section", "ig-section", "ig-archives-list", "admin-dropzone", "upload-file-input", "btn-new-collection",
-  "upload-status", "collections-list", "tags-list", "photos-grid", "upload-modal", "upload-list",
+  "upload-status", "collections-list", "tags-menu", "tags-list", "photos-grid", "upload-modal", "upload-list",
   "upload-close", "meta-modal", "meta-form", "meta-id", "meta-desc", "meta-categories", "meta-chips",
   "meta-tag-input", "meta-enhance", "meta-enhance-note", "meta-ai-tags-section", "meta-ai-tags-list", "meta-ai-add-all", "meta-ai-dismiss",
   "meta-collection", "meta-lat", "meta-lng", "meta-cancel",
@@ -433,8 +433,35 @@ test("admin-ai-tags-e2e #3: saving without AI interaction leaves ai_tags untouch
 
 // --- Bulk tag management (admin-tags-e2e) --------------------------------------------------------
 
+function tagBadge(name) {
+  const b = {
+    tagName: "BUTTON",
+    dataset: { name },
+    focus() {},
+    closest: (sel) => (sel === ".tag-badge" ? b : null),
+  };
+  return b;
+}
+
+function selectTag(name, { shiftKey = false } = {}) {
+  els["tags-list"].dispatch("click", { target: tagBadge(name), shiftKey });
+}
+
+function dblClickTag(name) {
+  els["tags-list"].dispatch("dblclick", { target: tagBadge(name) });
+}
+
+function clickTagsMenu(action) {
+  els["tags-menu"].dispatch("click", { target: control({ dataset: { action } }) });
+}
+
 function clickTag(action, name) {
-  els["tags-list"].dispatch("click", { target: control({ dataset: { action, name } }) });
+  if (action === "rename-tag") {
+    dblClickTag(name);
+  } else if (action === "delete-tag") {
+    selectTag(name);
+    clickTagsMenu("delete-selected-tags");
+  }
 }
 
 function submitRename(value) {
@@ -446,7 +473,9 @@ async function tagsListEventually(check, what) {
   await eventually(() => check(els["tags-list"].innerHTML), what);
 }
 
-const hasTagButton = (html, action, name) => html.includes(`data-action="${action}" data-name="${name}"`);
+const hasTagButton = (html, _action, name) =>
+  html.includes(`class="tag-badge tag-selectable" data-name="${name}"`) ||
+  html.includes(`class="tag-badge tag-selectable selected" data-name="${name}"`);
 
 async function catalogTags() {
   const res = await fetch(`${origin}/api/catalog`);
@@ -454,17 +483,19 @@ async function catalogTags() {
   return (await res.json()).tags;
 }
 
-test("admin-tags-e2e #1: tags list offers rename and delete for stored tags and a read-only badge for hashtag-only tags", async () => {
+test("admin-tags-e2e #1: tags list renders selectable pills with a single menu and read-only hashtag-only badges", async () => {
   // GIVEN the real dev server and a signed-in admin.js
   await signIn();
 
   // WHEN the dashboard settles
   await tagsListEventually((html) => assert.ok(html.includes("data-name="), "tags rendered"), "tags list");
 
-  // THEN stored tags carry both buttons and the hashtag-only tag is a read-only badge
+  // THEN stored tags are selectable pills with no per-tag buttons, #tags-menu is visible, and hashtag-only stays read-only
   const html = els["tags-list"].innerHTML;
-  assert.ok(hasTagButton(html, "rename-tag", "nature"), "rename-tag nature");
-  assert.ok(hasTagButton(html, "delete-tag", "nature"), "delete-tag nature");
+  assert.ok(hasTagButton(html, "rename-tag", "nature"), "selectable nature pill");
+  assert.ok(!html.includes('data-action="rename-tag"'), "no per-tag rename button");
+  assert.ok(!html.includes('data-action="delete-tag"'), "no per-tag delete button");
+  assert.equal(els["tags-menu"].hidden, false);
   assert.ok(
     html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
     "hashtag-only badge",
@@ -1021,12 +1052,9 @@ test("admin-grid-list-e2e #1: photo cards show pending AI badge, collections sho
   await eventually(() => assert.match(els["collections-list"].innerHTML, /Empty Folder/), "empty collection rendered");
   assert.match(els["collections-list"].innerHTML, /class="collection-cover-placeholder"/);
 
-  // WHEN clicking the #water tag badge in #tags-list
-  const badgeTarget = {
-    textContent: "#water (1)",
-    closest: (sel) => (sel === ".tag-badge" ? badgeTarget : null),
-  };
-  els["tags-list"].dispatch("click", { target: badgeTarget });
+  // WHEN selecting the #water tag pill in #tags-list and clicking Filter in #tags-menu
+  selectTag("water");
+  clickTagsMenu("filter-selected-tag");
 
   // THEN #photos-filter-bar activates and #photos-grid shows only mock_photo_3
   assert.equal(els["photos-filter-bar"].hidden, false);
@@ -1040,4 +1068,38 @@ test("admin-grid-list-e2e #1: photo cards show pending AI badge, collections sho
   assert.equal(els["photos-filter-bar"].hidden, true);
   assert.ok(els["photos-grid"].innerHTML.includes('data-id="mock_photo_1"'));
   assert.ok(els["photos-grid"].innerHTML.includes('data-id="mock_photo_3"'));
+});
+
+test("admin-tags-e2e #7: selecting multiple tags supports batch Merge and batch Delete with undo against dev server", async () => {
+  await signIn();
+  holdUndoWindows();
+  await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "water")), "tags loaded");
+
+  // Multi-tag merge: water + forest -> outdoor
+  selectTag("water");
+  selectTag("forest");
+  clickTagsMenu("merge-selected-tags");
+  assert.equal(els["tag-rename-modal"].hidden, false);
+  assert.equal(els["tag-rename-title"].textContent, "Merge 2 tags");
+  submitRename("outdoor");
+  await eventually(() => assert.equal(els["tag-rename-modal"].hidden, true), "merge modal closed");
+  await tagsListEventually(
+    (html) => assert.ok(hasTagButton(html, "rename-tag", "outdoor") && !html.includes('data-name="water"') && !html.includes('data-name="forest"')),
+    "merged to outdoor",
+  );
+
+  // Multi-tag delete: outdoor + minimal -> hidden at once under 1 undo toast, then removed on expiry
+  selectTag("outdoor");
+  selectTag("minimal");
+  clickTagsMenu("delete-selected-tags");
+  assert.ok(!els["tags-list"].innerHTML.includes('data-name="outdoor"'));
+  assert.ok(!els["tags-list"].innerHTML.includes('data-name="minimal"'));
+  assert.match(els["undo-toasts"].innerHTML, /Deleted 2 tags\./);
+  await fireUndoWindow();
+  await tagsListEventually(
+    (html) => assert.ok(!html.includes('data-name="outdoor"') && !html.includes('data-name="minimal"')),
+    "deleted both tags",
+  );
+  const tags = await catalogTags();
+  assert.ok(!tags.some((t) => t.name === "outdoor" || t.name === "minimal"));
 });
