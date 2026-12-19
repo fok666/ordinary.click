@@ -18,6 +18,7 @@ Features:
     GET  /api/health
     POST /api/admin/uploads
     POST /api/admin/photos/<id>
+    POST /api/admin/photos/<id>/labels  (fixed mock Rekognition labels; nothing stored)
     PUT  /api/admin/photos/<id>
     DELETE /api/admin/photos/<id>
     POST /api/admin/collections
@@ -804,6 +805,16 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         body = self._json_body()
+
+        # Admin: on-demand Rekognition labels (Lambda invokes the processor; offline, fixed labels)
+        m_labels = re.match(r"^/api/admin/photos/([^/]+)/labels$", path)
+        if m_labels:
+            photo = next((p for p in MOCK_PHOTOS if p["id"] == m_labels.group(1)), None)
+            if not photo:
+                return self._send_json({"error": "photo not found"}, 404)
+            if not photo.get("ready"):
+                return self._send_json({"error": "photo is still processing"}, 409)
+            return self._send_json({"labels": ["sky", "outdoors", "nature"]})
 
         # Admin: Presigned upload mock
         if path == "/api/admin/uploads":

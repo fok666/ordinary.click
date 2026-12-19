@@ -17,7 +17,7 @@ import {
 import { uploadFile, uploadContentType } from "./upload.js";
 import { createLocationPicker } from "./location-picker.js";
 import { createTagBar } from "./tag-bar.js";
-import { foldTag } from "./tag-rules.js";
+import { foldTag, MAX_TAGS_PER_PHOTO } from "./tag-rules.js";
 import { esc, SESSION_EXPIRED, errorText, isUnauthorized, showBanner, clearBanner, runBusy } from "./feedback.js";
 import { createModal } from "./modal.js";
 import { createUploadBatch } from "./upload-batch.js";
@@ -184,6 +184,7 @@ let uploadTags = new Set(); // pre-upload tags; page memory only
 let editingPhoto = null;
 let editingTags = new Set();
 let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
+let metaSession = 0; // bumped per openMetaModal, so a late Enhance reply never lands in a reopened modal
 let aiTouched = false; // true once any AI suggestion control was used in the open modal
 
 // ---------------------------------------------------------------------------
@@ -408,6 +409,48 @@ function approveAiTag(tag) {
   pendingAiTags = pendingAiTags.filter((t) => t !== tag);
 }
 
+// "Enhance": fresh Rekognition labels merged into the unsaved chips (Save keeps them).
+// Matching pending suggestions are dropped, since they are now chips.
+async function enhanceTags() {
+  const photo = editingPhoto;
+  if (!photo) return;
+  const session = metaSession;
+  clearBanner($("meta-error"));
+  $("meta-enhance-note").textContent = "";
+  let labels = [];
+  const r = await runBusy($("meta-enhance"), "Detecting\u2026", async () => {
+    const res = await fetchAuthed(`/api/admin/photos/${encodeURIComponent(photo.id)}/labels`, jsonRequest("POST", {}));
+    labels = Array.isArray(res?.labels) ? res.labels : [];
+  });
+  if (r.skipped || !metaModal.isOpen || session !== metaSession) return; // closed or reopened meanwhile
+  if (!r.ok) {
+    if (isUnauthorized(r.error)) expireSession();
+    else showBanner($("meta-error"), `Failed to enhance tags: ${errorText(r.error)}`);
+    return;
+  }
+  const held = new Set([...editingTags].map(foldTag));
+  let added = 0;
+  for (const t of labels) {
+    if (editingTags.size >= MAX_TAGS_PER_PHOTO) break;
+    if (held.has(foldTag(t))) continue;
+    editingTags.add(t);
+    held.add(foldTag(t));
+    added += 1;
+  }
+  const pending = pendingAiTags.filter((t) => !held.has(foldTag(t)));
+  if (pending.length !== pendingAiTags.length) {
+    pendingAiTags = pending;
+    aiTouched = true;
+  }
+  renderChips();
+  renderAiTags();
+  $("meta-enhance-note").textContent = added
+    ? `Added ${added} tag${added === 1 ? "" : "s"} from Rekognition. Save to keep them.`
+    : labels.length
+      ? "Rekognition found nothing new."
+      : "Rekognition found no labels.";
+}
+
 // Handles approve / add-all / dismiss clicks delegated from #meta-ai-tags-section.
 function onAiTagsClick(e) {
   const control = e.target.closest("button");
@@ -570,6 +613,7 @@ function openMetaModal(id, opener) {
   const photo = photos.find((p) => p.id === id);
   if (!photo) return;
   editingPhoto = photo;
+  metaSession += 1;
   editingTags = new Set(photo.categories || []);
   pendingAiTags = [...(photo.ai_tags || [])];
   aiTouched = false;
@@ -581,6 +625,7 @@ function openMetaModal(id, opener) {
   renderChips();
   renderAiTags();
   clearBanner($("meta-error"));
+  $("meta-enhance-note").textContent = "";
   locationPicker.open();
   metaModal.open(opener);
 }
@@ -1436,6 +1481,7 @@ delegate("dashboard-error", {
   "retry-dashboard": () => loadAdminDashboard(),
 });
 $("meta-ai-tags-section").addEventListener("click", onAiTagsClick);
+$("meta-enhance").addEventListener("click", enhanceTags);
 delegate("meta-chips", {
   "remove-tag": (d) => {
     editingTags.delete(d.tag);

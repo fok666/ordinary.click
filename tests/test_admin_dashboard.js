@@ -302,6 +302,8 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("meta-categories");
   add("meta-chips");
   add("meta-tag-input");
+  add("meta-enhance");
+  add("meta-enhance-note");
   add("meta-ai-tags-section", { hidden: true });
   add("meta-ai-add-all");
   add("meta-ai-dismiss");
@@ -4331,4 +4333,77 @@ test("admin-collection-batch: choosing a collection in #tag-bar PUTs collectionI
     assert.ok(cardOf(id).html.startsWith('<div class="photo-card selected'));
     assert.ok(cardOf(id).html.includes('<p class="tile-collection">in Trip &lt;1&gt;</p>'));
   }
+});
+
+// ---------------------------------------------------------------------------
+// Tag editor: Enhance with Rekognition
+// ---------------------------------------------------------------------------
+const LABELS_URL = `/api/admin/photos/${ID_A}/labels`;
+const labelsRoute = (labels) => ({ [`POST ${LABELS_URL}`]: () => jsonResponse({ labels }) });
+async function clickEnhance() {
+  el("meta-enhance").dispatch("click");
+  await settle();
+}
+
+test("admin-enhance #1: Enhance POSTs for labels, merges new ones into the chips once, drops matching suggestions, and saves nothing", async () => {
+  // GIVEN stored "Nature", pending suggestions pine and conifer, and Rekognition answering nature, pine, sky
+  await openAiModal(["conifer", "pine"], ["Nature"], labelsRoute(["nature", "pine", "sky"]));
+
+  // WHEN Enhance is clicked
+  await clickEnhance();
+
+  // THEN one POST went out, pine and sky are new chips, Nature is not doubled, only conifer stays suggested
+  assert.equal(calls("POST", LABELS_URL).length, 1);
+  assert.deepEqual(chipLabels(), ["Nature", "pine", "sky"]);
+  assert.deepEqual(aiChipTags(), ["conifer"]);
+  assert.equal(el("meta-enhance-note").textContent, "Added 2 tags from Rekognition. Save to keep them.");
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-enhance").disabled, false);
+
+  // AND Save sends the merged tags and the trimmed suggestions
+  el("meta-form").dispatch("submit");
+  await settle();
+  const put = JSON.parse(calls("PUT", `/api/admin/photos/${ID_A}`)[0].init.body);
+  assert.deepEqual(put.categories, ["Nature", "pine", "sky"]);
+  assert.deepEqual(put.ai_tags, ["conifer"]);
+});
+
+test("admin-enhance #2: nothing new or no labels says so and changes no chips", async () => {
+  await openAiModal([], ["nature"], labelsRoute(["Nature"]));
+  await clickEnhance();
+  assert.deepEqual(chipLabels(), ["nature"]);
+  assert.equal(el("meta-enhance-note").textContent, "Rekognition found nothing new.");
+
+  env.routes = { ...env.routes, ...labelsRoute([]) };
+  await clickEnhance();
+  assert.equal(el("meta-enhance-note").textContent, "Rekognition found no labels.");
+});
+
+test("admin-enhance #3: a failed POST banners in the modal; a 401 expires the session", async () => {
+  await openAiModal([], ["nature"], { [`POST ${LABELS_URL}`]: () => jsonResponse({ error: "label detection failed" }, 502, "Bad Gateway") });
+  await clickEnhance();
+  assert.equal(el("meta-error").hidden, false);
+  assert.match(el("meta-error").innerHTML, /^Failed to enhance tags: /);
+  assert.deepEqual(chipLabels(), ["nature"]);
+
+  await openAiModal([], ["nature"], { [`POST ${LABELS_URL}`]: UNAUTH });
+  await clickEnhance();
+  assert.equal(el("meta-error").innerHTML, SESSION_MSG);
+  assertSessionExpired();
+});
+
+test("admin-enhance #4: labels arriving after the modal was closed and reopened on the same photo are ignored", async () => {
+  const pending = deferred();
+  await openAiModal([], ["nature"], { [`POST ${LABELS_URL}`]: () => pending.promise });
+  el("meta-enhance").dispatch("click");
+  await flush();
+  el("meta-cancel").dispatch("click");
+  // Reopen without settle(): it waits for every in-flight request, including the held POST.
+  el("photos-grid").dispatch("click", { target: controlFromTag("button", { "data-action": "edit-photo", "data-id": ID_A }) });
+  await flush();
+  assert.equal(el("meta-modal").hidden, false);
+  pending.resolve(jsonResponse({ labels: ["sky"] }));
+  await settle();
+  assert.deepEqual(chipLabels(), ["nature"]);
+  assert.equal(el("meta-enhance-note").textContent, "");
 });

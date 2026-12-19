@@ -276,6 +276,18 @@ class PhotoAndCollectionMutationTest(DevServerTestCase):
                 self.assertNotIn("collectionOrder", p)
 
 
+class DetectLabelsMockTest(DevServerTestCase):
+    def test_labels_route_returns_mock_labels_without_storing(self):
+        before = copy.deepcopy(dev_server.MOCK_PHOTOS)
+        r = send("POST", "/api/admin/photos/mock_photo_1/labels", {})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(r.json(), {"labels": ["sky", "outdoors", "nature"]})
+        self.assertEqual(dev_server.MOCK_PHOTOS, before)
+
+    def test_labels_route_404_for_unknown_photo(self):
+        self.assertEqual(send("POST", "/api/admin/photos/nope/labels", {}).status, 404)
+
+
 class TakenAtParityTest(DevServerTestCase):
     def test_listing_carries_taken_at_on_mock_photos(self):
         r = send("GET", "/api/admin/photos")

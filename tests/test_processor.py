@@ -525,5 +525,57 @@ class TestRekognitionThumbnailPayload(unittest.TestCase):
             self.assertEqual(mock_ready.call_args.kwargs["ai_tags"], [])
 
 
+
+class TestLabelsOnDemand(unittest.TestCase):
+    """handler({"detectLabels": "thumbs/<id>.<ext>"}): admin "Enhance" labels for a stored thumbnail."""
+
+    KEY = f"thumbs/{'e' * 64}.webp"
+
+    def _invoke(self, key, raw, labels=({"Name": "Mountain Range", "Confidence": 97.0},), enabled=False):
+        with (
+            patch.object(handler, "REKOGNITION_ENABLED", enabled),
+            patch.object(handler, "_s3") as mock_s3,
+            patch.object(handler, "_rekognition") as mock_rek,
+        ):
+            mock_s3.get_object.return_value = {"Body": io.BytesIO(raw)}
+            mock_rek.detect_labels.return_value = {"Labels": list(labels)}
+            out = handler.handler({"detectLabels": key}, None)
+            return out, mock_s3, mock_rek
+
+    def _img(self, fmt):
+        out = io.BytesIO()
+        img = Image.new("RGB", (300, 200), (10, 120, 30))
+        (img.convert("P") if fmt == "GIF" else img).save(out, format=fmt)
+        return out.getvalue()
+
+    def test_runs_even_when_upload_tagging_is_disabled_and_converts_webp(self):
+        out, mock_s3, mock_rek = self._invoke(self.KEY, self._img("WEBP"))
+        self.assertEqual(out, {"labels": ["mountain-range"]})
+        mock_s3.get_object.assert_called_once_with(Bucket=handler.BUCKET, Key=self.KEY)
+        sent = mock_rek.detect_labels.call_args.kwargs["Image"]["Bytes"]
+        self.assertTrue(sent.startswith(b"\xff\xd8"))
+        mock_s3.put_object.assert_not_called()
+
+    def test_jpeg_bytes_are_sent_unchanged(self):
+        raw = self._img("JPEG")
+        _, _, mock_rek = self._invoke(f"thumbs/{'e' * 64}.jpg", raw)
+        self.assertEqual(mock_rek.detect_labels.call_args.kwargs["Image"]["Bytes"], raw)
+
+    def test_rejects_keys_outside_thumbs(self):
+        for key in ("originals/" + "e" * 64 + ".jpg", "thumbs/../x.jpg", "thumbs/abc.jpg", "", None):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self._invoke(key, b"")
+
+    def test_rekognition_errors_propagate(self):
+        with (
+            patch.object(handler, "_s3") as mock_s3,
+            patch.object(handler, "_rekognition") as mock_rek,
+        ):
+            mock_s3.get_object.return_value = {"Body": io.BytesIO(self._img("PNG"))}
+            mock_rek.detect_labels.side_effect = RuntimeError("throttled")
+            with self.assertRaises(RuntimeError):
+                handler.handler({"detectLabels": f"thumbs/{'e' * 64}.png"}, None)
+
+
 if __name__ == "__main__":
     unittest.main()

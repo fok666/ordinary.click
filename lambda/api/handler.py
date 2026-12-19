@@ -88,6 +88,8 @@ COGNITO_DOMAIN = os.environ.get("COGNITO_DOMAIN", "")
 COGNITO_CLIENT_ID = os.environ.get("COGNITO_CLIENT_ID", "")
 COGNITO_REGION = os.environ.get("COGNITO_REGION", "")
 SITE_URL = os.environ.get("SITE_URL", "").rstrip("/")
+# Processor Lambda name: it owns Pillow + Rekognition, so on-demand labels go through it.
+PROCESSOR_FUNCTION = os.environ.get("PROCESSOR_FUNCTION", "")
 
 ORIGINALS_PREFIX = "originals/"
 DISPLAY_PREFIX = "display/"
@@ -130,6 +132,8 @@ _s3 = boto3.client(
 )
 _dynamodb = boto3.resource("dynamodb")
 _ddb = _dynamodb.Table(CATALOG_TABLE) if CATALOG_TABLE else None
+# Synchronous invoke must finish inside the 30 s API timeout; no retry doubles the wait.
+_lambda = boto3.client("lambda", config=Config(read_timeout=25, retries={"max_attempts": 1}))
 
 
 # ---------------------------------------------------------------------------
@@ -686,6 +690,38 @@ def _update_photo(photo_id: str, body: dict) -> dict:
     return _response(200, _photo_public(resp["Attributes"]))
 
 
+def _detect_photo_labels(photo_id: str) -> dict:
+    """Admin "Enhance": fresh Rekognition labels for a ready photo's thumbnail.
+
+    Returns {"labels": [...]} only; nothing is stored. The tag editor merges
+    them into its chips and the admin saves (or not) as usual.
+    """
+    pid = str(photo_id or "").strip().lower()
+    if not _HASH_RE.match(pid) or not _ddb:
+        return _response(400, {"error": "invalid photo id"})
+    if not PROCESSOR_FUNCTION:
+        return _response(503, {"error": "label detection is not configured"})
+    item = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": pid}).get("Item")
+    if not item:
+        return _response(404, {"error": "photo not found"})
+    if not item.get("ready"):
+        return _response(409, {"error": "photo is still processing"})
+    try:
+        resp = _lambda.invoke(
+            FunctionName=PROCESSOR_FUNCTION,
+            Payload=json.dumps({"detectLabels": f"{THUMBS_PREFIX}{_photo_key(item)}"}).encode(),
+        )
+        payload = json.loads(resp["Payload"].read() or b"{}")
+    except Exception:  # noqa: BLE001
+        LOG.exception("label detection invoke failed for %s", pid)
+        return _response(502, {"error": "label detection failed"})
+    if resp.get("FunctionError") or not isinstance(payload, dict):
+        LOG.warning("label detection failed for %s: %s", pid, payload)
+        return _response(502, {"error": "label detection failed"})
+    labels = [t for t in payload.get("labels") or [] if isinstance(t, str) and _NAME_RE.match(t)]
+    return _response(200, {"labels": labels})
+
+
 def _delete_photo(photo_id: str) -> dict:
     pid = str(photo_id or "").strip().lower()
     if not _HASH_RE.match(pid) or not _ddb:
@@ -1109,6 +1145,8 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
         b = body or {}
         if method == "POST" and admin == ["uploads"]:
             return _presign_upload(b)
+        if method == "POST" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "labels":
+            return _detect_photo_labels(unquote(admin[1]))
         if method == "PUT" and len(admin) == 2 and admin[0] == "photos":
             return _update_photo(unquote(admin[1]), b)
         if method == "DELETE" and len(admin) == 2 and admin[0] == "photos":
