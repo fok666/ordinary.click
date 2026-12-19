@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { paintTag, setCollection, stampTags } from "../site/admin/tag-paint.js";
+import { approveAiPhotos, paintTag, setCollection, stampTags } from "../site/admin/tag-paint.js";
 
 const flush = () => new Promise((r) => setImmediate(r));
 
@@ -204,5 +204,37 @@ test("setCollection with null removes the collection and skips photos in none", 
   const result = await setCollection({ photos: [p1, p2], collectionId: null, save: async (id, cid) => calls.push([id, cid]) });
   assert.deepEqual(calls, [["1", null]]);
   assert.ok(!("collectionId" in p1));
+  assert.deepEqual(result, { changed: 1, error: null });
+});
+
+test("stampTags adopts the response tags for the filter", async () => {
+  const p1 = { id: "1", categories: ["Nature"], tags: ["Nature"] };
+  const { save } = makeSave(async () => ({ categories: [], tags: [] }));
+
+  await stampTags({ photos: [p1], names: ["Nature"], add: false, save });
+
+  assert.deepEqual(p1.tags, []);
+  assert.deepEqual(p1.categories, []);
+});
+
+test("stampTags drops stale tags when the response has none", async () => {
+  const p1 = { id: "1", categories: ["Nature"], tags: ["Nature"] };
+  const { save } = makeSave(async () => ({ categories: [] }));
+
+  await stampTags({ photos: [p1], names: ["Nature"], add: false, save });
+
+  assert.equal(p1.tags, undefined);
+  assert.deepEqual(p1.categories, []);
+});
+
+test("approveAiPhotos adopts the response tags", async () => {
+  const p = { id: "1", categories: ["sky"], tags: ["sky"], ai_tags: ["sky"] };
+  const approve = async () => ({ categories: ["sky", "sea"], tags: ["sky", "sea"] });
+
+  const result = await approveAiPhotos({ photos: [p], approve });
+
+  assert.deepEqual(p.tags, ["sky", "sea"]);
+  assert.deepEqual(p.categories, ["sky", "sea"]);
+  assert.deepEqual(p.ai_tags, []);
   assert.deepEqual(result, { changed: 1, error: null });
 });
