@@ -38,6 +38,8 @@ export function createTagBar({
   let queueRunning = false;
   const queue = [];
   const inFlightIds = new Set();
+  let writes = 0; // every write adopted onto a photo; admin.js uses it to spot a read that may predate one
+  const runningNames = new Set(); // name lists the running job or batch still stamps; load() trims them in place
 
   const isBusy = () => batchBusy || queueRunning;
   const isArmed = (name) => armed.some((x) => foldTag(x) === foldTag(name));
@@ -125,6 +127,7 @@ export function createTagBar({
 
   // A reload replaces the photo objects; copy what a write produced onto the current object with the same id.
   function adopt(p, fields) {
+    writes += 1;
     const cur = photos.find((x) => x.id === p.id);
     if (!cur || cur === p) return;
     for (const f of fields) {
@@ -160,6 +163,7 @@ export function createTagBar({
     try {
       while (queue.length && myGen === gen) {
         const job = queue.shift();
+        runningNames.add(job.names);
         const result = await stampTags({
           photos: [job.photo],
           names: job.names,
@@ -170,6 +174,7 @@ export function createTagBar({
             if (myGen === gen) onChange();
           },
         });
+        runningNames.delete(job.names);
         inFlightIds.delete(job.photo.id);
         totalChanged += result.changed;
         if (result.error) {
@@ -223,13 +228,15 @@ export function createTagBar({
     if (myGen === gen && result.changed > 0) await after();
   }
 
-  const runBatch = (sel, tagNames, add) =>
-    runJob(
+  const runBatch = (sel, tagNames, add) => {
+    runningNames.add(tagNames);
+    return runJob(
       (onUpdate) => stampTags({ photos: sel, names: tagNames, add, save: savePhotoTags, onUpdate }),
       afterWrite,
       "tags",
       ["categories"],
-    );
+    ).finally(() => runningNames.delete(tagNames));
+  };
 
   const approve = (list) =>
     runJob(
@@ -366,10 +373,14 @@ export function createTagBar({
       names = [...fresh, ...typedNew];
       armed = armed.filter((x) => same(names, x)).map((x) => same(names, x));
       selection.prune(photos);
+      // A queued or running stamp keeps only the names the reloaded palette still spells (a renamed, merged or deleted tag drops out).
+      const keepNames = (list) => list.splice(0, list.length, ...list.map((x) => same(names, x)).filter(Boolean));
+      for (const list of runningNames) keepNames(list);
       const byId = new Map(photos.map((p) => [p.id, p]));
       for (let i = queue.length - 1; i >= 0; i--) {
+        keepNames(queue[i].names);
         const cur = byId.get(queue[i].photo.id);
-        if (cur?.ready) queue[i].photo = cur;
+        if (cur?.ready && queue[i].names.length) queue[i].photo = cur;
         else {
           inFlightIds.delete(queue[i].photo.id);
           queue.splice(i, 1);
@@ -389,6 +400,7 @@ export function createTagBar({
       selection.clear();
       queue.length = 0;
       inFlightIds.clear();
+      runningNames.clear();
       batchBusy = false;
       queueRunning = false;
       draft = "";
@@ -397,6 +409,7 @@ export function createTagBar({
       bar.className = "tag-bar";
       bar.innerHTML = "";
     },
+    writeCount: () => writes,
     isSelected: (id) => selection.has(id),
     hasArmed: () => armed.length > 0,
     isStamped: (photo) => armed.length > 0 && hasAllTags(photo?.categories || [], armed),

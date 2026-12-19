@@ -965,3 +965,56 @@ test("reset still wipes everything and a late reply after reset changes nothing"
   assert.equal(bar.className, "tag-bar");
   assert.equal(afterWrite.calls.length, 0);
 });
+
+test("R13/D10: a queued stamp drops a tag name that a reload renamed away, and never re-creates it", async () => {
+  // GIVEN "Old" armed, p0 stamping (PUT held) and p1 queued behind it with ["Old"]
+  const d = deferred();
+  let n = 0;
+  const { tb, saves, pick, arm, clickCard } = setup({
+    photos: [mk("p0"), mk("p1"), mk("keep", ["Old"])],
+    catalogTags: ["Old"],
+    respond: (id, categories) => (n++ === 0 ? d.promise : echo(id, categories)),
+  });
+  arm("Old");
+  clickCard("p0");
+  clickCard("p1");
+
+  // WHEN a reload renames Old to New before the held PUT resolves
+  tb.load([mk("p0", ["New"]), mk("p1", ["New"]), mk("keep", ["New"])], ["New"]);
+  d.resolve({ categories: ["Old"] });
+  await flush();
+  await flush();
+
+  // THEN only p0's PUT was sent: p1's job lost its only name and nothing re-creates Old
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0"],
+  );
+});
+
+test("R13/D10: an in-flight batch stops stamping a tag name that a reload renamed away", async () => {
+  // GIVEN "Old" armed and a stamp of p0 and p1 whose first PUT is held
+  const d = deferred();
+  let n = 0;
+  const { tb, saves, pick, arm, bar } = setup({
+    photos: [mk("p0"), mk("p1"), mk("keep", ["Old"])],
+    catalogTags: ["Old"],
+    respond: (id, categories) => (n++ === 0 ? d.promise : echo(id, categories)),
+  });
+  pick("p0");
+  pick("p1");
+  arm("Old");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+
+  // WHEN a reload renames Old to New while the batch is still writing
+  tb.load([mk("p0", ["New"]), mk("p1", ["New"]), mk("keep", ["New"])], ["New"]);
+  d.resolve({ categories: ["Old"] });
+  await flush();
+  await flush();
+
+  // THEN p1 is not written with the renamed-away name
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0"],
+  );
+});
