@@ -176,6 +176,72 @@ class AdminAiTagsUpdateTest(unittest.TestCase):
         self.assertNotIn("ai_tags", self.table.calls[0]["UpdateExpression"])
 
 
+class AdminDetectLabelsTest(unittest.TestCase):
+    """POST /api/admin/photos/<id>/labels: synchronous processor invoke, nothing stored."""
+
+    PID = "a" * 64
+
+    def setUp(self):
+        for name in ("_ddb", "_lambda", "PROCESSOR_FUNCTION"):
+            self.addCleanup(setattr, handler, name, getattr(handler, name))
+        handler.PROCESSOR_FUNCTION = "ordinary-click-processor"
+        self.table = FakeTable({"pk": "PHOTO", "sk": self.PID, "ready": True, "ext": "webp"})
+        handler._ddb = self.table
+        handler._lambda = MagicMock()
+        self.respond({"labels": ["mountain", "sky"]})
+
+    def respond(self, payload, function_error=None):
+        body = MagicMock()
+        body.read.return_value = json.dumps(payload).encode()
+        resp = {"Payload": body}
+        if function_error:
+            resp["FunctionError"] = function_error
+        handler._lambda.invoke.return_value = resp
+
+    def post(self, pid=None, claims=CLAIMS):
+        resp = handler._route("POST", f"/api/admin/photos/{pid or self.PID}/labels", {}, claims)
+        return resp["statusCode"], json.loads(resp["body"]), resp
+
+    def test_returns_labels_from_the_processor_for_the_thumbnail_and_stores_nothing(self):
+        status, body, resp = self.post()
+        self.assertEqual((status, body), (200, {"labels": ["mountain", "sky"]}))
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        kw = handler._lambda.invoke.call_args.kwargs
+        self.assertEqual(kw["FunctionName"], "ordinary-click-processor")
+        self.assertEqual(json.loads(kw["Payload"]), {"detectLabels": f"thumbs/{self.PID}.webp"})
+        self.assertEqual(self.table.calls, [])
+
+    def test_drops_labels_that_are_not_valid_tag_names(self):
+        self.respond({"labels": ["ok", "", "-bad", 7, "x" * 65]})
+        self.assertEqual(self.post()[1], {"labels": ["ok"]})
+
+    def test_requires_auth(self):
+        self.assertEqual(self.post(claims=None)[0], 401)
+        handler._lambda.invoke.assert_not_called()
+
+    def test_invalid_id_is_400(self):
+        self.assertEqual(self.post(pid="nope")[0], 400)
+        handler._lambda.invoke.assert_not_called()
+
+    def test_missing_photo_is_404_and_unready_is_409(self):
+        self.table.get_item = lambda Key: {}
+        self.assertEqual(self.post()[0], 404)
+        self.table = FakeTable({"pk": "PHOTO", "sk": self.PID})
+        handler._ddb = self.table
+        self.assertEqual(self.post()[0], 409)
+        handler._lambda.invoke.assert_not_called()
+
+    def test_unconfigured_is_503(self):
+        handler.PROCESSOR_FUNCTION = ""
+        self.assertEqual(self.post()[0], 503)
+
+    def test_function_error_and_invoke_failure_are_502(self):
+        self.respond({"errorMessage": "throttled"}, function_error="Unhandled")
+        self.assertEqual(self.post()[:2], (502, {"error": "label detection failed"}))
+        handler._lambda.invoke.side_effect = RuntimeError("timeout")
+        self.assertEqual(self.post()[0], 502)
+
+
 class AdminAiTagsListingTest(unittest.TestCase):
     def setUp(self):
         self._orig_all_photos = handler._all_photos

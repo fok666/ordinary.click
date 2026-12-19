@@ -1148,3 +1148,16 @@ button:disabled {
   font-size: 0.75rem;
   margin: 0.15rem 0;
 }
+
+/* Tag editor: on-demand Rekognition "Enhance" */
+.enhance-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.4rem;
+}
+
+.enhance-note {
+  color: var(--fg-muted);
+  font-size: 0.8rem;
+}

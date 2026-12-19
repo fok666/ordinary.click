@@ -86,29 +86,32 @@ def _rekognition_bytes(thumb_img: Image.Image, thumb_bytes: bytes, fmt: str) -> 
     return jpeg_bytes
 
 
+def _labels(image_bytes: bytes) -> list[str]:
+    """Rekognition DetectLabels as normalized tags; raises on API errors."""
+    resp = _rekognition.detect_labels(
+        Image={"Bytes": image_bytes},
+        MaxLabels=REKOGNITION_MAX_LABELS,
+        MinConfidence=REKOGNITION_MIN_CONFIDENCE,
+    )
+    tags: list[str] = []
+    seen: set[str] = set()
+    for item in resp.get("Labels") or []:
+        norm = _normalize_tag(item.get("Name", ""))
+        if norm and norm not in seen and len(norm) <= 64:
+            seen.add(norm)
+            tags.append(norm)
+            if len(tags) >= REKOGNITION_MAX_LABELS:
+                break
+    LOG.info("Rekognition detected %d labels: %s", len(tags), tags)
+    return tags
+
+
 def _detect_labels(image_bytes: bytes) -> list[str]:
-    """Detect labels via AWS Rekognition. Returns a list of tag strings."""
+    """Upload-time labels: [] when disabled or on any error (never fails processing)."""
     if not REKOGNITION_ENABLED:
         return []
     try:
-        resp = _rekognition.detect_labels(
-            Image={"Bytes": image_bytes},
-            MaxLabels=REKOGNITION_MAX_LABELS,
-            MinConfidence=REKOGNITION_MIN_CONFIDENCE,
-        )
-        labels = resp.get("Labels") or []
-        tags: list[str] = []
-        seen: set[str] = set()
-        for item in labels:
-            raw_name = item.get("Name", "")
-            norm = _normalize_tag(raw_name)
-            if norm and norm not in seen and len(norm) <= 64:
-                seen.add(norm)
-                tags.append(norm)
-                if len(tags) >= REKOGNITION_MAX_LABELS:
-                    break
-        LOG.info("Rekognition detected %d labels: %s", len(tags), tags)
-        return tags
+        return _labels(image_bytes)
     except Exception:
         LOG.warning("Rekognition label detection failed (non-fatal)", exc_info=True)
         return []
@@ -341,7 +344,29 @@ def _process_one(key: str) -> None:
         raise
 
 
+_THUMB_KEY_RE = re.compile(r"^thumbs/[a-f0-9]{64}\.[a-z0-9]{1,5}$")
+
+
+def _labels_for_thumb(key: str) -> dict:
+    """On-demand labels for an existing photo's thumbnail (admin "Enhance").
+
+    Invoked synchronously by the API Lambda; runs even when upload-time
+    tagging is disabled, since the admin asked for it. Errors propagate so
+    the caller sees a FunctionError instead of an empty list.
+    """
+    if not _THUMB_KEY_RE.match(key or ""):
+        raise ValueError("invalid thumbnail key")
+    raw = _s3.get_object(Bucket=BUCKET, Key=key)["Body"].read()
+    with Image.open(io.BytesIO(raw)) as img:
+        img.load()
+        fmt = (img.format or "").upper()
+        data = raw if fmt in _REKOGNITION_FORMATS else _encode(img, "JPEG")[0]
+    return {"labels": _labels(data)}
+
+
 def handler(event: dict, _context) -> dict:
+    if "detectLabels" in event:
+        return _labels_for_thumb(event["detectLabels"])
     records = event.get("Records") or []
     processed = 0
     failures: list[str] = []

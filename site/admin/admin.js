@@ -17,7 +17,7 @@ import {
 import { uploadFile, uploadContentType } from "./upload.js";
 import { createLocationPicker } from "./location-picker.js";
 import { createTagBar } from "./tag-bar.js";
-import { foldTag } from "./tag-rules.js";
+import { foldTag, MAX_TAGS_PER_PHOTO } from "./tag-rules.js";
 import { esc, SESSION_EXPIRED, errorText, isUnauthorized, showBanner, clearBanner, runBusy } from "./feedback.js";
 import { createModal } from "./modal.js";
 import { createUploadBatch } from "./upload-batch.js";
@@ -408,6 +408,47 @@ function approveAiTag(tag) {
   pendingAiTags = pendingAiTags.filter((t) => t !== tag);
 }
 
+// "Enhance": fresh Rekognition labels merged into the unsaved chips (Save keeps them).
+// Matching pending suggestions are dropped, since they are now chips.
+async function enhanceTags() {
+  const photo = editingPhoto;
+  if (!photo) return;
+  clearBanner($("meta-error"));
+  $("meta-enhance-note").textContent = "";
+  let labels = [];
+  const r = await runBusy($("meta-enhance"), "Detecting\u2026", async () => {
+    const res = await fetchAuthed(`/api/admin/photos/${encodeURIComponent(photo.id)}/labels`, jsonRequest("POST", {}));
+    labels = Array.isArray(res?.labels) ? res.labels : [];
+  });
+  if (r.skipped || !metaModal.isOpen || editingPhoto !== photo) return; // closed or switched photo meanwhile
+  if (!r.ok) {
+    if (isUnauthorized(r.error)) expireSession();
+    else showBanner($("meta-error"), `Failed to enhance tags: ${errorText(r.error)}`);
+    return;
+  }
+  const held = new Set([...editingTags].map(foldTag));
+  let added = 0;
+  for (const t of labels) {
+    if (editingTags.size >= MAX_TAGS_PER_PHOTO) break;
+    if (held.has(foldTag(t))) continue;
+    editingTags.add(t);
+    held.add(foldTag(t));
+    added += 1;
+  }
+  const pending = pendingAiTags.filter((t) => !held.has(foldTag(t)));
+  if (pending.length !== pendingAiTags.length) {
+    pendingAiTags = pending;
+    aiTouched = true;
+  }
+  renderChips();
+  renderAiTags();
+  $("meta-enhance-note").textContent = added
+    ? `Added ${added} tag${added === 1 ? "" : "s"} from Rekognition. Save to keep them.`
+    : labels.length
+      ? "Rekognition found nothing new."
+      : "Rekognition found no labels.";
+}
+
 // Handles approve / add-all / dismiss clicks delegated from #meta-ai-tags-section.
 function onAiTagsClick(e) {
   const control = e.target.closest("button");
@@ -581,6 +622,7 @@ function openMetaModal(id, opener) {
   renderChips();
   renderAiTags();
   clearBanner($("meta-error"));
+  $("meta-enhance-note").textContent = "";
   locationPicker.open();
   metaModal.open(opener);
 }
@@ -1436,6 +1478,7 @@ delegate("dashboard-error", {
   "retry-dashboard": () => loadAdminDashboard(),
 });
 $("meta-ai-tags-section").addEventListener("click", onAiTagsClick);
+$("meta-enhance").addEventListener("click", enhanceTags);
 delegate("meta-chips", {
   "remove-tag": (d) => {
     editingTags.delete(d.tag);

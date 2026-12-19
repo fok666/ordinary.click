@@ -85,6 +85,14 @@ data "aws_iam_policy_document" "api_inline" {
     resources = ["${aws_s3_bucket.images.arn}/archives/*"]
   }
 
+  # Admin "Enhance": the processor owns Pillow + Rekognition, so the API asks it for labels.
+  statement {
+    sid       = "InvokeProcessorForLabels"
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [aws_lambda_function.processor.arn]
+  }
+
   statement {
     sid    = "CatalogMetadata"
     effect = "Allow"
@@ -128,15 +136,16 @@ resource "aws_lambda_function" "api" {
 
   environment {
     variables = {
-      IMAGE_BUCKET      = aws_s3_bucket.images.bucket
-      IMAGE_HOST        = "https://${var.domain_name}"
-      SITE_URL          = "https://${var.domain_name}"
-      COGNITO_DOMAIN    = local.cognito_hosted_domain
-      COGNITO_CLIENT_ID = aws_cognito_user_pool_client.site.id
-      COGNITO_REGION    = var.aws_region
-      CATALOG_TABLE     = aws_dynamodb_table.catalog.name
-      PHOTO_TZ          = var.photo_timezone
-      LOG_LEVEL         = "INFO"
+      IMAGE_BUCKET       = aws_s3_bucket.images.bucket
+      IMAGE_HOST         = "https://${var.domain_name}"
+      SITE_URL           = "https://${var.domain_name}"
+      COGNITO_DOMAIN     = local.cognito_hosted_domain
+      COGNITO_CLIENT_ID  = aws_cognito_user_pool_client.site.id
+      COGNITO_REGION     = var.aws_region
+      CATALOG_TABLE      = aws_dynamodb_table.catalog.name
+      PHOTO_TZ           = var.photo_timezone
+      PROCESSOR_FUNCTION = aws_lambda_function.processor.function_name
+      LOG_LEVEL          = "INFO"
     }
   }
 
@@ -205,10 +214,14 @@ resource "aws_iam_role_policy_attachment" "processor_basic_logs" {
 
 data "aws_iam_policy_document" "processor_inline" {
   statement {
-    sid       = "ReadOriginals"
-    effect    = "Allow"
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.images.arn}/originals/*"]
+    sid     = "ReadOriginalsAndThumbs"
+    effect  = "Allow"
+    actions = ["s3:GetObject"]
+    # thumbs/: on-demand Rekognition labels read the stored 400px thumbnail.
+    resources = [
+      "${aws_s3_bucket.images.arn}/originals/*",
+      "${aws_s3_bucket.images.arn}/thumbs/*",
+    ]
   }
 
   statement {
