@@ -257,3 +257,56 @@ export async function runImport(ids, post, { results = [], size = 10, retries = 
   }
   return results;
 }
+
+// Selection of Instagram media ids, kept in the order they were added, independent of the loaded posts.
+export function createIgSelection() {
+  let ids = [];
+  let anchor = null;
+  const add = (mediaId) => {
+    if (!ids.includes(mediaId)) ids.push(mediaId);
+  };
+  const shown = (posts) => ids.filter((id) => posts.some((p) => p.mediaId === id)).length;
+  return {
+    ids: () => [...ids],
+    has: (mediaId) => ids.includes(mediaId),
+    get size() {
+      return ids.length;
+    },
+    get anchor() {
+      return anchor;
+    },
+    toggleAt(posts, index, range) {
+      const post = posts[index];
+      if (!post) return;
+      const a = range && anchor !== null ? posts.findIndex((p) => p.mediaId === anchor) : -1;
+      if (a >= 0) {
+        for (let i = Math.min(a, index); i <= Math.max(a, index); i++) add(posts[i].mediaId);
+        return;
+      }
+      ids = ids.includes(post.mediaId) ? ids.filter((id) => id !== post.mediaId) : [...ids, post.mediaId];
+      anchor = post.mediaId;
+    },
+    selectNew(posts) {
+      for (const p of posts) if (p.state === "new" && p.available === true) add(p.mediaId);
+    },
+    clear() {
+      ids = [];
+      anchor = null;
+    },
+    drop(mediaIds) {
+      ids = ids.filter((id) => !mediaIds.includes(id));
+    },
+    countText(posts) {
+      const m = shown(posts);
+      return m === ids.length ? `${ids.length} selected` : `${ids.length} selected (${m} shown)`;
+    },
+    hiddenCount: (posts) => ids.length - shown(posts),
+  };
+}
+
+// Media ids whose import result is final (imported or already there), in result order.
+export const importDoneIds = (results) =>
+  results.filter((r) => r.status === "imported" || r.status === "already").map((r) => r.mediaId);
+
+// Banner prefix naming the selected posts that are not loaded.
+export const hiddenPrefix = (h) => (h > 0 ? `Included ${h} not shown. ` : "");
