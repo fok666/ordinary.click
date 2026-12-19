@@ -129,7 +129,7 @@ archives/<archiveId>/index.json    # Post index built server-side from the zips
 
 - `GET /api/catalog`, `/api/tags`, `/api/tags/<name>`, `/api/collections`, `/api/collections/<id>`, `/api/geo` — public, 60s CloudFront cache (`categories` accepted as path alias for `tags`)
 - `POST/PUT/DELETE /api/admin/*` (uploads, photos, collections, tags) — Cognito JWT required
-- `POST /api/admin/photos/<id>/labels` — on-demand Rekognition labels for the tag editor's Enhance; the API
+- `POST /api/admin/photos/<id>/labels` — on-demand Rekognition labels for the tag editor's "Tag with AI"; the API
   invokes the processor Lambda synchronously (`{"detectLabels": "thumbs/<id>.<ext>"}`) and returns `{labels}`, storing nothing
 - Instagram archives (admin, JWT, `Cache-Control: no-store`): `POST/GET /api/admin/archives`,
   `POST /api/admin/archives/<id>/zips` (7-day presigned POST), `POST .../zips/<zipId>/complete`,

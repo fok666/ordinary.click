@@ -4356,7 +4356,7 @@ test("admin-enhance #1: Enhance POSTs for labels, merges new ones into the chips
   assert.equal(calls("POST", LABELS_URL).length, 1);
   assert.deepEqual(chipLabels(), ["Nature", "pine", "sky"]);
   assert.deepEqual(aiChipTags(), ["conifer"]);
-  assert.equal(el("meta-enhance-note").textContent, "Added 2 tags from Rekognition. Save to keep them.");
+  assert.equal(el("meta-enhance-note").textContent, "Added 2 AI tags. Save to keep them.");
   assert.equal(photoPuts().length, 0);
   assert.equal(el("meta-enhance").disabled, false);
 
@@ -4372,19 +4372,23 @@ test("admin-enhance #2: nothing new or no labels says so and changes no chips", 
   await openAiModal([], ["nature"], labelsRoute(["Nature"]));
   await clickEnhance();
   assert.deepEqual(chipLabels(), ["nature"]);
-  assert.equal(el("meta-enhance-note").textContent, "Rekognition found nothing new.");
+  assert.equal(el("meta-enhance-note").textContent, "AI found nothing new.");
 
   env.routes = { ...env.routes, ...labelsRoute([]) };
   await clickEnhance();
-  assert.equal(el("meta-enhance-note").textContent, "Rekognition found no labels.");
+  assert.equal(el("meta-enhance-note").textContent, "AI found no labels.");
 });
 
-test("admin-enhance #3: a failed POST banners in the modal; a 401 expires the session", async () => {
+test("admin-enhance #3: failures show beside the button (404 = API not deployed); a 401 expires the session", async () => {
   await openAiModal([], ["nature"], { [`POST ${LABELS_URL}`]: () => jsonResponse({ error: "label detection failed" }, 502, "Bad Gateway") });
   await clickEnhance();
-  assert.equal(el("meta-error").hidden, false);
-  assert.match(el("meta-error").innerHTML, /^Failed to enhance tags: /);
+  assert.match(el("meta-enhance-note").textContent, /^AI tagging failed: /);
+  assert.equal(el("meta-error").hidden, true);
   assert.deepEqual(chipLabels(), ["nature"]);
+
+  await openAiModal([], ["nature"], { [`POST ${LABELS_URL}`]: () => jsonResponse({ error: "not found" }, 404, "Not Found") });
+  await clickEnhance();
+  assert.equal(el("meta-enhance-note").textContent, "AI tagging isn't available on the server yet (the API needs a deploy).");
 
   await openAiModal([], ["nature"], { [`POST ${LABELS_URL}`]: UNAUTH });
   await clickEnhance();

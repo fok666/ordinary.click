@@ -1161,3 +1161,7 @@ button:disabled {
   color: var(--fg-muted);
   font-size: 0.8rem;
 }
+
+.enhance-note.is-error {
+  color: var(--danger);
+}

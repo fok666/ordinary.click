@@ -409,23 +409,31 @@ function approveAiTag(tag) {
   pendingAiTags = pendingAiTags.filter((t) => t !== tag);
 }
 
-// "Enhance": fresh Rekognition labels merged into the unsaved chips (Save keeps them).
+// "Tag with AI": fresh Rekognition labels merged into the unsaved chips (Save keeps them).
 // Matching pending suggestions are dropped, since they are now chips.
 async function enhanceTags() {
   const photo = editingPhoto;
   if (!photo) return;
   const session = metaSession;
+  const note = $("meta-enhance-note");
   clearBanner($("meta-error"));
-  $("meta-enhance-note").textContent = "";
+  note.textContent = "";
+  note.classList?.remove("is-error");
   let labels = [];
-  const r = await runBusy($("meta-enhance"), "Detecting\u2026", async () => {
+  const r = await runBusy($("meta-enhance"), "Tagging\u2026", async () => {
     const res = await fetchAuthed(`/api/admin/photos/${encodeURIComponent(photo.id)}/labels`, jsonRequest("POST", {}));
     labels = Array.isArray(res?.labels) ? res.labels : [];
   });
   if (r.skipped || !metaModal.isOpen || session !== metaSession) return; // closed or reopened meanwhile
   if (!r.ok) {
-    if (isUnauthorized(r.error)) expireSession();
-    else showBanner($("meta-error"), `Failed to enhance tags: ${errorText(r.error)}`);
+    if (isUnauthorized(r.error)) return expireSession();
+    // Shown beside the button, where the admin is looking (the banner sits above the fold).
+    // A 404 means the site was deployed without the API Lambda that serves this route.
+    note.classList?.add("is-error");
+    note.textContent =
+      r.error?.status === 404
+        ? "AI tagging isn't available on the server yet (the API needs a deploy)."
+        : `AI tagging failed: ${errorText(r.error)}`;
     return;
   }
   const held = new Set([...editingTags].map(foldTag));
@@ -444,11 +452,11 @@ async function enhanceTags() {
   }
   renderChips();
   renderAiTags();
-  $("meta-enhance-note").textContent = added
-    ? `Added ${added} tag${added === 1 ? "" : "s"} from Rekognition. Save to keep them.`
+  note.textContent = added
+    ? `Added ${added} AI tag${added === 1 ? "" : "s"}. Save to keep them.`
     : labels.length
-      ? "Rekognition found nothing new."
-      : "Rekognition found no labels.";
+      ? "AI found nothing new."
+      : "AI found no labels.";
 }
 
 // Handles approve / add-all / dismiss clicks delegated from #meta-ai-tags-section.
