@@ -27,6 +27,7 @@ export function createTagBar({
   let photos = [];
   let names = [];
   let colls = [];
+  let collChoice = ""; // the picker's value; only the Add button writes, so arrow keys never move photos
   let armed = [];
   const selection = createSelection();
   let draft = "";
@@ -64,14 +65,18 @@ export function createTagBar({
       .join("");
   }
 
-  // One <select>: choosing a collection moves every selected photo into it (a photo has one collection).
+  // Pick a collection, then Add moves every selected photo into it (a photo has one collection).
   function collectionPickHtml(sel) {
     const all = (cid) => sel.every((p) => (p.collectionId || "") === cid);
-    const opts = colls
-      .map((c) => `<option value="${esc(c.id)}">${esc(c.title)}${all(c.id) ? " \u2713" : ""}</option>`)
-      .join("");
-    const none = sel.some((p) => p.collectionId) ? `<option value="-">Remove from collection</option>` : "";
-    return `<select class="coll-pick" aria-label="Add selected to collection"><option value="">Add to collection\u2026</option>${opts}${none}</select>`;
+    const opt = (value, label) =>
+      `<option value="${esc(value)}"${value === collChoice ? " selected" : ""}>${label}</option>`;
+    const opts = colls.map((c) => opt(c.id, `${esc(c.title)}${all(c.id) ? " \u2713" : ""}`)).join("");
+    const none = sel.some((p) => p.collectionId) ? opt("-", "Remove from collection") : "";
+    return (
+      `<span class="coll-pick-row"><select class="coll-pick" aria-label="Collection for selected photos">` +
+      `${opt("", "Collection\u2026")}${opts}${none}</select>` +
+      `<button type="button" class="ghost sm" data-action="move-to-collection"${collChoice ? "" : " disabled"}>Add</button></span>`
+    );
   }
 
   function render() {
@@ -230,6 +235,11 @@ export function createTagBar({
         const sel = selection.selected(photos);
         if (sel.length && armed.length) runBatch(sel, [...armed], false);
         return;
+      } else if (action === "move-to-collection") {
+        const sel = selection.selected(photos);
+        if (sel.length && collChoice) moveToCollection(sel, collChoice === "-" ? null : collChoice);
+        collChoice = "";
+        return;
       } else if (action === "approve-ai") {
         const list = withAi(selection.selected(photos));
         if (list.length) approve(list);
@@ -259,10 +269,11 @@ export function createTagBar({
 
   bar.addEventListener("change", (e) => {
     const pick = e.target.closest?.(".coll-pick");
-    if (!pick || !pick.value || isBusy()) return;
-    const cid = pick.value === "-" ? null : pick.value;
-    const sel = selection.selected(photos);
-    if (sel.length) moveToCollection(sel, cid);
+    if (!pick) return;
+    collChoice = pick.value;
+    // No re-render: keyboard users keep focus on the select while browsing.
+    const add = bar.querySelector?.('[data-action="move-to-collection"]');
+    if (add) add.disabled = !collChoice;
   });
 
   bar.addEventListener("input", (e) => {
@@ -322,6 +333,7 @@ export function createTagBar({
       gen += 1;
       photos = ps;
       colls = collections;
+      collChoice = "";
       names = paletteNames(photos, catalogTags);
       armed = [];
       selection.clear();
@@ -338,6 +350,7 @@ export function createTagBar({
       gen += 1;
       photos = [];
       colls = [];
+      collChoice = "";
       names = [];
       armed = [];
       selection.clear();

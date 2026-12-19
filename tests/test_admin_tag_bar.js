@@ -699,28 +699,37 @@ const collPick = (value) => {
   return t;
 };
 
+const addBtn = '<button type="button" class="ghost sm" data-action="move-to-collection"';
+const choose = (bar, value) => bar.dispatch("change", { target: collPick(value) });
+const add = (bar) => bar.dispatch("click", { target: actionBtn("move-to-collection") });
+
 test("the collection picker appears only with a selection and collections, escaped, with a check for the shared one", () => {
   const photos = [mk("p1", [], { collectionId: "c2" }), mk("p2", [], { collectionId: "c2" })];
   const { bar, pick } = setup({ photos, collections: COLLS });
   assert.ok(!bar.innerHTML.includes("coll-pick"));
   pick("p1");
   pick("p2");
-  assert.ok(bar.innerHTML.includes('<select class="coll-pick" aria-label="Add selected to collection">'));
+  assert.ok(bar.innerHTML.includes('<select class="coll-pick" aria-label="Collection for selected photos">'));
   assert.ok(bar.innerHTML.includes('<option value="c1">Summer &lt;2024&gt;</option>'));
   assert.ok(bar.innerHTML.includes('<option value="c2">Alps \u2713</option>'));
   assert.ok(bar.innerHTML.includes('<option value="-">Remove from collection</option>'));
+  assert.ok(bar.innerHTML.includes(`${addBtn} disabled>Add</button>`));
 
   const none = setup({ photos: [mk("p1")], collections: [] });
   none.pick("p1");
   assert.ok(!none.bar.innerHTML.includes("coll-pick"));
 });
 
-test("choosing a collection moves only the selected photos not already in it, then calls afterCollectionWrite", async () => {
+test("choosing in the select writes nothing (arrow keys fire change); Add moves only photos not already there", async () => {
   const photos = [mk("p1", [], { collectionId: "c1" }), mk("p2"), mk("p3")];
   const { bar, pick, collSaves, afterCollectionWrite, afterWrite } = setup({ photos, collections: COLLS });
   pick("p1");
   pick("p2");
-  bar.dispatch("change", { target: collPick("c1") });
+  choose(bar, "c2");
+  choose(bar, "c1");
+  await flush();
+  assert.deepEqual(collSaves, []);
+  add(bar);
   await flush();
   assert.deepEqual(collSaves, [["p2", "c1"]]);
   assert.equal(photos[1].collectionId, "c1");
@@ -728,17 +737,20 @@ test("choosing a collection moves only the selected photos not already in it, th
   assert.equal(afterCollectionWrite.calls.length, 1);
   assert.equal(afterWrite.calls.length, 0);
   assert.equal(bar.className, "tag-bar");
+  assert.ok(bar.innerHTML.includes(`${addBtn} disabled>Add</button>`), "choice resets after Add");
 });
 
-test("Remove from collection clears it; the placeholder option does nothing", async () => {
+test("Remove from collection clears it; Add with the placeholder does nothing", async () => {
   const photos = [mk("p1", [], { collectionId: "c1" }), mk("p2")];
   const { bar, pick, collSaves } = setup({ photos, collections: COLLS });
   pick("p1");
   pick("p2");
-  bar.dispatch("change", { target: collPick("") });
+  choose(bar, "");
+  add(bar);
   await flush();
   assert.deepEqual(collSaves, []);
-  bar.dispatch("change", { target: collPick("-") });
+  choose(bar, "-");
+  add(bar);
   await flush();
   assert.deepEqual(collSaves, [["p1", null]]);
   assert.ok(!("collectionId" in photos[0]));
@@ -754,7 +766,8 @@ test("a failed collection PUT reports the error as a collection failure and skip
   });
   pick("p1");
   pick("p2");
-  bar.dispatch("change", { target: collPick("c2") });
+  choose(bar, "c2");
+  add(bar);
   await flush();
   assert.deepEqual(collSaves, [["p1", "c2"]]);
   assert.deepEqual(onError.calls, [[err, "collection"]]);

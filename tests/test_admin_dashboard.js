@@ -4308,9 +4308,12 @@ test("admin-collection-batch: choosing a collection in #tag-bar PUTs collectionI
   clickSelect(ID_1);
   clickSelect(ID_2);
 
-  // WHEN "Trip" is chosen in the bar's collection picker
+  // WHEN "Trip" is chosen in the bar's collection picker and Add is clicked
   const pick = target({ ".coll-pick": "self" }, { value: "trip" });
   el("tag-bar").dispatch("change", { target: pick });
+  await settle();
+  assert.equal(photoPuts().length, 0, "choosing alone writes nothing");
+  el("tag-bar").dispatch("click", { target: actionBtn("move-to-collection") });
   await settle();
 
   // THEN each photo got one PUT carrying only collectionId
