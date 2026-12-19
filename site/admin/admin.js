@@ -225,8 +225,15 @@ function photoCardHtml(p) {
     </div>`;
   }
   const sel = tagBar.isSelected(p.id);
-  return `<div class="photo-card${sel ? " selected" : ""}" data-id="${esc(p.id)}">
+  const armed = Boolean(tagBar.hasArmed?.());
+  const stamped = armed && Boolean(tagBar.isStamped?.(p));
+  const stamping = Boolean(tagBar.isStamping?.(p.id));
+  const stampBtn = armed
+    ? `<button type="button" class="photo-stamp${stamped ? " is-stamped" : ""}" aria-pressed="${stamped}">${stamping ? "Saving\u2026" : stamped ? "\u2713 Stamped" : "+ Stamp"}</button>`
+    : "";
+  return `<div class="photo-card${sel ? " selected" : ""}${stamped ? " stamped" : ""}${stamping ? " stamping" : ""}" data-id="${esc(p.id)}">
       <button type="button" class="photo-select" title="Select (shift-click for a range)" aria-pressed="${sel}">\u2713</button>
+      ${stampBtn}
       <img src="${esc(p.thumb)}" alt="${esc(p.description || p.id)}" loading="lazy" />
       <div class="photo-info">
         <p class="photo-desc">${esc(p.description || "No description")}</p>
@@ -261,6 +268,7 @@ function renderFilterBar(shownCount) {
 function renderPhotos() {
   const shown = visiblePhotos();
   renderFilterBar(shown.length);
+  $("photos-grid").classList?.toggle("stamp-mode", Boolean(tagBar.hasArmed?.()));
   $("photos-grid").innerHTML = shown.length
     ? shown.map(photoCardHtml).join("")
     : activeTagFilter
@@ -301,7 +309,7 @@ const tagBar = tagBarEl
         if (isLoggedIn()) renderPhotos();
       },
     })
-  : { load() {}, reset() {}, isSelected: () => false };
+  : { load() {}, reset() {}, isSelected: () => false, hasArmed: () => false, isStamped: () => false, isStamping: () => false };
 
 function renderCollections() {
   const list = shownCollections();

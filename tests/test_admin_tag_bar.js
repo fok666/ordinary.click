@@ -1,4 +1,4 @@
-// Unit tests for site/admin/tag-bar.js: the #tag-bar controller (palette, selection clicks, painting, + new tag, inline remove).
+// Unit tests for site/admin/tag-bar.js: inverted stamp palette, click-to-stamp queue, bulk actions, + new tag, collapse, inline remove.
 // Run: node --test tests/test_admin_tag_bar.js
 
 import test from "node:test";
@@ -26,6 +26,11 @@ const makeEl = () => ({
   addEventListener(type, fn) {
     (this.listeners[type] ||= []).push(fn);
   },
+  querySelector(sel) {
+    if (sel === ".tag-palette") return this._palette || null;
+    if (sel === ".tag-new") return this._input || null;
+    return null;
+  },
   dispatch(type, extra = {}) {
     const event = {
       type,
@@ -51,6 +56,9 @@ const target = (map) => {
   return t;
 };
 const selectBox = (id) => target({ ".photo-select": "self", ".photo-card": { dataset: { id } } });
+const cardBody = (id) => target({ ".photo-card": { dataset: { id } } });
+const cardAction = (id, action) =>
+  target({ "[data-action]": { dataset: { action } }, ".photo-card": { dataset: { id } } });
 const tileChip = (id, name) =>
   target({ ".tile-tag": { dataset: { name } }, ".photo-card": { dataset: { id } } });
 const tileDel = (id, name) =>
@@ -89,7 +97,7 @@ const mk = (id, categories = [], extra = {}) => ({ id, ready: true, categories, 
 const echo = async (id, categories) => ({ categories });
 
 // Builds bar + grid + recording fakes, creates the controller and loads the photos.
-const setup = ({ photos, catalogTags = [], respond = echo, barHidden } = {}) => {
+const setup = ({ photos, catalogTags = [], respond = echo, barHidden, onError: customOnError } = {}) => {
   const bar = makeEl();
   const grid = makeEl();
   if (barHidden !== undefined) bar.hidden = barHidden;
@@ -100,15 +108,16 @@ const setup = ({ photos, catalogTags = [], respond = echo, barHidden } = {}) => 
     return respond(id, categories, saves.length - 1, defs);
   };
   const afterWrite = recorder();
-  const onError = recorder();
+  const onError = customOnError || recorder();
   const onChange = recorder();
   const tb = createTagBar({ bar, grid, esc, savePhotoTags, afterWrite, onError, onChange });
   tb.load(photos, catalogTags);
   const pick = (id, extra = {}) => grid.dispatch("click", { target: selectBox(id), ...extra });
-  return { bar, grid, tb, saves, defs, afterWrite, onError, onChange, photos, pick };
+  const arm = (name) => bar.dispatch("click", { target: paletteChip(name) });
+  const clickCard = (id) => grid.dispatch("click", { target: cardBody(id) });
+  return { bar, grid, tb, saves, defs, afterWrite, onError, onChange, photos, pick, arm, clickCard };
 };
 
-// respond() that hands out one deferred per PUT.
 const pending = (id, categories, n, defs) => {
   const d = deferred();
   defs[n] = d;
@@ -116,15 +125,15 @@ const pending = (id, categories, n, defs) => {
 };
 
 const chips = (bar) =>
-  [...bar.innerHTML.matchAll(/<button type="button" class="(tag-chip [a-z]+)" data-name="([^"]*)">/g)].map(
-    (m) => ({ cls: m[1], name: m[2] }),
+  [...bar.innerHTML.matchAll(/<button type="button" class="(tag-chip [a-z]+)" data-name="([^"]*)" aria-pressed="(true|false)"/g)].map(
+    (m) => ({ cls: m[1], name: m[2], pressed: m[3] }),
   );
 const chipClass = (bar, name) => chips(bar).find((c) => c.name === name)?.cls ?? null;
 const countText = (bar) => bar.innerHTML.match(/<span class="tag-bar-count">([^<]*)<\/span>/)?.[1] ?? null;
 
-const IDLE = "Select photos, then click a tag to paint it on";
+const IDLE = "Select tags, then click photos to stamp";
 
-test("load shows the bar with a sorted, deduplicated, canonical-spelling palette", () => {
+test("load shows the bar with live sorted, deduplicated, canonical-spelling chips, Hide tags and no idle class", () => {
   const photos = [
     mk("p1", ["nature", "Alpine"], { description: "Pine #sunlight" }),
     mk("p2", ["cafe"]),
@@ -140,17 +149,17 @@ test("load shows the bar with a sorted, deduplicated, canonical-spelling palette
   });
   assert.equal(bar.hidden, false);
   assert.equal(bar.className, "tag-bar");
-  assert.equal(
-    bar.innerHTML,
-    '<div class="tag-bar-head"><span class="tag-bar-count">Select photos, then click a tag to paint it on</span>' +
-      '<button type="button" class="ghost sm" data-action="select-all">Select all</button>' +
-      '<button type="button" class="ghost sm" data-action="clear-selection">Clear</button></div>' +
-      '<div class="tag-palette idle">' +
-      '<button type="button" class="tag-chip off" data-name="Alpine">Alpine</button>' +
-      '<button type="button" class="tag-chip off" data-name="café">café</button>' +
-      '<button type="button" class="tag-chip off" data-name="Nature">Nature</button>' +
-      '<input type="text" class="tag-new" placeholder="+ new tag" aria-label="New tag" value="" /></div>',
-  );
+  assert.ok(!bar.innerHTML.includes("tag-palette idle"));
+  assert.equal(countText(bar), IDLE);
+  assert.deepEqual(chips(bar), [
+    { cls: "tag-chip off", name: "Alpine", pressed: "false" },
+    { cls: "tag-chip off", name: "café", pressed: "false" },
+    { cls: "tag-chip off", name: "Nature", pressed: "false" },
+  ]);
+  assert.ok(bar.innerHTML.includes('data-action="add-new-tag">+ Add</button>'));
+  assert.ok(bar.innerHTML.includes('data-action="toggle-palette" aria-expanded="true">Hide tags</button>'));
+  assert.ok(bar.innerHTML.includes('data-action="select-all">Select all</button>'));
+  assert.ok(!bar.innerHTML.includes('data-action="clear-selection"'));
 });
 
 test("load hides the bar when no photo is ready", () => {
@@ -161,398 +170,387 @@ test("load hides the bar when no photo is ready", () => {
   assert.equal(bar.hidden, true);
 });
 
-test("clicking a .photo-select toggles selection, the count and the idle palette state", () => {
-  const { bar, tb, onChange, pick } = setup({ photos: [mk("p0"), mk("p1")] });
-  const before = onChange.calls.length;
+test("clicking chips arms multiple tags without sending PUTs; clicking a photo stamps all armed tags in one PUT", async () => {
+  const p1 = mk("p1", ["Alpine"]);
+  const p2 = mk("p2", ["Nature"]);
+  const { bar, tb, saves, afterWrite, arm, clickCard } = setup({ photos: [p1, p2] });
 
-  pick("p0");
-  assert.equal(tb.isSelected("p0"), true);
-  assert.ok(bar.innerHTML.includes('<span class="tag-bar-count">1 photo selected</span>'));
-  assert.ok(bar.innerHTML.includes('<div class="tag-palette">'));
-  assert.ok(onChange.calls.length > before);
-
-  pick("p0");
-  assert.equal(tb.isSelected("p0"), false);
-  assert.ok(bar.innerHTML.includes(`<span class="tag-bar-count">${IDLE}</span>`));
-  assert.ok(bar.innerHTML.includes('<div class="tag-palette idle">'));
-});
-
-test("shift-click selects the inclusive range over ready photos only", () => {
-  const photos = [mk("p0"), mk("p1", [], { ready: false }), mk("p2"), mk("p3")];
-  const { bar, tb, pick } = setup({ photos });
-  pick("p0");
-  pick("p3", { shiftKey: true });
-  assert.deepEqual(
-    ["p0", "p1", "p2", "p3"].map((id) => tb.isSelected(id)),
-    [true, false, true, true],
-  );
-  assert.ok(bar.innerHTML.includes('<span class="tag-bar-count">3 photos selected</span>'));
-});
-
-test("Select all, Clear and a later shift-click without an anchor", () => {
-  const photos = [mk("p0"), mk("p1", [], { ready: false }), mk("p2")];
-  const { bar, tb, pick } = setup({ photos });
-
-  bar.dispatch("click", { target: actionBtn("select-all") });
-  assert.deepEqual(
-    ["p0", "p1", "p2"].map((id) => tb.isSelected(id)),
-    [true, false, true],
-  );
-  assert.equal(countText(bar), "2 photos selected");
-
-  bar.dispatch("click", { target: actionBtn("clear-selection") });
-  assert.deepEqual(
-    ["p0", "p1", "p2"].map((id) => tb.isSelected(id)),
-    [false, false, false],
-  );
-  assert.equal(countText(bar), IDLE);
-
-  pick("p2", { shiftKey: true });
-  assert.deepEqual(
-    ["p0", "p1", "p2"].map((id) => tb.isSelected(id)),
-    [false, false, true],
-  );
-  assert.equal(countText(bar), "1 photo selected");
-});
-
-test("chip classes reflect the selection: off, partial and on", () => {
-  const photos = [mk("p1", ["Nature", "Alpine"]), mk("p2", ["nature"]), mk("p3", ["café"])];
-  const { bar, pick } = setup({ photos });
-  pick("p1");
-  pick("p2");
-  assert.deepEqual(chips(bar), [
-    { cls: "tag-chip partial", name: "Alpine" },
-    { cls: "tag-chip off", name: "café" },
-    { cls: "tag-chip on", name: "Nature" },
-  ]);
-  assert.ok(!bar.innerHTML.includes("tag-palette idle"));
-});
-
-test("a chip click with nothing selected sends nothing", async () => {
-  const photos = [mk("p1"), mk("p2", ["Nature"])];
-  const { bar, saves, afterWrite, onError } = setup({
-    photos,
-    catalogTags: [{ name: "Nature", count: 1 }],
-  });
-  bar.dispatch("click", { target: paletteChip("Nature") });
+  arm("Alpine");
+  arm("Nature");
   await flush();
   assert.equal(saves.length, 0);
-  assert.equal(afterWrite.calls.length, 0);
-  assert.equal(onError.calls.length, 0);
+  assert.equal(tb.hasArmed(), true);
+  assert.equal(countText(bar), "2 tags armed — click photos to stamp");
+  assert.equal(chipClass(bar, "Alpine"), "tag-chip on");
+  assert.equal(chipClass(bar, "Nature"), "tag-chip on");
+  assert.ok(bar.innerHTML.includes('data-action="clear-armed">Clear tags</button>'));
+  assert.equal(tb.isStamped(p1), false);
+
+  clickCard("p1");
+  await flush();
+  assert.deepEqual(saves, [{ id: "p1", categories: ["Alpine", "Nature"] }]);
+  assert.equal(tb.isStamped(p1), true);
+  assert.equal(afterWrite.calls.length, 1);
+
+  // Clicking a card that already holds all armed tags removes them in one PUT
+  clickCard("p1");
+  await flush();
+  assert.deepEqual(saves[1], { id: "p1", categories: [] });
+  assert.equal(tb.isStamped(p1), false);
+  assert.equal(afterWrite.calls.length, 2);
 });
 
-test("a partial chip adds the tag only to photos lacking it, goes busy while pending and keeps the selection", async () => {
-  const p1 = mk("p1", ["Nature"]);
-  const p2 = mk("p2", ["Alpine"]);
-  const { bar, tb, saves, defs, afterWrite, onChange } = setup({
-    photos: [p1, p2],
-    respond: pending,
-  });
-  bar.dispatch("click", { target: actionBtn("select-all") });
-
-  bar.dispatch("click", { target: paletteChip("Nature") });
+test("clicking Edit or Delete ([data-action]) on a card does not stamp even when tags are armed", async () => {
+  const { grid, saves, arm } = setup({ photos: [mk("p1", ["Alpine"])] });
+  arm("Alpine");
+  grid.dispatch("click", { target: cardAction("p1", "edit-photo") });
+  grid.dispatch("click", { target: cardAction("p1", "delete-photo") });
   await flush();
-  assert.equal(bar.className, "tag-bar busy");
-  assert.deepEqual(saves, [{ id: "p2", categories: ["Alpine", "Nature"] }]);
+  assert.equal(saves.length, 0);
+});
 
-  const before = onChange.calls.length;
-  defs[0]?.resolve({ id: "p2", categories: ["Alpine", "Nature"] });
+test("rapid clicks on two cards queue sequentially, mark cards stamping, ignore double-click in flight, and call afterWrite once", async () => {
+  const p1 = mk("p1", ["Alpine"]);
+  const p2 = mk("p2", ["Nature"]);
+  const { bar, tb, saves, defs, afterWrite, arm, clickCard } = setup({ photos: [p1, p2], respond: pending });
+  arm("Alpine");
+  arm("Nature");
+
+  clickCard("p1");
+  clickCard("p1"); // ignored while in flight
+  clickCard("p2");
+  await flush();
+
+  assert.equal(bar.className, "tag-bar busy");
+  assert.equal(tb.isStamping("p1"), true);
+  assert.equal(tb.isStamping("p2"), true);
+  assert.deepEqual(saves, [{ id: "p1", categories: ["Alpine", "Nature"] }]);
+
+  defs[0].resolve({ categories: ["Alpine", "Nature"] });
+  await flush();
+  assert.equal(tb.isStamping("p1"), false);
+  assert.equal(tb.isStamping("p2"), true);
+  assert.deepEqual(saves[1], { id: "p2", categories: ["Nature", "Alpine"] });
+
+  defs[1].resolve({ categories: ["Nature", "Alpine"] });
   await flush();
   assert.equal(bar.className, "tag-bar");
-  assert.equal(chipClass(bar, "Nature"), "tag-chip on");
-  assert.equal(tb.isSelected("p1"), true);
-  assert.equal(tb.isSelected("p2"), true);
-  assert.deepEqual(p2.categories, ["Alpine", "Nature"]);
+  assert.equal(tb.isStamping("p2"), false);
   assert.equal(afterWrite.calls.length, 1);
-  assert.ok(onChange.calls.length > before);
 });
 
-test("an on chip removes every fold-equal spelling from each selected photo", async () => {
-  const p1 = mk("p1", ["Nature", "Alpine"]);
-  const p2 = mk("p2", ["nature"]);
-  const { bar, tb, saves, afterWrite } = setup({ photos: [p1, p2] });
-  bar.dispatch("click", { target: actionBtn("select-all") });
-
-  bar.dispatch("click", { target: paletteChip("Nature") });
+test("a photo at the 25-tag cap is skipped on click-to-stamp without busy state or PUT", async () => {
+  const full = Array.from({ length: 25 }, (_, i) => `t${i + 1}`);
+  const { bar, saves, arm, clickCard } = setup({
+    photos: [mk("p1", full), mk("p2", ["Extra"])],
+  });
+  arm("Extra");
+  clickCard("p1");
   await flush();
-  assert.deepEqual(saves, [
-    { id: "p1", categories: ["Alpine"] },
-    { id: "p2", categories: [] },
-  ]);
-  assert.equal(chipClass(bar, "Nature"), "tag-chip off");
-  assert.equal(tb.isSelected("p1"), true);
-  assert.equal(tb.isSelected("p2"), true);
-  assert.equal(afterWrite.calls.length, 1);
+  assert.equal(saves.length, 0);
+  assert.equal(bar.className, "tag-bar");
 });
 
-test("a paint whose first PUT fails hands the error to onError and does not refresh the catalog", async () => {
-  const p1 = mk("p1");
+test("a queued stamp failure stops the queue, reports the error once, refreshes after partial success and keeps armed tags", async () => {
   const err = Object.assign(new Error("500 Internal Server Error"), { status: 500 });
-  const respond = async () => {
+  const respond = async (id) => {
+    if (id === "p1") return { categories: ["Alpine"] };
     throw err;
   };
-  const { bar, saves, onError, afterWrite, pick } = setup({
-    photos: [p1],
-    catalogTags: [{ name: "Nature", count: 0 }],
+  const { tb, saves, onError, afterWrite, arm, clickCard } = setup({
+    photos: [mk("p1"), mk("p2"), mk("p3")],
+    catalogTags: [{ name: "Alpine", count: 0 }],
     respond,
   });
-  pick("p1");
+  arm("Alpine");
 
-  bar.dispatch("click", { target: paletteChip("Nature") });
+  clickCard("p1");
+  clickCard("p2");
+  clickCard("p3");
   await flush();
-  assert.equal(saves.length, 1);
+  await flush();
+
+  assert.deepEqual(saves.map((s) => s.id), ["p1", "p2"]);
+  assert.equal(onError.calls.length, 1);
+  assert.equal(onError.calls[0][0], err);
+  assert.equal(afterWrite.calls.length, 1);
+  assert.equal(tb.hasArmed(), true);
+  assert.equal(tb.isStamping("p3"), false);
+});
+
+test("a failed first stamp reports the error once and skips afterWrite", async () => {
+  const err = new Error("500");
+  const { bar, onError, afterWrite, arm, clickCard } = setup({
+    photos: [mk("p1", ["Alpine"]), mk("p2")],
+    respond: async () => {
+      throw err;
+    },
+  });
+  arm("Alpine");
+  clickCard("p2");
+  await flush();
   assert.deepEqual(onError.calls, [[err]]);
   assert.equal(afterWrite.calls.length, 0);
   assert.equal(bar.className, "tag-bar");
 });
 
-test("a failed PUT stops the paint, reports the error once, still refreshes after a partial success and keeps the selection", async () => {
-  const p1 = mk("p1");
-  const p2 = mk("p2");
-  const p3 = mk("p3");
-  const err = Object.assign(new Error("401 "), { status: 401 });
-  const respond = async (id) => {
-    if (id === "p1") return { categories: ["Nature"] };
-    throw err;
-  };
-  const { bar, tb, saves, onError, afterWrite, pick } = setup({ photos: [p1, p2, p3], respond });
-
-  bar.dispatch("keydown", { key: "Enter", target: tagInput("Nature") });
-  pick("p3");
-  pick("p1");
-  pick("p2");
-
-  bar.dispatch("click", { target: paletteChip("Nature") });
-  await flush();
-  assert.deepEqual(saves, [
-    { id: "p1", categories: ["Nature"] },
-    { id: "p2", categories: ["Nature"] },
-  ]);
-  assert.equal(onError.calls.length, 1);
-  assert.equal(onError.calls[0][0], err);
-  assert.equal(onError.calls[0][0].status, 401);
-  assert.equal(afterWrite.calls.length, 1);
-  assert.equal(bar.className, "tag-bar");
-  assert.deepEqual(
-    ["p1", "p2", "p3"].map((id) => tb.isSelected(id)),
-    [true, true, true],
-  );
-  assert.equal(chipClass(bar, "Nature"), "tag-chip partial");
-});
-
-test("a palette chip click while a paint is in flight starts no second paint", async () => {
-  const { bar, saves, defs, pick } = setup({
-    photos: [mk("p1"), mk("p2", ["Alpine"])],
-    respond: pending,
+test("a 401 reset inside onError prevents repainting over the cleared bar", async () => {
+  let tb;
+  const bar = makeEl();
+  const grid = makeEl();
+  const onChange = recorder();
+  const afterWrite = recorder();
+  const err = Object.assign(new Error("401"), { status: 401 });
+  tb = createTagBar({
+    bar,
+    grid,
+    esc,
+    savePhotoTags: async () => {
+      throw err;
+    },
+    afterWrite,
+    onError: () => tb.reset(),
+    onChange,
   });
-  pick("p1");
-  pick("p2");
+  tb.load([mk("p1", ["Alpine"]), mk("p2")], []);
   bar.dispatch("click", { target: paletteChip("Alpine") });
+  const changesBefore = onChange.calls.length;
+  grid.dispatch("click", { target: cardBody("p2") });
   await flush();
-  assert.equal(bar.className, "tag-bar busy");
-  assert.equal(saves.length, 1);
-
-  bar.dispatch("click", { target: paletteChip("Alpine") });
   await flush();
-  assert.equal(saves.length, 1);
-
-  defs[0]?.resolve({ categories: ["Alpine"] });
-  await flush();
+  assert.equal(bar.hidden, true);
+  assert.equal(bar.innerHTML, "");
+  assert.equal(afterWrite.calls.length, 0);
+  assert.equal(onChange.calls.length, changesBefore + 1); // only the initial queue-start render
 });
 
-test("a .tile-tag-del click while a paint is in flight starts no second paint", async () => {
-  const p1 = mk("p1", ["Nature"]);
-  const p2 = mk("p2", ["Alpine"]);
-  const { bar, grid, saves, defs, pick } = setup({ photos: [p1, p2], respond: pending });
-  pick("p1");
-  pick("p2");
-  bar.dispatch("click", { target: paletteChip("Alpine") });
-  await flush();
-  assert.equal(bar.className, "tag-bar busy");
-  assert.equal(saves.length, 1);
+test("typing in .tag-new live-filters .tag-palette without re-rendering bar.innerHTML", () => {
+  const { bar } = setup({ photos: [mk("p1", ["Alpine", "Nature", "café"])] });
+  const pal = { innerHTML: "" };
+  bar._palette = pal;
+  const before = bar.innerHTML;
 
-  grid.dispatch("click", { target: tileDel("p1", "Nature") });
-  await flush();
-  assert.equal(saves.length, 1);
-  assert.deepEqual(p1.categories, ["Nature"]);
-
-  defs[0]?.resolve({ categories: ["Alpine"] });
-  await flush();
+  bar.dispatch("input", { target: tagInput("ca") });
+  assert.equal(bar.innerHTML, before);
+  assert.ok(pal.innerHTML.includes('data-name="café"'));
+  assert.ok(!pal.innerHTML.includes('data-name="Alpine"'));
+  assert.ok(!pal.innerHTML.includes('data-name="Nature"'));
 });
 
-test("Enter in .tag-new strips the #, paints the new tag on the selection and keeps the new chip last", async () => {
-  const p1 = mk("p1", ["Nature"]);
-  const { bar, saves, afterWrite, pick } = setup({ photos: [p1] });
-  pick("p1");
+test("Enter, comma, and + Add in .tag-new create and arm the tag without sending a PUT", async () => {
+  const { bar, saves, afterWrite, tb } = setup({ photos: [mk("p1", ["Nature"])] });
 
-  const input = tagInput("#sunset");
-  const event = bar.dispatch("keydown", { key: "Enter", target: input });
-  assert.equal(event.defaultPrevented, true);
-  assert.equal(input.value, "");
+  const input1 = tagInput("#sunset");
+  const e1 = bar.dispatch("keydown", { key: "Enter", target: input1 });
+  assert.equal(e1.defaultPrevented, true);
+  assert.equal(input1.value, "");
+  assert.equal(chipClass(bar, "sunset"), "tag-chip on");
+  assert.equal(saves.length, 0);
 
-  await flush();
-  const list = chips(bar);
-  assert.deepEqual(list.at(-1), { cls: "tag-chip on", name: "sunset" });
-  assert.ok(
-    bar.innerHTML.includes('data-name="sunset">sunset</button><input type="text" class="tag-new"'),
-  );
-  assert.deepEqual(saves, [{ id: "p1", categories: ["Nature", "sunset"] }]);
-  assert.equal(afterWrite.calls.length, 1);
-});
+  // Comma reuses fold-equal spelling and arms it without duplicating
+  const input2 = tagInput("nature");
+  bar.dispatch("keydown", { key: ",", target: input2 });
+  assert.equal(input2.value, "");
+  assert.equal(chips(bar).filter((c) => c.name.toLowerCase() === "nature").length, 1);
+  assert.equal(chipClass(bar, "Nature"), "tag-chip on");
+  assert.equal(saves.length, 0);
 
-test("comma in .tag-new reuses the spelling of a fold-equal chip instead of adding a duplicate", async () => {
-  const p1 = mk("p1");
-  const p2 = mk("p2", ["Nature"]);
-  const { bar, saves, pick } = setup({ photos: [p1, p2] });
-  pick("p1");
-
-  const input = tagInput("nature");
-  bar.dispatch("keydown", { key: ",", target: input });
-  assert.equal(input.value, "");
-
-  await flush();
-  assert.deepEqual(
-    chips(bar).filter((c) => c.name.toLowerCase() === "nature"),
-    [{ cls: "tag-chip on", name: "Nature" }],
-  );
-  assert.deepEqual(saves, [{ id: "p1", categories: ["Nature"] }]);
-});
-
-test("a new tag with nothing selected becomes an off chip appended after the sorted ones and sends nothing", async () => {
-  const { bar, saves, afterWrite } = setup({ photos: [mk("p1", ["Zoo"])] });
-
-  const input = tagInput("autumn");
-  bar.dispatch("keydown", { key: "Enter", target: input });
-  assert.equal(input.value, "");
-
-  await flush();
-  assert.deepEqual(chips(bar), [
-    { cls: "tag-chip off", name: "Zoo" },
-    { cls: "tag-chip off", name: "autumn" },
-  ]);
+  // + Add button commits current draft
+  bar.dispatch("input", { target: tagInput("dawn") });
+  const inputRef = { value: "dawn" };
+  bar._input = inputRef;
+  bar.dispatch("click", { target: actionBtn("add-new-tag") });
+  assert.equal(inputRef.value, "");
+  assert.equal(chipClass(bar, "dawn"), "tag-chip on");
+  assert.equal(tb.hasArmed(), true);
   assert.equal(saves.length, 0);
   assert.equal(afterWrite.calls.length, 0);
 });
 
-test("an invalid new tag name keeps the input, adds no chip and sends nothing", async () => {
-  const { bar, saves, pick } = setup({ photos: [mk("p1")] });
-  pick("p1");
-  const chipsBefore = chips(bar).length;
-
+test("an invalid new tag name keeps the input, adds no chip and arms nothing", () => {
+  const { bar, tb } = setup({ photos: [mk("p1")] });
   const bad = tagInput("!!!");
   const tooLong = tagInput("a".repeat(65));
   const e1 = bar.dispatch("keydown", { key: "Enter", target: bad });
   const e2 = bar.dispatch("keydown", { key: "Enter", target: tooLong });
   assert.equal(e1.defaultPrevented, true);
   assert.equal(e2.defaultPrevented, true);
-
-  await flush();
   assert.equal(bad.value, "!!!");
   assert.equal(tooLong.value, "a".repeat(65));
-  assert.equal(chips(bar).length, chipsBefore);
-  assert.equal(saves.length, 0);
+  assert.equal(chips(bar).length, 0);
+  assert.equal(tb.hasArmed(), false);
 });
 
-test("Enter in .tag-new while a paint is in flight keeps the value and adds nothing", async () => {
-  const { bar, saves, defs, pick } = setup({
-    photos: [mk("p1"), mk("p2", ["Alpine"])],
-    respond: pending,
-  });
+test("Hide tags collapses the palette and shows armed tags in .tag-armed-strip where clicking disarms them", () => {
+  const { bar, arm } = setup({ photos: [mk("p1", ["Alpine", "Nature", "City"])] });
+  arm("Alpine");
+  arm("City");
+
+  bar.dispatch("click", { target: actionBtn("toggle-palette") });
+  assert.equal(bar.className, "tag-bar collapsed");
+  assert.ok(bar.innerHTML.includes('aria-expanded="false">Show tags</button>'));
+  assert.ok(!bar.innerHTML.includes("tag-palette-wrap"));
+  assert.ok(bar.innerHTML.includes('class="tag-armed-strip"'));
+  assert.ok(bar.innerHTML.includes('data-name="Alpine"'));
+  assert.ok(bar.innerHTML.includes('data-name="City"'));
+  assert.ok(!bar.innerHTML.includes('data-name="Nature"'));
+
+  // Clicking a chip in the armed strip disarms it
+  arm("Alpine");
+  assert.ok(!bar.innerHTML.includes('data-name="Alpine"'));
+  assert.ok(bar.innerHTML.includes('data-name="City"'));
+
+  // Disarming the last tag hides the strip
+  arm("City");
+  assert.ok(!bar.innerHTML.includes("tag-armed-strip"));
+
+  // Expanding restores palette wrap
+  bar.dispatch("click", { target: actionBtn("toggle-palette") });
+  assert.equal(bar.className, "tag-bar");
+  assert.ok(bar.innerHTML.includes("tag-palette-wrap"));
+});
+
+test("Clear tags disarms every tag while keeping the photo selection", () => {
+  const { bar, tb, arm, pick } = setup({ photos: [mk("p1", ["Alpine"])] });
+  pick("p1");
+  arm("Alpine");
+  assert.equal(countText(bar), "1 tag armed · 1 photo selected");
+
+  bar.dispatch("click", { target: actionBtn("clear-armed") });
+  assert.equal(tb.hasArmed(), false);
+  assert.equal(tb.isSelected("p1"), true);
+  assert.equal(countText(bar), "1 photo selected");
+});
+
+test("Stamp selected and Remove from selected act in batch using one PUT per changed photo", async () => {
+  const p1 = mk("p1", ["Alpine"]);
+  const p2 = mk("p2", ["Nature"]);
+  const { bar, saves, afterWrite, arm, pick } = setup({ photos: [p1, p2] });
   pick("p1");
   pick("p2");
-  bar.dispatch("click", { target: paletteChip("Alpine") });
-  await flush();
-  const classWhilePending = bar.className;
+  arm("Alpine");
+  arm("Nature");
 
-  const input = tagInput("sunset");
-  const event = bar.dispatch("keydown", { key: "Enter", target: input });
-  assert.equal(event.defaultPrevented, true);
-  assert.equal(input.value, "sunset");
-  assert.equal(chipClass(bar, "sunset"), null);
-  assert.equal(saves.length, 1);
-  assert.equal(classWhilePending, "tag-bar busy");
-
-  defs[0]?.resolve({ categories: ["Alpine"] });
+  assert.ok(bar.innerHTML.includes('data-action="stamp-selected">Stamp selected (2)</button>'));
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
   await flush();
+  await flush();
+
+  assert.deepEqual(saves, [
+    { id: "p1", categories: ["Alpine", "Nature"] },
+    { id: "p2", categories: ["Nature", "Alpine"] },
+  ]);
+  assert.equal(afterWrite.calls.length, 1);
+  // Now every selected photo has all armed tags -> button flips to Remove from selected
+  assert.ok(bar.innerHTML.includes('data-action="unstamp-selected">Remove from selected (2)</button>'));
+
+  bar.dispatch("click", { target: actionBtn("unstamp-selected") });
+  await flush();
+  await flush();
+  assert.deepEqual(saves.slice(2), [
+    { id: "p1", categories: [] },
+    { id: "p2", categories: [] },
+  ]);
+  assert.equal(afterWrite.calls.length, 2);
 });
 
-test("typed .tag-new text survives a re-render", () => {
-  const { bar, pick } = setup({ photos: [mk("p0")] });
-  bar.dispatch("input", { target: tagInput("sun") });
+test("clicking a .photo-select toggles selection, shift-click selects range, Select all and Clear selection work", () => {
+  const photos = [mk("p0"), mk("p1", [], { ready: false }), mk("p2"), mk("p3")];
+  const { bar, tb, pick } = setup({ photos });
   pick("p0");
-  assert.ok(
-    bar.innerHTML.includes(
-      '<input type="text" class="tag-new" placeholder="+ new tag" aria-label="New tag" value="sun" />',
-    ),
+  assert.equal(tb.isSelected("p0"), true);
+  assert.equal(countText(bar), "1 photo selected");
+  assert.ok(bar.innerHTML.includes('data-action="clear-selection">Clear selection</button>'));
+
+  pick("p3", { shiftKey: true });
+  assert.deepEqual(
+    ["p0", "p1", "p2", "p3"].map((id) => tb.isSelected(id)),
+    [true, false, true, true],
+  );
+  assert.equal(countText(bar), "3 photos selected");
+
+  bar.dispatch("click", { target: actionBtn("clear-selection") });
+  assert.equal(countText(bar), IDLE);
+
+  bar.dispatch("click", { target: actionBtn("select-all") });
+  assert.deepEqual(
+    ["p0", "p1", "p2", "p3"].map((id) => tb.isSelected(id)),
+    [true, false, true, true],
   );
 });
 
-test("a .tile-tag-del click removes the tag from that photo alone while the selection stays", async () => {
+test("a .tile-tag body click selects tagged photos when idle, and stamps the card when tags are armed", async () => {
+  const photos = [
+    mk("p1", ["Nature"]),
+    mk("p2", ["nature"]),
+    mk("p3", ["Alpine"]),
+  ];
+  const { grid, tb, saves, arm } = setup({ photos });
+  grid.dispatch("click", { target: tileChip("p1", "Nature") });
+  assert.deepEqual(
+    ["p1", "p2", "p3"].map((id) => tb.isSelected(id)),
+    [true, true, false],
+  );
+  assert.equal(saves.length, 0);
+
+  arm("Alpine");
+  grid.dispatch("click", { target: tileChip("p1", "Nature") });
+  await flush();
+  assert.deepEqual(saves, [{ id: "p1", categories: ["Nature", "Alpine"] }]);
+});
+
+test("a .tile-tag-del click removes the tag from that photo alone while selection and armed tags stay", async () => {
   const p1 = mk("p1", ["Nature", "Alpine"]);
   const p2 = mk("p2", ["Nature"]);
-  const { bar, grid, tb, saves, defs, afterWrite, pick } = setup({
+  const { bar, grid, tb, saves, defs, afterWrite, pick, arm } = setup({
     photos: [p1, p2],
     respond: pending,
   });
   pick("p2");
+  arm("Alpine");
 
   grid.dispatch("click", { target: tileDel("p1", "Nature") });
   await flush();
   assert.equal(bar.className, "tag-bar busy");
   assert.deepEqual(saves, [{ id: "p1", categories: ["Alpine"] }]);
 
-  defs[0]?.resolve({ categories: ["Alpine"] });
+  // Palette click while busy is ignored
+  arm("Nature");
+  assert.equal(saves.length, 1);
+
+  defs[0].resolve({ categories: ["Alpine"] });
   await flush();
   assert.equal(bar.className, "tag-bar");
   assert.deepEqual(p1.categories, ["Alpine"]);
-  assert.equal(tb.isSelected("p1"), false);
   assert.equal(tb.isSelected("p2"), true);
+  assert.equal(tb.hasArmed(), true);
   assert.equal(afterWrite.calls.length, 1);
-});
-
-test("a .tile-tag body click adds every ready photo with a fold-equal tag to the selection", async () => {
-  const photos = [
-    mk("p1", ["Nature"]),
-    mk("p2", ["nature"]),
-    mk("p3", ["Alpine"]),
-    mk("p4", ["Nature"], { ready: false }),
-  ];
-  const { bar, grid, tb, saves, pick } = setup({ photos });
-  pick("p3");
-
-  grid.dispatch("click", { target: tileChip("p1", "Nature") });
-  await flush();
-  assert.deepEqual(
-    ["p1", "p2", "p3", "p4"].map((id) => tb.isSelected(id)),
-    [true, true, true, false],
-  );
-  assert.equal(countText(bar), "3 photos selected");
-  assert.equal(saves.length, 0);
 });
 
 test("tag names are escaped in chip text and data-name", () => {
   const { bar } = setup({ photos: [mk("p1", ['<b>"x"</b>'])] });
   assert.ok(
     bar.innerHTML.includes(
-      '<button type="button" class="tag-chip off" data-name="&lt;b&gt;&quot;x&quot;&lt;/b&gt;">&lt;b&gt;&quot;x&quot;&lt;/b&gt;</button>',
+      '<button type="button" class="tag-chip off" data-name="&lt;b&gt;&quot;x&quot;&lt;/b&gt;" aria-pressed="false">&lt;b&gt;&quot;x&quot;&lt;/b&gt;</button>',
     ),
   );
   assert.ok(!bar.innerHTML.includes("<b>"));
 });
 
-test("reset hides and empties the bar and forgets the selection", () => {
-  const { bar, tb, pick } = setup({ photos: [mk("p0")], barHidden: false });
+test("reset hides and empties the bar and forgets armed tags and selection", () => {
+  const { bar, tb, pick, arm } = setup({ photos: [mk("p0", ["Alpine"])], barHidden: false });
   pick("p0");
+  arm("Alpine");
 
   tb.reset();
   assert.equal(bar.hidden, true);
   assert.equal(bar.innerHTML, "");
   assert.equal(tb.isSelected("p0"), false);
+  assert.equal(tb.hasArmed(), false);
 });
 
 // --- Bulk approve of AI tag suggestions ---------------------------------------------------------
 
-// Like setup(), plus the approve PUT and the post-approve reload.
 const setupApprove = ({ photos, approve, afterApprove = recorder() }) => {
   const bar = makeEl();
   const grid = makeEl();
