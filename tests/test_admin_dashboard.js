@@ -4294,3 +4294,41 @@ test("admin-tag-autocomplete: the shared datalist lists every catalog tag, escap
   assert.match(options, /<option value="a&quot;&lt;b&gt;"><\/option>/);
   assert.equal(options.match(/<option /g).length, 2);
 });
+
+test("admin-collection-batch: choosing a collection in #tag-bar PUTs collectionId for the selection, refreshes counts and labels the tiles", async () => {
+  // GIVEN two photos, one collection with no members, then a catalog that reports both
+  const server = makeServer({ photos: [photo(ID_1), photo(ID_2)] });
+  let n = 0;
+  await bootSignedIn(server, {
+    [`GET ${CATALOG_URL}`]: () =>
+      jsonResponse({ tags: [], collections: [{ id: "trip", title: "Trip <1>", count: n++ === 0 ? 0 : 2 }] }),
+    [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ id: ID_1, collectionId: "trip" }),
+    [`PUT /api/admin/photos/${ID_2}`]: () => jsonResponse({ id: ID_2, collectionId: "trip" }),
+  });
+  clickSelect(ID_1);
+  clickSelect(ID_2);
+
+  // WHEN "Trip" is chosen in the bar's collection picker and Add is clicked
+  const pick = target({ ".coll-pick": "self" }, { value: "trip" });
+  el("tag-bar").dispatch("change", { target: pick });
+  await settle();
+  assert.equal(photoPuts().length, 0, "choosing alone writes nothing");
+  el("tag-bar").dispatch("click", { target: actionBtn("move-to-collection") });
+  await settle();
+
+  // THEN each photo got one PUT carrying only collectionId
+  for (const id of [ID_1, ID_2]) {
+    const puts = calls("PUT", `/api/admin/photos/${id}`);
+    assert.equal(puts.length, 1);
+    assert.deepEqual(JSON.parse(puts[0].init.body), { collectionId: "trip" });
+  }
+  // AND photos were not re-fetched, the catalog was, and the list shows the new count
+  assert.equal(calls("GET", "/api/admin/photos").length, 1);
+  assert.equal(calls("GET", CATALOG_URL).length, 2);
+  assert.ok(el("collections-list").innerHTML.includes("(2 photos)"));
+  // AND both tiles stay selected and name their collection, escaped
+  for (const id of [ID_1, ID_2]) {
+    assert.ok(cardOf(id).html.startsWith('<div class="photo-card selected'));
+    assert.ok(cardOf(id).html.includes('<p class="tile-collection">in Trip &lt;1&gt;</p>'));
+  }
+});

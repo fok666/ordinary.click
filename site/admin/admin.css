@@ -1125,3 +1125,26 @@ button:disabled {
 .undo-toast button {
   flex: none;
 }
+
+/* Batch "Add to collection" picker and the tile's collection label */
+.coll-pick-row {
+  display: inline-flex;
+  gap: 0.25rem;
+}
+
+.coll-pick {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  padding: 0.2rem 0.4rem;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 0.8rem;
+  max-width: 14rem;
+}
+
+.tile-collection {
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  margin: 0.15rem 0;
+}
