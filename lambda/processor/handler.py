@@ -62,6 +62,8 @@ _FORMAT_MAP = {
     "WEBP": ("WEBP", "image/webp", {"quality": JPEG_QUALITY, "method": 6}),
     "GIF":  ("GIF",  "image/gif",  {}),
 }
+# Formats accepted directly by Rekognition DetectLabels (Image.Bytes <= 5 MiB).
+_REKOGNITION_FORMATS = frozenset({"JPEG", "PNG"})
 
 _region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "eu-west-1"
 _s3 = boto3.client("s3", region_name=_region)
@@ -74,6 +76,14 @@ def _normalize_tag(label: str) -> str:
     cleaned = label.strip().lower().replace(" ", "-")
     cleaned = re.sub(r"[^\w-]", "", cleaned, flags=re.UNICODE)
     return cleaned.strip("-_")
+
+
+def _rekognition_bytes(thumb_img: Image.Image, thumb_bytes: bytes, fmt: str) -> bytes:
+    """Return Rekognition-compatible bytes (JPEG or PNG) from the 400px thumbnail."""
+    if fmt in _REKOGNITION_FORMATS:
+        return thumb_bytes
+    jpeg_bytes, _ = _encode(thumb_img, "JPEG")
+    return jpeg_bytes
 
 
 def _detect_labels(image_bytes: bytes) -> list[str]:
@@ -324,7 +334,7 @@ def _process_one(key: str) -> None:
 
         LOG.info("done %s display=%dB thumb=%dB", rel, len(display_bytes), len(thumb_bytes))
 
-        ai_tags = _detect_labels(display_bytes)
+        ai_tags = _detect_labels(_rekognition_bytes(thumb_img, thumb_bytes, fmt)) if REKOGNITION_ENABLED else []
         _mark_ready(photo_id, ext, width, height, gps, ai_tags=ai_tags, taken_at=taken_at)
     except Exception as err:
         _mark_failed(photo_id, str(err))

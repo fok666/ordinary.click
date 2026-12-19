@@ -450,5 +450,80 @@ class TestMarkReadyTakenAt(unittest.TestCase):
         self.assertEqual(mock_mark_ready.call_args.kwargs["taken_at"], "2021-07-08T09:10")
 
 
+class TestRekognitionThumbnailPayload(unittest.TestCase):
+    """Rekognition reuses the 400px thumbnail for JPEG/PNG and converts other formats to JPEG."""
+
+    def _encode_source(self, fmt: str, size=(1200, 800), mode="RGB") -> bytes:
+        img = Image.new(mode, size, color=(80, 140, 200) if mode == "RGB" else (80, 140, 200, 200))
+        if fmt == "GIF":
+            img = img.convert("P")
+        out = io.BytesIO()
+        img.save(out, format=fmt)
+        return out.getvalue()
+
+    def _run_process(self, fmt: str, ext: str, mode="RGB", enabled=True):
+        raw = self._encode_source(fmt, mode=mode)
+        photo_id = "d" * 64
+        with (
+            patch.object(handler, "REKOGNITION_ENABLED", enabled),
+            patch.object(handler, "_s3") as mock_s3,
+            patch.object(handler, "_rekognition") as mock_rek,
+            patch.object(handler, "_mark_ready") as mock_ready,
+        ):
+            mock_s3.get_object.return_value = {"Body": io.BytesIO(raw)}
+            mock_rek.detect_labels.return_value = {"Labels": [{"Name": "Sky", "Confidence": 95.0}]}
+            handler._process_one(f"originals/{photo_id}.{ext}")
+            puts = {c.kwargs["Key"]: c.kwargs["Body"] for c in mock_s3.put_object.call_args_list}
+            return puts, mock_rek, mock_ready
+
+    def test_jpeg_reuses_400px_thumb_bytes_directly(self):
+        puts, mock_rek, mock_ready = self._run_process("JPEG", "jpg")
+        sent = mock_rek.detect_labels.call_args.kwargs["Image"]["Bytes"]
+        thumb = puts[f"thumbs/{'d' * 64}.jpg"]
+        display = puts[f"display/{'d' * 64}.jpg"]
+        self.assertEqual(sent, thumb)
+        self.assertNotEqual(sent, display)
+        with Image.open(io.BytesIO(sent)) as decoded:
+            self.assertEqual(decoded.format, "JPEG")
+            self.assertLessEqual(max(decoded.size), handler.THUMB_MAX)
+        self.assertEqual(mock_ready.call_args.kwargs["ai_tags"], ["sky"])
+
+    def test_png_reuses_400px_thumb_bytes_directly(self):
+        puts, mock_rek, _ = self._run_process("PNG", "png", mode="RGBA")
+        sent = mock_rek.detect_labels.call_args.kwargs["Image"]["Bytes"]
+        thumb = puts[f"thumbs/{'d' * 64}.png"]
+        self.assertEqual(sent, thumb)
+        self.assertTrue(sent.startswith(b"\x89PNG\r\n\x1a\n"))
+
+    def test_webp_converts_400px_thumb_to_jpeg_for_rekognition(self):
+        puts, mock_rek, mock_ready = self._run_process("WEBP", "webp")
+        sent = mock_rek.detect_labels.call_args.kwargs["Image"]["Bytes"]
+        thumb = puts[f"thumbs/{'d' * 64}.webp"]
+        self.assertTrue(thumb.startswith(b"RIFF"))
+        self.assertTrue(sent.startswith(b"\xff\xd8"))
+        with Image.open(io.BytesIO(sent)) as decoded:
+            self.assertEqual(decoded.format, "JPEG")
+            self.assertLessEqual(max(decoded.size), handler.THUMB_MAX)
+        self.assertEqual(mock_ready.call_args.kwargs["ai_tags"], ["sky"])
+
+    def test_gif_converts_400px_thumb_to_jpeg_for_rekognition(self):
+        puts, mock_rek, _ = self._run_process("GIF", "gif")
+        sent = mock_rek.detect_labels.call_args.kwargs["Image"]["Bytes"]
+        thumb = puts[f"thumbs/{'d' * 64}.gif"]
+        self.assertTrue(thumb.startswith(b"GIF"))
+        self.assertTrue(sent.startswith(b"\xff\xd8"))
+        with Image.open(io.BytesIO(sent)) as decoded:
+            self.assertEqual(decoded.format, "JPEG")
+            self.assertEqual(decoded.mode, "RGB")
+            self.assertLessEqual(max(decoded.size), handler.THUMB_MAX)
+
+    def test_disabled_skips_rekognition_and_conversion(self):
+        with patch.object(handler, "_rekognition_bytes", wraps=handler._rekognition_bytes) as spy:
+            _, mock_rek, mock_ready = self._run_process("WEBP", "webp", enabled=False)
+            spy.assert_not_called()
+            mock_rek.detect_labels.assert_not_called()
+            self.assertEqual(mock_ready.call_args.kwargs["ai_tags"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
