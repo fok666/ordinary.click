@@ -4734,3 +4734,25 @@ test("admin-batch-tagging #16: a reload while a delete's undo window is open kee
   assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
   assert.equal(calls("DELETE", `/api/admin/photos/${ID_2}`).length, 0);
 });
+
+test("admin-stamp-stale-tags #1: filter on #X, unstamp the only photo, its card leaves the grid and the empty note shows", async () => {
+  // GIVEN ID_1 stored under Nature (the API's effective tags carry it too) and the grid filtered on #Nature
+  const server = makeServer({
+    photos: [photo(ID_1, { categories: ["Nature"], tags: ["Nature"] })],
+    tags: [{ name: "Nature", count: 1 }],
+  });
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ categories: [], tags: [] }),
+  });
+  const badge = { textContent: "#Nature (1)", dataset: {}, closest: (sel) => (sel === ".tag-badge" ? badge : null) };
+  el("tags-list").dispatch("click", { target: badge });
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
+
+  // WHEN the Nature tile tag is removed from ID_1 and the dashboard settles
+  el("photos-grid").dispatch("click", { target: tileTagDel(ID_1, "Nature") });
+  await settle();
+
+  // THEN the card is gone from the filtered grid and the empty note names the tag
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 0);
+  assert.match(el("photos-grid").innerHTML, /No photos tagged #Nature\./);
+});
