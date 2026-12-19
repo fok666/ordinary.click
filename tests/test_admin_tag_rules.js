@@ -9,7 +9,9 @@ import {
   foldTag,
   normalizeTagName,
   paletteNames,
-  chipState,
+  hasTag,
+  hasAllTags,
+  nextCategoriesForStamp,
   nextCategories,
   countLabel,
 } from "../site/admin/tag-rules.js";
@@ -71,15 +73,36 @@ test("paletteNames sorts by lowercased code-unit order, not locale order", () =>
   assert.deepEqual(paletteNames(photos, catalog), ["alpen", "Zoo", "ägyptischekunst"]);
 });
 
-test("chipState is on, partial or off by how many selected photos hold the tag", () => {
-  const selected = [photo("p1", ["Nature", "Alpine"]), photo("p2", ["nature"])];
-  assert.equal(chipState(selected, "Nature"), "on");
-  assert.equal(chipState(selected, "Alpine"), "partial");
-  assert.equal(chipState(selected, "café"), "off");
+test("hasTag and hasAllTags match fold-insensitively", () => {
+  assert.equal(hasTag(["Nature", "café"], "cafe"), true);
+  assert.equal(hasTag(["Nature"], "Alpine"), false);
+  assert.equal(hasAllTags(["Nature", "café", "Alpine"], ["nature", "Cafe"]), true);
+  assert.equal(hasAllTags(["Nature"], ["Nature", "Alpine"]), false);
+  assert.equal(hasAllTags(["Nature"], []), false);
+  assert.equal(hasAllTags(null, ["Nature"]), false);
 });
 
-test("chipState is off for an empty selection", () => {
-  assert.equal(chipState([], "Nature"), "off");
+test("nextCategoriesForStamp adds multiple tags deduped, respects the 25-tag cap, and removes fold-equal spellings", () => {
+  const base = ["Alpine"];
+  const added = nextCategoriesForStamp(base, ["Nature", "alpine", "nature", "City"], true);
+  assert.deepEqual(added, ["Alpine", "Nature", "City"]);
+  assert.deepEqual(base, ["Alpine"]);
+
+  assert.equal(nextCategoriesForStamp(["Nature", "Alpine"], ["nature", "ALPINE"], true), null);
+  assert.equal(nextCategoriesForStamp(["Nature"], [], true), null);
+
+  // Partial fill up to MAX_TAGS_PER_PHOTO
+  const twentyFour = Array.from({ length: 24 }, (_, i) => `t${String(i + 1).padStart(2, "0")}`);
+  const filled = nextCategoriesForStamp(twentyFour, ["One", "Two"], true);
+  assert.equal(filled.length, 25);
+  assert.equal(filled[24], "One");
+  assert.equal(nextCategoriesForStamp(filled, ["Two", "Three"], true), null);
+
+  // Remove multiple fold-equal spellings without mutating input
+  const mixed = ["Nature", "nature", "Alpine", "café"];
+  assert.deepEqual(nextCategoriesForStamp(mixed, ["NATURE", "cafe"], false), ["Alpine"]);
+  assert.deepEqual(mixed, ["Nature", "nature", "Alpine", "café"]);
+  assert.equal(nextCategoriesForStamp(["Alpine"], ["Nature", "City"], false), null);
 });
 
 test("nextCategories appends on add and removes every fold-equal spelling on remove, without mutating input", () => {
@@ -121,8 +144,13 @@ test("nextCategories still adds to a photo one tag below the 25-tag cap", () => 
   assert.equal(almost.length, 24);
 });
 
-test("countLabel describes the selection size", () => {
-  assert.equal(countLabel(0), "Select photos, then click a tag to paint it on");
-  assert.equal(countLabel(1), "1 photo selected");
-  assert.equal(countLabel(3), "3 photos selected");
+test("countLabel describes armed tags and selection size", () => {
+  assert.equal(countLabel(0), "Select tags, then click photos to stamp");
+  assert.equal(countLabel(0, 0), "Select tags, then click photos to stamp");
+  assert.equal(countLabel(1, 0), "1 tag armed — click photos to stamp");
+  assert.equal(countLabel(3, 0), "3 tags armed — click photos to stamp");
+  assert.equal(countLabel(0, 1), "1 photo selected");
+  assert.equal(countLabel(0, 3), "3 photos selected");
+  assert.equal(countLabel(1, 1), "1 tag armed · 1 photo selected");
+  assert.equal(countLabel(2, 3), "2 tags armed · 3 photos selected");
 });

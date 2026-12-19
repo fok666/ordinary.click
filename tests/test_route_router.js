@@ -33,6 +33,7 @@ test("routeClaims: paths owned by the existing ladder are not claimed; '/spatial
   const owned = [
     "/recent",
     "/latest",
+    "/cloud",
     "/index",
     "/tags",
     "/categories",

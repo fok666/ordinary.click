@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { paintTag } from "../site/admin/tag-paint.js";
+import { paintTag, stampTags } from "../site/admin/tag-paint.js";
 
 const flush = () => new Promise((r) => setImmediate(r));
 
@@ -134,4 +134,44 @@ test("a photo at the 25-tag cap is skipped on add without a request", async () =
   assert.equal(p1.categories[24], "Zebra");
   assert.deepEqual(p2.categories, ["apple"]);
   assert.deepEqual(result, { changed: 0, error: null });
+});
+
+test("stampTags adds multiple tags in a single PUT per changed photo and skips fully tagged photos", async () => {
+  const p1 = { id: "1", categories: ["Nature", "Alpine", "City"] };
+  const p2 = { id: "2", categories: ["Nature"] };
+  const p3 = { id: "3", categories: [] };
+  const { save, calls } = makeSave(async (id, categories) => ({ categories }));
+
+  const result = await stampTags({ photos: [p1, p2, p3], names: ["nature", "Alpine", "city"], add: true, save });
+
+  assert.deepEqual(calls, [
+    { id: "2", categories: ["Nature", "Alpine", "city"] },
+    { id: "3", categories: ["nature", "Alpine", "city"] },
+  ]);
+  assert.deepEqual(p1.categories, ["Nature", "Alpine", "City"]);
+  assert.deepEqual(p2.categories, ["Nature", "Alpine", "city"]);
+  assert.deepEqual(p3.categories, ["nature", "Alpine", "city"]);
+  assert.deepEqual(result, { changed: 2, error: null });
+});
+
+test("stampTags removes multiple tags in one PUT per photo and stops on the first error", async () => {
+  const p1 = { id: "1", categories: ["Nature", "Alpine", "City"] };
+  const p2 = { id: "2", categories: ["Nature", "City"] };
+  const p3 = { id: "3", categories: ["Alpine"] };
+  const err = new Error("boom");
+  const { save, calls } = makeSave(async (id, categories) => {
+    if (id === "2") throw err;
+    return { categories };
+  });
+
+  const result = await stampTags({ photos: [p1, p2, p3], names: ["nature", "city"], add: false, save });
+
+  assert.deepEqual(calls, [
+    { id: "1", categories: ["Alpine"] },
+    { id: "2", categories: [] },
+  ]);
+  assert.deepEqual(p1.categories, ["Alpine"]);
+  assert.deepEqual(p2.categories, ["Nature", "City"]);
+  assert.equal(result.changed, 1);
+  assert.equal(result.error, err);
 });

@@ -35,30 +35,46 @@ export function paletteNames(photos, catalogTags) {
     });
 }
 
-const hasTag = (categories, name) => {
+export const hasTag = (categories, name) => {
   const f = foldTag(name);
   return categories.some((c) => foldTag(c) === f);
 };
 
-export function chipState(selectedPhotos, name) {
-  const n = selectedPhotos.filter((p) => hasTag(p.categories || [], name)).length;
-  if (n === 0) return "off";
-  return n === selectedPhotos.length ? "on" : "partial";
+export function hasAllTags(categories, names) {
+  return Array.isArray(names) && names.length > 0 && names.every((n) => hasTag(categories || [], n));
+}
+
+export function nextCategoriesForStamp(categories, names, add) {
+  if (!Array.isArray(names) || !names.length) return null;
+  const list = categories || [];
+  if (add) {
+    const seen = new Set(list.map(foldTag));
+    const out = [...list];
+    for (const name of names) {
+      if (out.length >= MAX_TAGS_PER_PHOTO) break;
+      const k = foldTag(name);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(name);
+    }
+    return out.length === list.length ? null : out;
+  }
+  const drop = new Set(names.map(foldTag));
+  const out = list.filter((c) => !drop.has(foldTag(c)));
+  return out.length === list.length ? null : out;
 }
 
 export function nextCategories(categories, name, add) {
-  const has = hasTag(categories, name);
-  if (add) {
-    return has || categories.length >= MAX_TAGS_PER_PHOTO
-      ? null
-      : [...categories, name];
-  }
-  if (!has) return null;
-  const f = foldTag(name);
-  return categories.filter((c) => foldTag(c) !== f);
+  return nextCategoriesForStamp(categories, [name], add);
 }
 
-export function countLabel(n) {
-  if (n === 0) return "Select photos, then click a tag to paint it on";
-  return n === 1 ? "1 photo selected" : `${n} photos selected`;
+export function countLabel(armedCount, selectedCount = 0) {
+  const a = armedCount || 0;
+  const s = selectedCount || 0;
+  const tagsText = `${a} ${a === 1 ? "tag" : "tags"} armed`;
+  const photosText = `${s} ${s === 1 ? "photo" : "photos"} selected`;
+  if (a === 0 && s === 0) return "Select tags, then click photos to stamp";
+  if (a > 0 && s === 0) return `${tagsText} — click photos to stamp`;
+  if (a === 0 && s > 0) return photosText;
+  return `${tagsText} · ${photosText}`;
 }

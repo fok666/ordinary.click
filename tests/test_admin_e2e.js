@@ -886,6 +886,14 @@ function clickChip(name) {
   els["tag-bar"].dispatch("click", { target: gridTarget({ ".tag-chip": { dataset: { name } } }) });
 }
 
+function clickCard(id) {
+  els["photos-grid"].dispatch("click", { target: gridTarget({ ".photo-card": { dataset: { id } } }) });
+}
+
+function clickBarAction(action) {
+  els["tag-bar"].dispatch("click", { target: gridTarget({ "[data-action]": { dataset: { action } } }) });
+}
+
 function cardHtml(id) {
   const html = els["photos-grid"].innerHTML;
   const start = html.indexOf(`data-id="${id}"`);
@@ -894,21 +902,21 @@ function cardHtml(id) {
   return html.slice(start, next < 0 ? undefined : next);
 }
 
-test("admin-batch-tagging-e2e #1: painting a tag on two selected photos PUTs only the photo that changes", async () => {
-  // GIVEN the dev server and a signed-in admin.js with mock_photo_1 and mock_photo_2 selected
+test("admin-batch-tagging-e2e #1: arming two tags and clicking a photo stamps both in one PUT; Stamp selected handles the batch", async () => {
+  // GIVEN the dev server and a signed-in admin.js with "nature" and "forest" armed
   await signIn();
   assert.equal(els["tag-bar"].hidden, false);
-  selectPhoto("mock_photo_1");
-  selectPhoto("mock_photo_2");
-  assert.match(els["tag-bar"].innerHTML, /2 photos selected/);
-
-  // WHEN the "nature" chip is clicked and the tag list refresh settles
   clickChip("nature");
+  clickChip("forest");
+  assert.match(els["tag-bar"].innerHTML, /2 tags armed — click photos to stamp/);
+
+  // WHEN mock_photo_2 is clicked directly
+  clickCard("mock_photo_2");
   await eventually(() => assert.match(els["tags-list"].innerHTML, /#nature \(3\)/), "refreshed tags list");
 
-  // THEN mock_photo_2 gained the tag with every other field untouched and mock_photo_1 was not written
+  // THEN mock_photo_2 gained both tags in one PUT with every other field untouched, and mock_photo_1 was untouched
   const two = await adminPhoto("mock_photo_2");
-  assert.deepEqual(two.categories, ["architecture", "street", "nature"]);
+  assert.deepEqual(two.categories, ["architecture", "street", "nature", "forest"]);
   assert.equal(two.description, "Geometric facade on a cloudy afternoon. #brutalist");
   assert.equal(two.collectionId, "c_travel");
   assert.equal(two.latitude, 47.3686);
@@ -917,6 +925,17 @@ test("admin-batch-tagging-e2e #1: painting a tag on two selected photos PUTs onl
   const one = await adminPhoto("mock_photo_1");
   assert.deepEqual(one.categories, ["nature", "forest"]);
   assert.equal(one.updatedAt, 1710000000);
+  assert.deepEqual(alerts, []);
+
+  // AND Stamp selected still batch-stamps selected photos
+  selectPhoto("mock_photo_1");
+  selectPhoto("mock_photo_3");
+  assert.match(els["tag-bar"].innerHTML, /Stamp selected \(2\)/);
+  clickBarAction("stamp-selected");
+  await eventually(() => assert.match(els["tags-list"].innerHTML, /#forest \(3\)/), "batch refreshed tags list");
+  const three = await adminPhoto("mock_photo_3");
+  assert.ok(three.categories.includes("nature"));
+  assert.ok(three.categories.includes("forest"));
   assert.deepEqual(alerts, []);
 });
 

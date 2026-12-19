@@ -394,17 +394,28 @@ test("admin-batch-tagging #12: admin.css styles the tag bar, selection and tile 
   assert.ok(busy, ".tag-bar.busy rule exists");
   assert.match(busy.body, /(^|[;\s])pointer-events:\s*none\s*;?/);
 
-  // AND the selection and tile tag rules exist
-  for (const sel of [".photo-select", ".photo-card.selected", ".tile-tags", ".tile-tag-del", ".tag-chip.on", ".tag-chip.partial"]) {
+  // AND the selection, stamp and tile tag rules exist
+  for (const sel of [".photo-select", ".photo-card.selected", ".photo-card.stamped", ".photo-stamp", ".tile-tags", ".tile-tag-del", ".tag-chip.on"]) {
     assert.ok(rule(sel), `${sel} rule exists`);
   }
 
+  // AND mobile rules unstick the header and cap the tag bar and palette height
+  const mobile = /@media\s*\(max-width:\s*640px\)\s*\{([\s\S]*?)\n\}/.exec(css);
+  assert.ok(mobile, "@media (max-width: 640px) block exists");
+  const mobileRules = [...mobile[1].replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: m[1].trim(), body: m[2] }));
+  const mRule = (sel) => mobileRules.find((r) => r.sel.split(",").map((s) => s.trim()).includes(sel));
+  assert.match(mRule("header.admin-header")?.body ?? "", /position:\s*static/);
+  assert.match(mRule(".tag-bar")?.body ?? "", /top:\s*0\b/);
+  assert.match(mRule(".tag-bar")?.body ?? "", /max-height:/);
+  assert.match(mRule(".tag-palette")?.body ?? "", /max-height:/);
+  assert.match(rule(".tag-palette")?.body ?? "", /overflow-y:\s*auto/);
+
   // AND none of the new rules uses the visitor-site tokens
-  const mine = rules.filter((r) => /tag-bar|tag-chip|tag-palette|tag-new|photo-select|\.selected|tile-tag/.test(r.sel));
+  const mine = rules.filter((r) => /tag-bar|tag-chip|tag-palette|tag-new|tag-armed|photo-select|photo-stamp|\.selected|\.stamped|\.stamping|tile-tag/.test(r.sel));
   assert.ok(mine.length > 0, "tag bar rules exist");
   for (const r of mine) assert.doesNotMatch(r.body, /var\(--(surface|accent|muted)\)/, r.sel);
   // AND every custom property they use is one of the listed admin tokens, so an undefined token fails
-  const allowed = new Set(["bg", "bg-surface", "bg-card", "fg", "fg-muted", "border", "primary", "danger", "radius-sm"]);
+  const allowed = new Set(["bg", "bg-surface", "bg-card", "fg", "fg-muted", "border", "primary", "danger", "success", "radius-sm"]);
   for (const r of mine) {
     for (const m of r.body.matchAll(/var\(\s*--([\w-]+)/g)) assert.ok(allowed.has(m[1]), `${r.sel} uses undeclared or off-list token --${m[1]}`);
   }

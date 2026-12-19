@@ -59,7 +59,7 @@
   --surface: #faf6ee;
   --surface-2: #ede3d0;
   --fg: #3d3126;
-  --muted: #8c7864;
+  --muted: #756250;
   --border: #dfd2be;
   --border-strong: #c8b79e;
   --accent: #9e5b29;
@@ -273,6 +273,7 @@ button.primary:hover, .btn.primary:hover {
 }
 .index-row:hover { color: var(--fg); }
 .index-row .lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.index-note { font: italic 15px/1.4 var(--serif); color: var(--muted); margin: 0 0 14px; }
 /* --- Photo grid (Square Grid baseline) ------------------------------------ */
 .photo-grid {
   display: grid;
@@ -478,6 +479,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 2px
 .home-stream-actions { display: flex; justify-content: center; margin-top: 40px; }
 .home-filter-empty { font: italic 18px/1.4 var(--serif); color: var(--muted); padding: 28px 0; }
 .home-filter-empty p { margin: 0; }
+.home-filter-empty-actions { margin-top: 14px; font: 14px var(--sans); }
 /* --- Alternative Grid Layouts --------------------------------------------- */
 .photo-grid.photo-grid-masonry {
   display: block;

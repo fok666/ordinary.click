@@ -1,8 +1,15 @@
-// ordinary.click — #tag-bar controller: palette, selection clicks, painting
+// ordinary.click — #tag-bar controller: stamp palette, click-to-stamp queue, bulk actions
 
 import { createSelection } from "./photo-selection.js";
-import { approveAiPhotos, paintTag } from "./tag-paint.js";
-import { chipState, countLabel, foldTag, normalizeTagName, paletteNames } from "./tag-rules.js";
+import { approveAiPhotos, stampTags } from "./tag-paint.js";
+import {
+  countLabel,
+  foldTag,
+  hasAllTags,
+  nextCategoriesForStamp,
+  normalizeTagName,
+  paletteNames,
+} from "./tag-rules.js";
 
 export function createTagBar({
   bar,
@@ -17,115 +24,258 @@ export function createTagBar({
 } = {}) {
   let photos = [];
   let names = [];
+  let armed = [];
   const selection = createSelection();
-  let busy = false;
   let draft = "";
+  let collapsed = false;
+  let gen = 0;
+  let batchBusy = false;
+  let queueRunning = false;
+  const queue = [];
+  const inFlightIds = new Set();
 
+  const isBusy = () => batchBusy || queueRunning;
+  const isArmed = (name) => armed.some((x) => foldTag(x) === foldTag(name));
   // Selected photos that still carry AI tag suggestions.
   const withAi = (sel) => sel.filter((p) => p.ai_tags?.length);
+
+  function toggleArmed(name) {
+    const f = foldTag(name);
+    const idx = armed.findIndex((x) => foldTag(x) === f);
+    if (idx >= 0) armed.splice(idx, 1);
+    else armed.push(name);
+  }
+
+  function armTag(name) {
+    if (!isArmed(name)) armed.push(name);
+  }
+
+  function paletteChipsHtml() {
+    const q = foldTag(draft.trim().replace(/^#/, ""));
+    const filtered = q ? names.filter((x) => foldTag(x).includes(q)) : names;
+    return filtered
+      .map((x) => {
+        const on = isArmed(x);
+        return `<button type="button" class="tag-chip ${on ? "on" : "off"}" data-name="${esc(x)}" aria-pressed="${on}">${esc(x)}</button>`;
+      })
+      .join("");
+  }
 
   function render() {
     const sel = selection.selected(photos);
     const n = sel.length;
-    const chips = names
-      .map(
-        (x) =>
-          `<button type="button" class="tag-chip ${chipState(sel, x)}" data-name="${esc(x)}">${esc(x)}</button>`,
-      )
-      .join("");
     const aiCount = withAi(sel).length;
-    const approve = aiCount
-      ? `<button type="button" class="ghost sm" data-action="approve-ai">Approve AI tags (${aiCount})</button>`
-      : "";
-    bar.className = busy ? "tag-bar busy" : "tag-bar";
+    const allSelStamped = n > 0 && armed.length > 0 && sel.every((p) => hasAllTags(p.categories || [], armed));
+
+    const actions = [
+      armed.length ? `<button type="button" class="ghost sm" data-action="clear-armed">Clear tags</button>` : "",
+      n && armed.length
+        ? allSelStamped
+          ? `<button type="button" class="ghost sm" data-action="unstamp-selected">Remove from selected (${n})</button>`
+          : `<button type="button" class="primary sm" data-action="stamp-selected">Stamp selected (${n})</button>`
+        : "",
+      aiCount ? `<button type="button" class="ghost sm" data-action="approve-ai">Approve AI tags (${aiCount})</button>` : "",
+      `<button type="button" class="ghost sm" data-action="select-all">Select all</button>`,
+      n ? `<button type="button" class="ghost sm" data-action="clear-selection">Clear selection</button>` : "",
+      `<button type="button" class="ghost sm" data-action="toggle-palette" aria-expanded="${!collapsed}">${collapsed ? "Show tags" : "Hide tags"}</button>`,
+    ].join("");
+
+    const body = collapsed
+      ? armed.length
+        ? `<div class="tag-armed-strip">${armed
+            .map(
+              (x) =>
+                `<button type="button" class="tag-chip on" data-name="${esc(x)}" aria-pressed="true" title="Remove ${esc(x)} from stamp">${esc(x)} \u00d7</button>`,
+            )
+            .join("")}</div>`
+        : ""
+      : `<div class="tag-palette-wrap">` +
+        `<div class="tag-new-row">` +
+        `<input type="text" class="tag-new" placeholder="Filter or + new tag" aria-label="Filter or add new tag" value="${esc(draft)}" />` +
+        `<button type="button" class="ghost sm" data-action="add-new-tag">+ Add</button>` +
+        `</div>` +
+        `<div class="tag-palette">${paletteChipsHtml()}</div>` +
+        `</div>`;
+
+    bar.className = `tag-bar${isBusy() ? " busy" : ""}${collapsed ? " collapsed" : ""}`;
     bar.innerHTML =
-      `<div class="tag-bar-head"><span class="tag-bar-count">${esc(countLabel(n))}</span>` +
-      `<button type="button" class="ghost sm" data-action="select-all">Select all</button>` +
-      `<button type="button" class="ghost sm" data-action="clear-selection">Clear</button>${approve}</div>` +
-      `<div class="tag-palette${n ? "" : " idle"}">${chips}` +
-      `<input type="text" class="tag-new" placeholder="+ new tag" aria-label="New tag" value="${esc(draft)}" /></div>`;
+      `<div class="tag-bar-head"><span class="tag-bar-count">${esc(countLabel(armed.length, n))}</span>` +
+      `<div class="tag-bar-actions">${actions}</div></div>${body}`;
   }
 
-  async function paint(sel, name, add) {
-    busy = true;
+  function commitNewTag(raw, inputEl) {
+    if (isBusy()) return;
+    const name = normalizeTagName(raw);
+    if (name === null) return;
+    const existing = names.find((x) => foldTag(x) === foldTag(name));
+    if (existing === undefined) names.push(name);
+    const final = existing ?? name;
+    armTag(final);
+    draft = "";
+    if (inputEl) inputEl.value = "";
+    render();
+    onChange();
+  }
+
+  async function drainQueue() {
+    const myGen = gen;
+    queueRunning = true;
+    render();
+    onChange();
+    let totalChanged = 0;
+    let firstError = null;
+    try {
+      while (queue.length && myGen === gen) {
+        const job = queue.shift();
+        const result = await stampTags({
+          photos: [job.photo],
+          names: job.names,
+          add: job.add,
+          save: savePhotoTags,
+          onUpdate: () => {
+            if (myGen === gen) onChange();
+          },
+        });
+        inFlightIds.delete(job.photo.id);
+        totalChanged += result.changed;
+        if (result.error) {
+          firstError = result.error;
+          queue.length = 0;
+          inFlightIds.clear();
+          break;
+        }
+      }
+    } finally {
+      if (myGen === gen) {
+        queueRunning = false;
+        if (firstError) onError(firstError);
+        if (myGen === gen) {
+          render();
+          onChange();
+        }
+      }
+    }
+    if (myGen === gen && totalChanged > 0) await afterWrite();
+  }
+
+  function enqueueStamp(photo, tagNames, add) {
+    if (batchBusy || inFlightIds.has(photo.id) || !tagNames.length) return;
+    if (nextCategoriesForStamp(photo.categories || [], tagNames, add) === null) return;
+    inFlightIds.add(photo.id);
+    queue.push({ photo, names: tagNames, add });
+    if (!queueRunning) drainQueue();
+    else onChange();
+  }
+
+  async function runBatch(sel, tagNames, add) {
+    const myGen = gen;
+    batchBusy = true;
     render();
     let result = { changed: 0, error: null };
     try {
-      result = await paintTag({
+      result = await stampTags({
         photos: sel,
-        name,
+        names: tagNames,
         add,
         save: savePhotoTags,
-        onUpdate: () => onChange(),
+        onUpdate: () => {
+          if (myGen === gen) onChange();
+        },
       });
-      if (result.error) onError(result.error);
     } finally {
-      busy = false;
-      render();
-      onChange();
+      if (myGen === gen) {
+        batchBusy = false;
+        if (result.error) onError(result.error);
+        if (myGen === gen) {
+          render();
+          onChange();
+        }
+      }
     }
-    if (result.changed > 0) await afterWrite();
+    if (myGen === gen && result.changed > 0) await afterWrite();
   }
 
   async function approve(list) {
-    busy = true;
+    const myGen = gen;
+    batchBusy = true;
     render();
     let result = { changed: 0, error: null };
     try {
       result = await approveAiPhotos({
         photos: list,
         approve: approveAiTags,
-        onUpdate: () => onChange(),
+        onUpdate: () => {
+          if (myGen === gen) onChange();
+        },
       });
-      if (result.error) onError(result.error);
     } finally {
-      busy = false;
-      render();
-      onChange();
+      if (myGen === gen) {
+        batchBusy = false;
+        if (result.error) onError(result.error);
+        if (myGen === gen) {
+          render();
+          onChange();
+        }
+      }
     }
-    if (result.changed > 0) await afterApprove();
+    if (myGen === gen && result.changed > 0) await afterApprove();
   }
 
   bar.addEventListener("click", (e) => {
+    if (isBusy()) return;
     const a = e.target.closest?.("[data-action]");
     if (a) {
-      if (a.dataset.action === "approve-ai") {
+      const action = a.dataset.action;
+      if (action === "clear-armed") {
+        armed = [];
+      } else if (action === "stamp-selected") {
+        const sel = selection.selected(photos);
+        if (sel.length && armed.length) runBatch(sel, [...armed], true);
+        return;
+      } else if (action === "unstamp-selected") {
+        const sel = selection.selected(photos);
+        if (sel.length && armed.length) runBatch(sel, [...armed], false);
+        return;
+      } else if (action === "approve-ai") {
         const list = withAi(selection.selected(photos));
-        if (list.length && !busy) approve(list);
+        if (list.length) approve(list);
+        return;
+      } else if (action === "select-all") {
+        selection.selectAll(photos);
+      } else if (action === "clear-selection") {
+        selection.clear();
+      } else if (action === "toggle-palette") {
+        collapsed = !collapsed;
+      } else if (action === "add-new-tag") {
+        commitNewTag(draft, bar.querySelector?.(".tag-new"));
+        return;
+      } else {
         return;
       }
-      if (a.dataset.action === "select-all") selection.selectAll(photos);
-      else if (a.dataset.action === "clear-selection") selection.clear();
       render();
       onChange();
       return;
     }
     const chip = e.target.closest?.(".tag-chip");
     if (!chip) return;
-    const sel = selection.selected(photos);
-    if (sel.length && !busy) paint(sel, chip.dataset.name, chipState(sel, chip.dataset.name) !== "on");
+    toggleArmed(chip.dataset.name);
+    render();
+    onChange();
   });
 
   bar.addEventListener("input", (e) => {
     const t = e.target.closest?.(".tag-new");
-    if (t) draft = t.value;
+    if (!t) return;
+    draft = t.value;
+    const pal = bar.querySelector?.(".tag-palette");
+    if (pal) pal.innerHTML = paletteChipsHtml();
   });
 
   bar.addEventListener("keydown", (e) => {
     const input = e.target.closest?.(".tag-new");
     if (!input || (e.key !== "Enter" && e.key !== ",")) return;
     e.preventDefault();
-    if (busy) return;
-    const name = normalizeTagName(input.value);
-    if (name === null) return;
-    const existing = names.find((x) => foldTag(x) === foldTag(name));
-    if (existing === undefined) names.push(name);
-    const final = existing ?? name;
-    input.value = "";
-    draft = "";
-    const sel = selection.selected(photos);
-    if (sel.length) paint(sel, final, true);
-    else render();
+    commitNewTag(input.value, input);
   });
 
   grid.addEventListener("click", (e) => {
@@ -134,16 +284,10 @@ export function createTagBar({
       const id = closest(".photo-card")?.dataset.id;
       const tag = closest(".tile-tag")?.dataset.name;
       const photo = photos.find((p) => p.ready && p.id === id);
-      if (photo && !busy) paint([photo], tag, false);
+      if (photo && !isBusy()) runBatch([photo], [tag], false);
       return;
     }
-    const chip = closest(".tile-tag");
-    if (chip) {
-      selection.addTagged(photos, chip.dataset.name);
-      render();
-      onChange();
-      return;
-    }
+    if (closest("[data-action]")) return;
     if (closest(".photo-select")) {
       const id = closest(".photo-card")?.dataset.id;
       selection.toggleAt(
@@ -153,29 +297,59 @@ export function createTagBar({
       );
       render();
       onChange();
+      return;
+    }
+    if (armed.length > 0) {
+      const id = closest(".photo-card")?.dataset.id;
+      const photo = photos.find((p) => p.ready && p.id === id);
+      if (!photo) return;
+      const add = !hasAllTags(photo.categories || [], armed);
+      enqueueStamp(photo, [...armed], add);
+      return;
+    }
+    const chip = closest(".tile-tag");
+    if (chip) {
+      selection.addTagged(photos, chip.dataset.name);
+      render();
+      onChange();
     }
   });
 
   return {
     load(ps, catalogTags) {
+      gen += 1;
       photos = ps;
       names = paletteNames(photos, catalogTags);
+      armed = [];
       selection.clear();
-      busy = false;
+      queue.length = 0;
+      inFlightIds.clear();
+      batchBusy = false;
+      queueRunning = false;
       draft = "";
+      collapsed = false;
       bar.hidden = !photos.some((p) => p.ready);
       render();
     },
     reset() {
+      gen += 1;
       photos = [];
       names = [];
+      armed = [];
       selection.clear();
-      busy = false;
+      queue.length = 0;
+      inFlightIds.clear();
+      batchBusy = false;
+      queueRunning = false;
       draft = "";
+      collapsed = false;
       bar.hidden = true;
       bar.className = "tag-bar";
       bar.innerHTML = "";
     },
     isSelected: (id) => selection.has(id),
+    hasArmed: () => armed.length > 0,
+    isStamped: (photo) => armed.length > 0 && hasAllTags(photo?.categories || [], armed),
+    isStamping: (id) => inFlightIds.has(id),
   };
 }

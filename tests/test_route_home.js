@@ -141,6 +141,7 @@ test("4. route() sends claimed hashes to Route and the rest down the existing la
   assert.deepEqual(rendered(routeAt("#/latest")), [["renderHome", "/stream", "week"]]);
   // Tags and Collections merged into the Index: the old hashes open it at their section
   assert.deepEqual(rendered(routeAt("#/index")), [["renderIndex"]]);
+  assert.deepEqual(rendered(routeAt("#/cloud")), [["renderIndex", "tags", "The tag cloud has been retired — browse tags here."]]);
   assert.deepEqual(rendered(routeAt("#/tags")), [["renderIndex", "tags"]]);
   assert.deepEqual(rendered(routeAt("#/categories")), [["renderIndex", "tags"]]);
   assert.deepEqual(rendered(routeAt("#/collections")), [["renderIndex", "collections"]]);
