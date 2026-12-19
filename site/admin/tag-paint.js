@@ -1,6 +1,12 @@
 // ordinary.click — sequential per-photo PUT runner behind tag stamping and inline remove
 import { nextCategoriesForStamp } from "./tag-rules.js";
 
+// The response's effective tags drive the tag filter; drop a stale p.tags when the response has none.
+const adoptTags = (p, res) => {
+  if (Array.isArray(res?.tags)) p.tags = res.tags;
+  else delete p.tags;
+};
+
 export const stampTags = async ({ photos, names, add, save, onUpdate } = {}) => {
   let changed = 0;
   for (const p of photos) {
@@ -9,6 +15,7 @@ export const stampTags = async ({ photos, names, add, save, onUpdate } = {}) => 
     try {
       const res = await save(p.id, next);
       p.categories = Array.isArray(res?.categories) ? res.categories : next;
+      adoptTags(p, res);
       changed += 1;
       onUpdate?.(p);
     } catch (error) {
@@ -46,6 +53,7 @@ export const approveAiPhotos = async ({ photos, approve, onUpdate } = {}) => {
     try {
       const res = await approve(p.id);
       p.categories = Array.isArray(res?.categories) ? res.categories : p.categories;
+      adoptTags(p, res);
       p.ai_tags = [];
       changed += 1;
       onUpdate?.(p);
