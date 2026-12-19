@@ -21,6 +21,24 @@ export const stampTags = async ({ photos, names, add, save, onUpdate } = {}) => 
 export const paintTag = ({ photos, name, add, save, onUpdate } = {}) =>
   stampTags({ photos, names: [name], add, save, onUpdate });
 
+// Sequential collectionId PUT per photo already elsewhere (null removes); stops at the first failure.
+export const setCollection = async ({ photos, collectionId, save, onUpdate } = {}) => {
+  let changed = 0;
+  for (const p of photos) {
+    if ((p.collectionId || null) === collectionId) continue;
+    try {
+      await save(p.id, collectionId);
+      if (collectionId) p.collectionId = collectionId;
+      else delete p.collectionId;
+      changed += 1;
+      onUpdate?.(p);
+    } catch (error) {
+      return { changed, error };
+    }
+  }
+  return { changed, error: null };
+};
+
 // Sequential approveAiTags PUT per photo (bulk "Approve AI tags"); stops at the first failure.
 export const approveAiPhotos = async ({ photos, approve, onUpdate } = {}) => {
   let changed = 0;

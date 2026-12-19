@@ -205,6 +205,11 @@ const tileTagsHtml = (p) =>
         .join("")
     : `<span class="tile-tags-empty">untagged</span>`;
 
+const collectionLabelHtml = (p) => {
+  const c = p.collectionId && collections.find((x) => x.id === p.collectionId);
+  return c ? `<p class="tile-collection">in ${esc(c.title)}</p>` : "";
+};
+
 function photoCardHtml(p) {
   const aiBadge = p.ai_tags?.length
     ? `<span class="ai-pending-badge" title="Pending AI tag suggestions">\u2728 ${p.ai_tags.length}</span>`
@@ -238,6 +243,7 @@ function photoCardHtml(p) {
       <div class="photo-info">
         <p class="photo-desc">${esc(p.description || "No description")}</p>
         ${aiBadge}
+        ${collectionLabelHtml(p)}
         <div class="tile-tags">${tileTagsHtml(p)}</div>
       </div>
       ${actions}
@@ -276,13 +282,16 @@ function renderPhotos() {
       : mutedNote("No photos found. Drop files above to upload!");
 }
 
-async function refreshTagsList() {
+// Re-reads tag and collection counts after a batch write, keeping the bar's selection.
+async function refreshCatalogLists() {
   try {
     const catalog = await fetchJSON(`/api/catalog?t=${Date.now()}`);
     catalogTags = catalog.tags || [];
+    collections = catalog.collections || collections;
     renderTags(shownTags());
+    renderCollections();
   } catch (err) {
-    console.error("Failed to refresh tags", err);
+    console.error("Failed to refresh catalog", err);
   }
 }
 
@@ -298,13 +307,18 @@ const tagBar = tagBarEl
       approveAiTags: (id) =>
         fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { approveAiTags: true })),
       afterApprove: () => loadAdminDashboard(),
+      savePhotoCollection: (id, collectionId) =>
+        fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { collectionId })),
       afterWrite: async () => {
-        if (isLoggedIn()) await refreshTagsList();
+        if (isLoggedIn()) await refreshCatalogLists();
       },
-      onError: (err) =>
+      afterCollectionWrite: async () => {
+        if (isLoggedIn()) await refreshCatalogLists();
+      },
+      onError: (err, what = "tags") =>
         isUnauthorized(err)
           ? expireSession()
-          : showBanner($("dashboard-error"), `Failed to update tags: ${errorText(err)}`),
+          : showBanner($("dashboard-error"), `Failed to update ${what}: ${errorText(err)}`),
       onChange: () => {
         if (isLoggedIn()) renderPhotos();
       },
@@ -419,7 +433,7 @@ let loadedOnce = false;
 
 // Re-renders every list from the loaded data, minus pending deletes.
 function renderViews() {
-  tagBar.load(shownPhotos(), shownTags());
+  tagBar.load(shownPhotos(), shownTags(), shownCollections());
   renderPhotos();
   renderCollections();
   renderUploadCollections();

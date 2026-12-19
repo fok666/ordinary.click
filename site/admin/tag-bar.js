@@ -1,7 +1,7 @@
 // ordinary.click — #tag-bar controller: stamp palette, click-to-stamp queue, bulk actions
 
 import { createSelection } from "./photo-selection.js";
-import { approveAiPhotos, stampTags } from "./tag-paint.js";
+import { approveAiPhotos, setCollection, stampTags } from "./tag-paint.js";
 import {
   countLabel,
   foldTag,
@@ -16,6 +16,8 @@ export function createTagBar({
   grid,
   esc,
   savePhotoTags,
+  savePhotoCollection = async () => ({}),
+  afterCollectionWrite = async () => {},
   approveAiTags = async () => ({}),
   afterApprove = async () => {},
   afterWrite,
@@ -24,6 +26,7 @@ export function createTagBar({
 } = {}) {
   let photos = [];
   let names = [];
+  let colls = [];
   let armed = [];
   const selection = createSelection();
   let draft = "";
@@ -61,6 +64,16 @@ export function createTagBar({
       .join("");
   }
 
+  // One <select>: choosing a collection moves every selected photo into it (a photo has one collection).
+  function collectionPickHtml(sel) {
+    const all = (cid) => sel.every((p) => (p.collectionId || "") === cid);
+    const opts = colls
+      .map((c) => `<option value="${esc(c.id)}">${esc(c.title)}${all(c.id) ? " \u2713" : ""}</option>`)
+      .join("");
+    const none = sel.some((p) => p.collectionId) ? `<option value="-">Remove from collection</option>` : "";
+    return `<select class="coll-pick" aria-label="Add selected to collection"><option value="">Add to collection\u2026</option>${opts}${none}</select>`;
+  }
+
   function render() {
     const sel = selection.selected(photos);
     const n = sel.length;
@@ -74,6 +87,7 @@ export function createTagBar({
           ? `<button type="button" class="ghost sm" data-action="unstamp-selected">Remove from selected (${n})</button>`
           : `<button type="button" class="primary sm" data-action="stamp-selected">Stamp selected (${n})</button>`
         : "",
+      n && colls.length ? collectionPickHtml(sel) : "",
       aiCount ? `<button type="button" class="ghost sm" data-action="approve-ai">Approve AI tags (${aiCount})</button>` : "",
       `<button type="button" class="ghost sm" data-action="select-all">Select all</button>`,
       n ? `<button type="button" class="ghost sm" data-action="clear-selection">Clear selection</button>` : "",
@@ -167,59 +181,39 @@ export function createTagBar({
     else onChange();
   }
 
-  async function runBatch(sel, tagNames, add) {
+  // Runs one batch while the bar is busy; a reload (gen bump) mid-run drops its follow-ups.
+  async function runJob(runner, after, what) {
     const myGen = gen;
     batchBusy = true;
     render();
     let result = { changed: 0, error: null };
     try {
-      result = await stampTags({
-        photos: sel,
-        names: tagNames,
-        add,
-        save: savePhotoTags,
-        onUpdate: () => {
-          if (myGen === gen) onChange();
-        },
+      result = await runner(() => {
+        if (myGen === gen) onChange();
       });
     } finally {
       if (myGen === gen) {
         batchBusy = false;
-        if (result.error) onError(result.error);
-        if (myGen === gen) {
-          render();
-          onChange();
-        }
+        if (result.error) onError(result.error, what);
+        render();
+        onChange();
       }
     }
-    if (myGen === gen && result.changed > 0) await afterWrite();
+    if (myGen === gen && result.changed > 0) await after();
   }
 
-  async function approve(list) {
-    const myGen = gen;
-    batchBusy = true;
-    render();
-    let result = { changed: 0, error: null };
-    try {
-      result = await approveAiPhotos({
-        photos: list,
-        approve: approveAiTags,
-        onUpdate: () => {
-          if (myGen === gen) onChange();
-        },
-      });
-    } finally {
-      if (myGen === gen) {
-        batchBusy = false;
-        if (result.error) onError(result.error);
-        if (myGen === gen) {
-          render();
-          onChange();
-        }
-      }
-    }
-    if (myGen === gen && result.changed > 0) await afterApprove();
-  }
+  const runBatch = (sel, tagNames, add) =>
+    runJob((onUpdate) => stampTags({ photos: sel, names: tagNames, add, save: savePhotoTags, onUpdate }), afterWrite, "tags");
+
+  const approve = (list) =>
+    runJob((onUpdate) => approveAiPhotos({ photos: list, approve: approveAiTags, onUpdate }), afterApprove, "tags");
+
+  const moveToCollection = (sel, collectionId) =>
+    runJob(
+      (onUpdate) => setCollection({ photos: sel, collectionId, save: savePhotoCollection, onUpdate }),
+      afterCollectionWrite,
+      "collection",
+    );
 
   bar.addEventListener("click", (e) => {
     if (isBusy()) return;
@@ -261,6 +255,14 @@ export function createTagBar({
     toggleArmed(chip.dataset.name);
     render();
     onChange();
+  });
+
+  bar.addEventListener("change", (e) => {
+    const pick = e.target.closest?.(".coll-pick");
+    if (!pick || !pick.value || isBusy()) return;
+    const cid = pick.value === "-" ? null : pick.value;
+    const sel = selection.selected(photos);
+    if (sel.length) moveToCollection(sel, cid);
   });
 
   bar.addEventListener("input", (e) => {
@@ -316,9 +318,10 @@ export function createTagBar({
   });
 
   return {
-    load(ps, catalogTags) {
+    load(ps, catalogTags, collections = []) {
       gen += 1;
       photos = ps;
+      colls = collections;
       names = paletteNames(photos, catalogTags);
       armed = [];
       selection.clear();
@@ -334,6 +337,7 @@ export function createTagBar({
     reset() {
       gen += 1;
       photos = [];
+      colls = [];
       names = [];
       armed = [];
       selection.clear();

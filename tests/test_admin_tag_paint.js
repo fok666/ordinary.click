@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { paintTag, stampTags } from "../site/admin/tag-paint.js";
+import { paintTag, setCollection, stampTags } from "../site/admin/tag-paint.js";
 
 const flush = () => new Promise((r) => setImmediate(r));
 
@@ -174,4 +174,35 @@ test("stampTags removes multiple tags in one PUT per photo and stops on the firs
   assert.deepEqual(p2.categories, ["Nature", "City"]);
   assert.equal(result.changed, 1);
   assert.equal(result.error, err);
+});
+
+test("setCollection PUTs only photos not already in the target and stops on the first error", async () => {
+  const p1 = { id: "1", collectionId: "c1" };
+  const p2 = { id: "2" };
+  const p3 = { id: "3", collectionId: "c2" };
+  const p4 = { id: "4" };
+  const err = new Error("boom");
+  const calls = [];
+  const save = async (id, cid) => {
+    calls.push([id, cid]);
+    if (id === "3") throw err;
+  };
+
+  const result = await setCollection({ photos: [p1, p2, p3, p4], collectionId: "c1", save });
+
+  assert.deepEqual(calls, [["2", "c1"], ["3", "c1"]]);
+  assert.equal(p2.collectionId, "c1");
+  assert.equal(p3.collectionId, "c2");
+  assert.equal(p4.collectionId, undefined);
+  assert.deepEqual(result, { changed: 1, error: err });
+});
+
+test("setCollection with null removes the collection and skips photos in none", async () => {
+  const p1 = { id: "1", collectionId: "c1" };
+  const p2 = { id: "2" };
+  const calls = [];
+  const result = await setCollection({ photos: [p1, p2], collectionId: null, save: async (id, cid) => calls.push([id, cid]) });
+  assert.deepEqual(calls, [["1", null]]);
+  assert.ok(!("collectionId" in p1));
+  assert.deepEqual(result, { changed: 1, error: null });
 });
