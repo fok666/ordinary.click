@@ -95,6 +95,7 @@ After segregating the admin portal to `/admin/` (`docs/specs/admin-segregation.m
 - Unspecified: Editing `#meta-location-search` while a request is in flight, or re-sending the identical query; any behavior that keeps within the `1000` ms rate limit is acceptable.
 - Unspecified: Whether a held search trigger (`D6`) shows any pending indicator during its wait of at most `1000` ms; none is required.
 - Unspecified: Whether the expanded/collapsed state of `#meta-location-map` survives a save that fails with an `alert()`.
+- Note (2026-12-19): setting one location on many selected photos from `#tag-bar`, reusing this picker, is no longer out of scope; decided by the owner, fok666@gmail.com, and specified in `docs/specs/admin-bulk-location.md`. This spec's picker behavior is unchanged.
 
 ## Assumptions
 
