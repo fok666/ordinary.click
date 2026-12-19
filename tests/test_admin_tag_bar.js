@@ -869,3 +869,99 @@ test("load drops a typed new tag once a photo carries it, and keeps one chip for
   assert.equal(chipClass(bar, "autumn"), "tag-chip on");
   assert.equal(tb.hasArmed(), true);
 });
+
+test("a reload during a batch keeps busy and refuses a second run", async () => {
+  const d = deferred();
+  const { bar, tb, saves, pick, arm } = setup({
+    photos: [mk("p0"), mk("p1"), mk("p2", ["Alpine"])],
+    respond: (id) => (id === "p0" ? d.promise : echo(id)),
+  });
+  pick("p0");
+  pick("p1");
+  arm("Alpine");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+  assert.equal(saves.length, 1);
+
+  tb.load([mk("p0"), mk("p1"), mk("p2", ["Alpine"])], []);
+  assert.ok(bar.className.includes("busy"));
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+  assert.equal(saves.length, 1);
+
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+  assert.ok(!bar.className.includes("busy"));
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0", "p1"],
+  );
+});
+
+test("a late reply after a reload updates the reloaded photo object", async () => {
+  const d = deferred();
+  const { tb, pick, arm, bar } = setup({
+    photos: [mk("p0"), mk("p2", ["Alpine"])],
+    respond: () => d.promise,
+  });
+  pick("p0");
+  arm("Alpine");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+  const freshP0 = mk("p0");
+
+  tb.load([freshP0, mk("p2", ["Alpine"])], []);
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+
+  assert.deepEqual(freshP0.categories, ["Alpine"]);
+  assert.equal(bar.className.includes("busy"), false);
+});
+
+test("a queued job for a photo removed by a reload is dropped and the others use the reloaded object", async () => {
+  const d = deferred();
+  const { saves, tb, arm, bar, clickCard } = setup({
+    photos: [mk("p0"), mk("p1"), mk("p2", ["Alpine"]), mk("p3")],
+    respond: (id) => (id === "p0" ? d.promise : echo(id)),
+  });
+  arm("Alpine");
+  clickCard("p0");
+  clickCard("p3");
+  clickCard("p1");
+  assert.equal(saves.length, 1);
+
+  const freshP1 = mk("p1", ["Zebra"]);
+  tb.load([freshP1, mk("p2", ["Alpine"])], []);
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+  await flush();
+
+  assert.deepEqual(
+    saves.map((s) => s.id),
+    ["p0", "p1"],
+  );
+  assert.deepEqual(saves[1].categories, ["Zebra", "Alpine"]);
+  assert.deepEqual(freshP1.categories, ["Zebra", "Alpine"]);
+  assert.equal(bar.className.includes("busy"), false);
+});
+
+test("reset still wipes everything and a late reply after reset changes nothing", async () => {
+  const d = deferred();
+  const { bar, tb, pick, arm, afterWrite } = setup({
+    photos: [mk("p0"), mk("p2", ["Alpine"])],
+    respond: () => d.promise,
+  });
+  pick("p0");
+  arm("Alpine");
+  bar.dispatch("click", { target: actionBtn("stamp-selected") });
+
+  tb.reset();
+  d.resolve({ categories: ["Alpine"] });
+  await flush();
+  await flush();
+
+  assert.equal(bar.hidden, true);
+  assert.equal(bar.innerHTML, "");
+  assert.equal(bar.className, "tag-bar");
+  assert.equal(afterWrite.calls.length, 0);
+});

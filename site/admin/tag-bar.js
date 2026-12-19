@@ -123,6 +123,16 @@ export function createTagBar({
       `<div class="tag-bar-actions">${actions}</div></div>${body}`;
   }
 
+  // A reload replaces the photo objects; copy what a write produced onto the current object with the same id.
+  function adopt(p, fields) {
+    const cur = photos.find((x) => x.id === p.id);
+    if (!cur || cur === p) return;
+    for (const f of fields) {
+      if (f === "collectionId" && !p.collectionId) delete cur.collectionId;
+      else cur[f] = p[f];
+    }
+  }
+
   function commitNewTag(raw, inputEl) {
     if (isBusy()) return;
     const name = normalizeTagName(raw);
@@ -155,7 +165,8 @@ export function createTagBar({
           names: job.names,
           add: job.add,
           save: savePhotoTags,
-          onUpdate: () => {
+          onUpdate: (p) => {
+            adopt(p, ["categories"]);
             if (myGen === gen) onChange();
           },
         });
@@ -190,14 +201,15 @@ export function createTagBar({
     else onChange();
   }
 
-  // Runs one batch while the bar is busy; a reload (gen bump) mid-run drops its follow-ups.
-  async function runJob(runner, after, what) {
+  // Runs one batch while the bar is busy; a reset (gen bump, sign-out) mid-run drops its follow-ups.
+  async function runJob(runner, after, what, fields) {
     const myGen = gen;
     batchBusy = true;
     render();
     let result = { changed: 0, error: null };
     try {
-      result = await runner(() => {
+      result = await runner((p) => {
+        adopt(p, fields);
         if (myGen === gen) onChange();
       });
     } finally {
@@ -212,16 +224,27 @@ export function createTagBar({
   }
 
   const runBatch = (sel, tagNames, add) =>
-    runJob((onUpdate) => stampTags({ photos: sel, names: tagNames, add, save: savePhotoTags, onUpdate }), afterWrite, "tags");
+    runJob(
+      (onUpdate) => stampTags({ photos: sel, names: tagNames, add, save: savePhotoTags, onUpdate }),
+      afterWrite,
+      "tags",
+      ["categories"],
+    );
 
   const approve = (list) =>
-    runJob((onUpdate) => approveAiPhotos({ photos: list, approve: approveAiTags, onUpdate }), afterApprove, "tags");
+    runJob(
+      (onUpdate) => approveAiPhotos({ photos: list, approve: approveAiTags, onUpdate }),
+      afterApprove,
+      "tags",
+      ["categories", "ai_tags"],
+    );
 
   const moveToCollection = (sel, collectionId) =>
     runJob(
       (onUpdate) => setCollection({ photos: sel, collectionId, save: savePhotoCollection, onUpdate }),
       afterCollectionWrite,
       "collection",
+      ["collectionId"],
     );
 
   bar.addEventListener("click", (e) => {
@@ -343,10 +366,15 @@ export function createTagBar({
       names = [...fresh, ...typedNew];
       armed = armed.filter((x) => same(names, x)).map((x) => same(names, x));
       selection.prune(photos);
-      queue.length = 0;
-      inFlightIds.clear();
-      batchBusy = false;
-      queueRunning = false;
+      const byId = new Map(photos.map((p) => [p.id, p]));
+      for (let i = queue.length - 1; i >= 0; i--) {
+        const cur = byId.get(queue[i].photo.id);
+        if (cur?.ready) queue[i].photo = cur;
+        else {
+          inFlightIds.delete(queue[i].photo.id);
+          queue.splice(i, 1);
+        }
+      }
       bar.hidden = !photos.some((p) => p.ready);
       render();
     },
