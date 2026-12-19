@@ -4673,3 +4673,234 @@ test("admin-batch-tagging #16: a reload while a delete's undo window is open kee
   assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
   assert.equal(calls("DELETE", `/api/admin/photos/${ID_2}`).length, 0);
 });
+
+// ---------------------------------------------------------------------------
+// Admin selection scope wiring (admin-scope-wiring #1-#8): the bar acts only on photos in view
+// ---------------------------------------------------------------------------
+// photo() with stored categories mirrored into tags, as the API returns them (the filter reads tags).
+const tagged = (id, categories) => photo(id, { categories, tags: categories });
+const NATURE_WATER = (nature) => [{ name: "nature", count: nature }, { name: "water", count: 1 }];
+const filterByTag = (name) => {
+  selectTag(name);
+  clickTagsMenu("filter-selected-tag");
+};
+const clearFilter = () =>
+  el("photos-filter-bar").dispatch("click", { target: controlFromTag("button", { "data-action": "clear-tag-filter" }) });
+const hasCard = (id) => photoCards(el("photos-grid").innerHTML).some((c) => c.id === id);
+const isCardSelected = (id) => cardOf(id).html.startsWith('<div class="photo-card selected');
+const barHtml = () => el("tag-bar").innerHTML;
+const SELECT_UNTAGGED = 'data-action="select-untagged"';
+
+test("admin-scope-wiring #1: Select all under a tag filter selects only the photos shown", async () => {
+  // GIVEN A and C tagged nature, B tagged water, filter #nature set and nothing selected
+  const server = makeServer({
+    photos: [tagged(ID_A, ["nature"]), tagged(ID_B, ["water"]), tagged(ID_C, ["nature"])],
+    tags: NATURE_WATER(2),
+  });
+  await bootSignedIn(server);
+  filterByTag("nature");
+
+  // WHEN Select all is clicked
+  el("tag-bar").dispatch("click", { target: actionBtn("select-all") });
+
+  // THEN A and C are selected, B has no card and the bar counts two
+  assert.ok(isCardSelected(ID_A));
+  assert.ok(isCardSelected(ID_C));
+  assert.equal(hasCard(ID_B), false);
+  assert.ok(barHtml().includes("2 photos selected"));
+});
+
+test("admin-scope-wiring #2: a shift-click under a tag filter selects the visible run and skips hidden photos", async () => {
+  // GIVEN A, C, D tagged nature, B tagged water, filter #nature set and A selected
+  const server = makeServer({
+    photos: [
+      tagged(ID_A, ["nature"]),
+      tagged(ID_B, ["water"]),
+      tagged(ID_C, ["nature"]),
+      tagged(ID_D, ["nature"]),
+    ],
+    tags: NATURE_WATER(3),
+  });
+  await bootSignedIn(server);
+  filterByTag("nature");
+  clickSelect(ID_A);
+
+  // WHEN D's toggle is shift-clicked
+  clickSelect(ID_D, true);
+
+  // THEN A, C and D are selected and the bar counts three
+  for (const id of [ID_A, ID_C, ID_D]) assert.ok(isCardSelected(id), id.slice(0, 1));
+  assert.equal(hasCard(ID_B), false);
+  assert.ok(barHtml().includes("3 photos selected"));
+});
+
+test("admin-scope-wiring #3: setting a filter prunes the selection and clearing it re-adds nothing", async () => {
+  // GIVEN A (nature) and B (water), no filter, both selected through Select all
+  const server = makeServer({
+    photos: [tagged(ID_A, ["nature"]), tagged(ID_B, ["water"])],
+    tags: NATURE_WATER(1),
+  });
+  await bootSignedIn(server);
+  el("tag-bar").dispatch("click", { target: actionBtn("select-all") });
+  assert.ok(barHtml().includes("2 photos selected"));
+
+  // WHEN filter #nature is set
+  filterByTag("nature");
+
+  // THEN only A stays selected
+  assert.ok(barHtml().includes("1 photo selected"));
+
+  // WHEN the filter is cleared
+  clearFilter();
+
+  // THEN B shows unselected and the count is still one
+  assert.ok(isCardSelected(ID_A));
+  assert.equal(isCardSelected(ID_B), false);
+  assert.ok(barHtml().includes("1 photo selected"));
+});
+
+test("admin-scope-wiring #4: Stamp selected writes only the selected photos shown under the filter", async () => {
+  // GIVEN A (nature) and B (water) both selected, filter #nature set and tag sunset armed
+  const server = makeServer({
+    photos: [tagged(ID_A, ["nature"]), tagged(ID_B, ["water"])],
+    tags: NATURE_WATER(1),
+  });
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_A}`]: (init) => jsonResponse({ categories: JSON.parse(init.body).categories }),
+  });
+  el("tag-bar").dispatch("click", { target: actionBtn("select-all") });
+  filterByTag("nature");
+  addTagChip("sunset");
+
+  // THEN the bar offers to stamp one photo
+  assert.ok(barHtml().includes("Stamp selected (1)"));
+
+  // WHEN Stamp selected is clicked
+  el("tag-bar").dispatch("click", { target: actionBtn("stamp-selected") });
+  await settle();
+
+  // THEN exactly one PUT goes to A with the merged tags and none to B
+  const puts = photoPuts();
+  assert.equal(puts.length, 1);
+  assert.equal(puts[0].url, `/api/admin/photos/${ID_A}`);
+  assert.deepEqual(JSON.parse(puts[0].init.body), { categories: ["nature", "sunset"] });
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_B}`).length, 0);
+});
+
+test("admin-scope-wiring #5: a reload that drops the selected photo from the filter prunes it and keeps the filter", async () => {
+  // GIVEN A and B tagged nature, filter #nature set and A selected
+  const server = makeServer({
+    photos: [tagged(ID_A, ["nature"]), tagged(ID_B, ["nature"])],
+    tags: NATURE_WATER(2),
+  });
+  const mod = await bootSignedIn(server);
+  filterByTag("nature");
+  clickSelect(ID_A);
+  assert.ok(barHtml().includes("1 photo selected"));
+
+  // WHEN a reload returns A untagged
+  server.photos = [tagged(ID_A, []), tagged(ID_B, ["nature"])];
+  await mod.loadAdminDashboard();
+  await settle();
+
+  // THEN A has no card, the filter stays and the bar is idle
+  assert.equal(hasCard(ID_A), false);
+  assert.ok(hasCard(ID_B));
+  assert.equal(el("photos-filter-bar").hidden, false);
+  assert.match(el("photos-filter-bar").innerHTML, /#nature/);
+  assert.ok(barHtml().includes(`<span class="tag-bar-count">${IDLE_TEXT}</span>`));
+});
+
+test("admin-scope-wiring #6: re-filtering while a batch runs does not shrink the batch", async () => {
+  // GIVEN A and C (nature) selected under filter #nature, sunset armed and Stamp selected running with A's PUT held
+  const server = makeServer({
+    photos: [
+      tagged(ID_A, ["nature"]),
+      tagged(ID_B, ["water"]),
+      tagged(ID_C, ["nature"]),
+    ],
+    tags: NATURE_WATER(2),
+  });
+  const held = deferred();
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_A}`]: async (init) => {
+      await held.promise;
+      return jsonResponse({ categories: JSON.parse(init.body).categories });
+    },
+    [`PUT /api/admin/photos/${ID_C}`]: (init) => jsonResponse({ categories: JSON.parse(init.body).categories }),
+  });
+  filterByTag("nature");
+  el("tag-bar").dispatch("click", { target: actionBtn("select-all") });
+  addTagChip("sunset");
+  el("tag-bar").dispatch("click", { target: actionBtn("stamp-selected") });
+  await flush();
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_A}`).length, 1);
+
+  // WHEN the filter is cleared, #water is set and the held PUT resolves
+  clearFilter();
+  filterByTag("water");
+  held.resolve();
+  await settle();
+
+  // THEN both A and C were written
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_A}`).length, 1);
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_C}`).length, 1);
+});
+
+test("admin-scope-wiring #7: Select untagged selects untagged photos and goes away with a filter that hides them", async () => {
+  // GIVEN A untagged and B tagged nature, no filter
+  const server = makeServer({ photos: [photo(ID_A), tagged(ID_B, ["nature"])], tags: NATURE_WATER(1) });
+  await bootSignedIn(server);
+  assert.ok(barHtml().includes(SELECT_UNTAGGED));
+
+  // WHEN Select untagged is clicked
+  el("tag-bar").dispatch("click", { target: actionBtn("select-untagged") });
+
+  // THEN A is selected and the bar counts one
+  assert.ok(isCardSelected(ID_A));
+  assert.ok(barHtml().includes("1 photo selected"));
+
+  // WHEN filter #nature is set
+  filterByTag("nature");
+
+  // THEN the button is gone, A is no longer shown or selected and the bar is idle
+  assert.ok(!barHtml().includes(SELECT_UNTAGGED));
+  assert.equal(hasCard(ID_A), false);
+  assert.ok(barHtml().includes(`<span class="tag-bar-count">${IDLE_TEXT}</span>`));
+});
+
+test("admin-scope-wiring #8: a finished stamp removes Select untagged while the next queued stamp is still pending", async () => {
+  // GIVEN A untagged and B tagged water, sunset armed, A's click-stamp PUT held and B's click-stamp queued
+  const server = makeServer({ photos: [photo(ID_A), tagged(ID_B, ["water"])], tags: NATURE_WATER(0) });
+  const heldA = deferred();
+  const heldB = deferred();
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_A}`]: async (init) => {
+      await heldA.promise;
+      return jsonResponse({ categories: JSON.parse(init.body).categories });
+    },
+    [`PUT /api/admin/photos/${ID_B}`]: async (init) => {
+      await heldB.promise;
+      return jsonResponse({ categories: JSON.parse(init.body).categories });
+    },
+  });
+  addTagChip("sunset");
+  clickCard(ID_A);
+  await flush();
+  clickCard(ID_B);
+  await flush();
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_A}`).length, 1);
+  assert.ok(barHtml().includes(SELECT_UNTAGGED));
+
+  // WHEN A's PUT resolves
+  heldA.resolve();
+  await flush();
+
+  // THEN the button is gone while B's PUT is sent but unresolved
+  assert.ok(!barHtml().includes(SELECT_UNTAGGED));
+  assert.equal(calls("PUT", `/api/admin/photos/${ID_B}`).length, 1);
+
+  // cleanup: let B finish
+  heldB.resolve();
+  await settle();
+});

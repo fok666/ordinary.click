@@ -295,6 +295,7 @@ function renderFilterBar(shownCount) {
 }
 
 function renderPhotos() {
+  tagBar.rescope?.();
   const shown = visiblePhotos();
   renderFilterBar(shown.length);
   $("photos-grid").classList?.toggle("stamp-mode", Boolean(tagBar.hasArmed?.()));
@@ -325,6 +326,7 @@ const tagBar = tagBarEl
       bar: tagBarEl,
       grid: $("photos-grid"),
       esc,
+      visible: visiblePhotos,
       savePhotoTags: (id, categories) =>
         fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, jsonRequest("PUT", { categories })),
       approveAiTags: (id) =>

@@ -23,8 +23,10 @@ export function createTagBar({
   afterWrite,
   onError = () => {},
   onChange,
+  visible: visibleOpt, // getter for the photos the grid shows
 } = {}) {
   let photos = [];
+  const visible = visibleOpt || (() => photos); // default: the loaded list
   let names = [];
   let colls = [];
   let collChoice = ""; // the picker's value; only the Add button writes, so arrow keys never move photos
@@ -40,6 +42,14 @@ export function createTagBar({
   const inFlightIds = new Set();
   let writes = 0; // every write adopted onto a photo; admin.js uses it to spot a read that may predate one
   const runningNames = new Set(); // name lists the running job or batch still stamps; load() trims them in place
+
+  let baseline = null; // what the last render reflected of the visible set: { ids, untagged }
+  const isUntagged = (p) => p.ready && !p.categories?.length;
+  const anyUntagged = () => visible().some(isUntagged);
+  function scopeState() {
+    const ids = visible().filter((p) => p.ready).map((p) => p.id).join("\n");
+    return { ids, untagged: anyUntagged() };
+  }
 
   const isBusy = () => batchBusy || queueRunning;
   const isArmed = (name) => armed.some((x) => foldTag(x) === foldTag(name));
@@ -98,6 +108,9 @@ export function createTagBar({
       n && colls.length ? collectionPickHtml(sel) : "",
       aiCount ? `<button type="button" class="ghost sm" data-action="approve-ai">Approve AI tags (${aiCount})</button>` : "",
       `<button type="button" class="ghost sm" data-action="select-all">Select all</button>`,
+      anyUntagged()
+        ? `<button type="button" class="ghost sm" data-action="select-untagged">Select untagged</button>`
+        : "",
       n ? `<button type="button" class="ghost sm" data-action="clear-selection">Clear selection</button>` : "",
       `<button type="button" class="ghost sm" data-action="toggle-palette" aria-expanded="${!collapsed}">${collapsed ? "Show tags" : "Hide tags"}</button>`,
     ].join("");
@@ -279,7 +292,9 @@ export function createTagBar({
         if (list.length) approve(list);
         return;
       } else if (action === "select-all") {
-        selection.selectAll(photos);
+        selection.selectAll(visible());
+      } else if (action === "select-untagged") {
+        selection.addUntagged(visible());
       } else if (action === "clear-selection") {
         selection.clear();
       } else if (action === "toggle-palette") {
@@ -337,9 +352,10 @@ export function createTagBar({
     if (closest("[data-action]")) return;
     if (closest(".photo-select")) {
       const id = closest(".photo-card")?.dataset.id;
+      const v = visible();
       selection.toggleAt(
-        photos,
-        photos.findIndex((p) => p.id === id),
+        v,
+        v.findIndex((p) => p.id === id),
         e.shiftKey === true,
       );
       render();
@@ -356,7 +372,7 @@ export function createTagBar({
     }
     const chip = closest(".tile-tag");
     if (chip) {
-      selection.addTagged(photos, chip.dataset.name);
+      selection.addTagged(visible(), chip.dataset.name);
       render();
       onChange();
     }
@@ -372,7 +388,7 @@ export function createTagBar({
       typedNew = typedNew.filter((x) => same(armed, x) && !same(fresh, x));
       names = [...fresh, ...typedNew];
       armed = armed.filter((x) => same(names, x)).map((x) => same(names, x));
-      selection.prune(photos);
+      selection.prune(visible());
       // A queued or running stamp keeps only the names the reloaded palette still spells (a renamed, merged or deleted tag drops out).
       const keepNames = (list) => list.splice(0, list.length, ...list.map((x) => same(names, x)).filter(Boolean));
       for (const list of runningNames) keepNames(list);
@@ -388,6 +404,15 @@ export function createTagBar({
       }
       bar.hidden = !photos.some((p) => p.ready);
       render();
+      baseline = scopeState();
+    },
+    // Re-scopes the selection to the visible photos; re-renders only when something the bar shows changed.
+    rescope() {
+      const pruned = selection.prune(visible());
+      if (!baseline) return; // nothing loaded (or reset): there is no bar to refresh
+      const now = scopeState();
+      if (pruned || now.ids !== baseline.ids || now.untagged !== baseline.untagged) render();
+      baseline = now;
     },
     reset() {
       gen += 1;
@@ -398,6 +423,7 @@ export function createTagBar({
       typedNew = [];
       armed = [];
       selection.clear();
+      baseline = null;
       queue.length = 0;
       inFlightIds.clear();
       runningNames.clear();

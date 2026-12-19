@@ -181,3 +181,65 @@ test("prune leaves an unchanged selection alone", () => {
   assert.equal(sel.has("p0"), true);
   assert.equal(sel.anchor, 0);
 });
+
+test("addUntagged adds ready photos with missing or empty stored categories, keeps the selection and the anchor", () => {
+  const p0 = photo("p0", true, []);
+  const p1 = photo("p1", true, ["nature"]);
+  const p2 = photo("p2", false, []);
+  const p3 = { id: "p3", ready: true };
+  const photos = [p0, p1, p2, p3];
+  const sel = createSelection();
+  sel.toggleAt(photos, 1, false);
+
+  sel.addUntagged(photos);
+
+  assert.equal(sel.has("p0"), true);
+  assert.equal(sel.has("p3"), true);
+  assert.equal(sel.has("p1"), true);
+  assert.equal(sel.has("p2"), false);
+  assert.equal(sel.anchor, 1);
+
+  sel.prune(photos);
+  assert.equal(sel.anchor, 1);
+
+  sel.toggleAt(photos, 3, true);
+  assert.deepEqual(ids(sel, photos), ["p0", "p1", "p3"]);
+});
+
+test("addUntagged tests the stored categories only, ignoring tags and description hashtags", () => {
+  const photos = [
+    { id: "p0", ready: true, categories: [], tags: ["beach"], description: "Shore #beach" },
+    { id: "p1", ready: true, categories: ["beach"], tags: ["beach"] },
+  ];
+  const sel = createSelection();
+
+  sel.addUntagged(photos);
+
+  assert.equal(sel.has("p0"), true);
+  assert.equal(sel.has("p1"), false);
+});
+
+test("prune returns true when it removed a selected id", () => {
+  const p0 = photo("p0");
+  const p1 = photo("p1");
+  const sel = createSelection();
+  sel.selectAll([p0, p1]);
+
+  const changed = sel.prune([p0]);
+
+  assert.equal(changed, true);
+  assert.equal(sel.has("p1"), false);
+  assert.equal(sel.has("p0"), true);
+});
+
+test("prune returns false when it removed no id", () => {
+  const p0 = photo("p0");
+  const p1 = photo("p1");
+  const sel = createSelection();
+  sel.toggleAt([p0, p1], 0, false);
+
+  const changed = sel.prune([p0, p1]);
+
+  assert.equal(changed, false);
+  assert.equal(sel.has("p0"), true);
+});
