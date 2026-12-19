@@ -115,9 +115,25 @@ export function buildHomeStreamHtml({
   totalMatched = 0,
   layout = "grid",
   renderTile,
+  selectedAdded = "",
+  selectedCollection = "",
+  selectedTag = "",
 } = {}) {
   if (totalMatched === 0) {
-    return `<div class="home-filter-empty"><p>No photos match the selected filters.</p></div>`;
+    const phrase = {
+      day: "the past 24 hours",
+      week: "the past 7 days",
+      month: "the past 30 days",
+    }[selectedAdded];
+    if (!phrase) {
+      return `<div class="home-filter-empty"><p>No photos match the selected filters.</p></div>`;
+    }
+    const otherFilters = Boolean(selectedCollection || selectedTag);
+    const msg = otherFilters
+      ? `No photos uploaded in ${phrase} match the selected filters.`
+      : `No photos were uploaded in ${phrase}.`;
+    const btnLabel = otherFilters ? "Clear filters" : "Show all photos";
+    return `<div class="home-filter-empty"><p>${msg}</p><p class="home-filter-empty-actions"><button type="button" id="home-empty-clear">${btnLabel}</button></p></div>`;
   }
   const layoutClass = layout && layout !== "grid" ? ` photo-grid-${escHome(layout)}` : "";
   const remaining = Math.max(0, totalMatched - visiblePhotos.length);

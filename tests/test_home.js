@@ -18,9 +18,40 @@ import {
   wireHomeGridKeyboard,
 } from "../site/home.js";
 import { Flags } from "../site/flags.js";
-import { sortPhotos } from "../site/sorter.js";
+import { sortPhotos, filterPhotosByTimeframe } from "../site/sorter.js";
+import { esc } from "../site/route-panel.js";
 
 const readSite = (name) => fs.readFileSync(new URL(`../site/${name}`, import.meta.url), "utf8");
+
+function extractAppFn(name, isAsync = true) {
+  const src = readSite("app.js");
+  const prefix = isAsync ? "async function" : "function";
+  const m = src.match(new RegExp(`${prefix} ${name}\\(([^)]*)\\)\\s*\\{([\\s\\S]*?)\\n\\}`));
+  assert.ok(m, `site/app.js defines ${prefix} ${name}()`);
+  return { params: m[1].split(",").map((p) => p.trim()).filter(Boolean), body: m[2] };
+}
+
+function runAppFn(name, scope, { args = [], isAsync = true } = {}) {
+  const { params, body } = extractAppFn(name, isAsync);
+  const keys = Object.keys(scope);
+  const ctor = isAsync
+    ? Object.getPrototypeOf(async function () {}).constructor
+    : Function;
+  const fn = new ctor(...keys, ...params, body);
+  return fn(...keys.map((k) => scope[k]), ...args);
+}
+
+function wcagContrast(hexA, hexB) {
+  const lum = (hex) => {
+    const h = hex.replace("#", "");
+    const rgb = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+    const lin = rgb.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const la = lum(hexA);
+  const lb = lum(hexB);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
 
 function fakeTile(id, rect) {
   let focused = false;
@@ -383,4 +414,294 @@ test("R12 & R5: help modal title/shortcuts, Escape handler, and #home-error / #h
   assert.ok(appJs.includes('id="home-retry"'));
   assert.ok(appJs.includes("closeHelpModal()"));
   assert.ok(appJs.includes("closeLightbox({ restoreFocus: false })"));
+});
+
+// ---------------------------------------------------------------------------
+// Follow-up gaps: Added empty state, Sepia contrast, license.html, renderIndex & renderHome DOM tests
+// ---------------------------------------------------------------------------
+test("Added filter: filterPhotosByTimeframe returns [] for stale photos and buildHomeStreamHtml explains empty ranges", () => {
+  const nowMs = Date.UTC(2026, 11, 19, 12, 0, 0);
+  const oldPhotos = [
+    { id: "old1", ready: true, createdAt: Math.floor((nowMs - 14 * 86400 * 1000) / 1000) },
+    { id: "old2", ready: true, createdAt: Math.floor((nowMs - 40 * 86400 * 1000) / 1000) },
+  ];
+  assert.deepEqual(filterPhotosByTimeframe(oldPhotos, "week", nowMs), []);
+
+  const weekOnly = buildHomeStreamHtml({ visiblePhotos: [], totalMatched: 0, renderTile: () => "", selectedAdded: "week" });
+  assert.ok(weekOnly.includes("No photos were uploaded in the past 7 days."));
+  assert.ok(weekOnly.includes('id="home-empty-clear">Show all photos</button>'));
+
+  const dayOnly = buildHomeStreamHtml({ visiblePhotos: [], totalMatched: 0, renderTile: () => "", selectedAdded: "day" });
+  assert.ok(dayOnly.includes("No photos were uploaded in the past 24 hours."));
+
+  const monthOnly = buildHomeStreamHtml({ visiblePhotos: [], totalMatched: 0, renderTile: () => "", selectedAdded: "month" });
+  assert.ok(monthOnly.includes("No photos were uploaded in the past 30 days."));
+
+  const combined = buildHomeStreamHtml({
+    visiblePhotos: [],
+    totalMatched: 0,
+    renderTile: () => "",
+    selectedAdded: "week",
+    selectedTag: "alps",
+  });
+  assert.ok(combined.includes("No photos uploaded in the past 7 days match the selected filters."));
+  assert.ok(combined.includes('id="home-empty-clear">Clear filters</button>'));
+});
+
+test("Sepia theme: --muted meets WCAG AA (>= 4.5:1) against --bg, --surface and --surface-2", () => {
+  const css = readSite("styles.css");
+  const m = /:root\[data-theme="sepia"\]\s*\{([^}]*)\}/.exec(css);
+  assert.ok(m, "sepia theme block exists");
+  const token = (name) => new RegExp(`--${name}:\\s*(#[0-9a-f]{6})`, "i").exec(m[1])?.[1];
+  const muted = token("muted");
+  assert.ok(muted, "sepia defines --muted");
+  for (const bgName of ["bg", "surface", "surface-2"]) {
+    const bg = token(bgName);
+    const ratio = wcagContrast(muted, bg);
+    assert.ok(ratio >= 4.5, `sepia --muted (${muted}) vs --${bgName} (${bg}) is ${ratio.toFixed(2)}:1 (< 4.5)`);
+  }
+});
+
+test("license.html uses Home's flat editorial markup, theme script, and full nav without boxed surfaces", () => {
+  const html = readSite("license.html");
+  assert.ok(html.includes('localStorage.getItem("oc.theme")'));
+  assert.ok(html.includes('class="page-head"'));
+  assert.ok(html.includes('class="kicker"'));
+  for (const href of ["/#/", "/#/stream", "/#/index", "/#/favorites", "/#/search", "/#/map"]) {
+    assert.ok(html.includes(`href="${href}"`), `license.html nav includes ${href}`);
+  }
+  const style = /<style>([\s\S]*?)<\/style>/.exec(html)?.[1] ?? "";
+  assert.equal(style.includes("background: var(--surface)"), false);
+  assert.equal(style.includes("border-radius"), false);
+  assert.ok(html.includes('class="footer-motto"'));
+  assert.ok(html.includes("CC BY-SA 4.0 + AI Training Openness Addendum"));
+});
+
+// Shared minimal helpers for exercising extracted renderIndex / renderHome bodies.
+function makeDomControl(initialValue = "") {
+  const listeners = {};
+  return {
+    value: initialValue,
+    hidden: false,
+    textContent: "",
+    innerHTML: "",
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    dispatch(type) { for (const fn of (listeners[type] || []).slice()) fn(); },
+  };
+}
+
+function makeIndexHarness({ catalog, rejectError = null } = {}) {
+  const rendered = [];
+  const scrolled = [];
+  const activeNav = [];
+  const nodes = {
+    "index-tags": { scrollIntoView: () => scrolled.push("tags") },
+    "index-collections": { scrollIntoView: () => scrolled.push("collections") },
+  };
+  const scope = {
+    markActiveNav: (r) => activeNav.push(r),
+    render: (html) => rendered.push(html),
+    pageHead: ({ kicker = "", title, sub = "", extra = "" }) =>
+      `<div class="page-head">${kicker ? `<div class="kicker">${kicker}</div>` : ""}<h2>${esc(title)}</h2>${sub ? `<p>${sub}</p>` : ""}${extra}</div>`,
+    LOADING_HTML: `<section class="loading"><p>Loading…</p></section>`,
+    getCatalog: async () => {
+      if (rejectError) throw rejectError;
+      return catalog;
+    },
+    plural: (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`,
+    esc,
+    collectionCard: (c) => {
+      const cover = c.cover
+        ? `<img src="${esc(c.cover)}" data-fb="${esc(c.coverFallback || c.cover)}">`
+        : `<div class="placeholder"></div>`;
+      return `<a class="cover-card" href="#/collection/${encodeURIComponent(c.id)}">${cover}<strong>${esc(c.title)}</strong><span class="count">${Number(c.count) || 0}</span></a>`;
+    },
+    document: { getElementById: (id) => nodes[id] || null },
+  };
+  return { scope, rendered, scrolled, activeNav };
+}
+
+test("renderIndex DOM: renders covers and visible tags, escapes content, scrolls section, shows #/cloud note, handles empty and error", async () => {
+  const catalog = {
+    collections: [
+      { id: "c1", title: "Alpine <Trip>", count: 3, cover: "/img/1.jpg", coverFallback: "/img/1fb.jpg" },
+      { id: "c2", title: "No Cover", count: 1 },
+    ],
+    tags: [
+      { name: "snow", count: 2 },
+      { name: 'a&"b"', count: 1 },
+      { name: "secret", count: 1, hidden: true },
+    ],
+  };
+
+  // Default load: no scroll, skips hidden tag, escapes titles and tags
+  const h1 = makeIndexHarness({ catalog });
+  await runAppFn("renderIndex", h1.scope);
+  const html1 = h1.rendered.at(-1);
+  assert.deepEqual(h1.activeNav, ["/index"]);
+  assert.ok(html1.includes("2 collections · 2 tags"));
+  assert.ok(html1.includes("Alpine &lt;Trip&gt;"));
+  assert.ok(html1.includes('data-fb="/img/1fb.jpg"'));
+  assert.ok(html1.includes('<div class="placeholder"></div>'));
+  assert.ok(html1.includes('href="#/t/a%26%22b%22"'));
+  assert.ok(html1.includes("a&amp;&quot;b&quot;"));
+  assert.equal(html1.includes("secret"), false);
+  assert.deepEqual(h1.scrolled, []);
+
+  // Section scrolling + #/cloud retirement note
+  const note = "The tag cloud has been retired — browse tags here.";
+  const h2 = makeIndexHarness({ catalog });
+  await runAppFn("renderIndex", h2.scope, { args: ["tags", note] });
+  const html2 = h2.rendered.at(-1);
+  assert.deepEqual(h2.scrolled, ["tags"]);
+  assert.match(html2, /<section id="index-tags"[\s\S]*<p class="index-note">The tag cloud has been retired — browse tags here\.<\/p>/);
+
+  const h3 = makeIndexHarness({ catalog });
+  await runAppFn("renderIndex", h3.scope, { args: ["collections"] });
+  assert.deepEqual(h3.scrolled, ["collections"]);
+
+  // Empty catalog with note
+  const hEmpty = makeIndexHarness({ catalog: { collections: [], tags: [] } });
+  await runAppFn("renderIndex", hEmpty.scope, { args: ["tags", note] });
+  assert.ok(hEmpty.rendered.at(-1).includes(`<p class="index-note">${note}</p>`));
+  assert.ok(hEmpty.rendered.at(-1).includes("No collections or tags yet."));
+
+  // Error state escapes error text
+  const hErr = makeIndexHarness({ rejectError: new Error("<boom>") });
+  await runAppFn("renderIndex", hErr.scope);
+  assert.ok(hErr.rendered.at(-1).includes("Couldn't load the index: &lt;boom&gt;"));
+});
+
+function makeHomeHarness({ photos, catalog = null } = {}) {
+  const rendered = [];
+  let els = {};
+  const mountCalls = [];
+  const doc = {
+    getElementById(id) {
+      if (id === "home-empty-clear") {
+        if (!els["home-stream"]?.innerHTML.includes('id="home-empty-clear"')) {
+          delete els["home-empty-clear"];
+          return null;
+        }
+        return (els["home-empty-clear"] ||= makeDomControl());
+      }
+      return els[id] || null;
+    },
+    querySelector: () => null,
+  };
+  const render = (html) => {
+    rendered.push(html);
+    els = {};
+    if (html.includes('id="home-summary"')) els["home-summary"] = makeDomControl();
+    if (html.includes('id="home-filter-collection"')) els["home-filter-collection"] = makeDomControl("");
+    if (html.includes('id="home-filter-tag"')) els["home-filter-tag"] = makeDomControl("");
+    if (html.includes('id="home-filter-added"')) {
+      const m = /<option value="([^"]*)" selected>/.exec(html.slice(html.indexOf('id="home-filter-added"')));
+      els["home-filter-added"] = makeDomControl(m ? m[1] : "");
+    }
+    if (html.includes('id="home-filter-clear"')) els["home-filter-clear"] = makeDomControl();
+    if (html.includes('id="home-stream"')) els["home-stream"] = makeDomControl();
+  };
+  const scope = {
+    homeRenderSeq: 0,
+    spatialCleanup: null,
+    homeCleanup: null,
+    currentSort: "date-desc",
+    currentLayout: "grid",
+    HOME_PAGE_SIZE,
+    markActiveNav: () => {},
+    cleanupHome: () => {},
+    document: { ...doc, body: { classList: { remove: () => {} } } },
+    render,
+    pageHead: ({ title }) => `<h2>${esc(title)}</h2>`,
+    getPhotos: async () => photos,
+    getCatalog: async () => catalog,
+    esc,
+    buildHomeControlsHtml,
+    buildHomeStreamHtml,
+    formatHomeSummary,
+    filterHomePhotos,
+    filterPhotosByTimeframe,
+    sortPhotos,
+    Flags: { isEnabled: () => true },
+    galleryControlsHtml: () => "",
+    photoTile: (p) => `<div class="photo-item" data-id="${esc(p.id)}"></div>`,
+    mountPhotoGrid: async (list) => { mountCalls.push(list.map((p) => p.id)); },
+    wireGalleryControls: () => {},
+    wireHomeGridKeyboard: () => () => {},
+    getPhotosInVisualOrder: (_, list) => list,
+    openLightbox: () => {},
+    isAnyOverlayOpen: () => false,
+    gridClass: () => "photo-grid",
+  };
+  return { scope, elsRef: () => els, rendered, mountCalls };
+}
+
+test("renderHome DOM: stale #/recent shows explanation + Show all photos button that resets the stream", async () => {
+  const nowS = Math.floor(Date.now() / 1000);
+  const photos = [
+    { id: "old1", ready: true, createdAt: nowS - 14 * 86400, tags: ["alps"] },
+    { id: "old2", ready: true, createdAt: nowS - 45 * 86400, tags: ["city"] },
+  ];
+  const h = makeHomeHarness({ photos, catalog: { collections: [], tags: [{ name: "alps", count: 1 }] } });
+  await runAppFn("renderHome", h.scope, { args: ["/stream", "week"] });
+  const els = h.elsRef();
+  assert.equal(els["home-summary"].textContent, "0 of 2 photos");
+  assert.equal(els["home-filter-clear"].hidden, false);
+  assert.ok(els["home-stream"].innerHTML.includes("No photos were uploaded in the past 7 days."));
+  assert.ok(els["home-stream"].innerHTML.includes('id="home-empty-clear">Show all photos</button>'));
+
+  // Clicking #home-empty-clear resets Added and renders both photos
+  h.scope.document.getElementById("home-empty-clear").dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(els["home-filter-added"].value, "");
+  assert.equal(els["home-filter-clear"].hidden, true);
+  assert.equal(els["home-summary"].textContent, "2 photos · 0 collections · 1 tag");
+  assert.deepEqual(h.mountCalls.at(-1), ["old1", "old2"]);
+});
+
+test("renderHome DOM: Added filter sorts by upload time, updates on change, and combines with tag filter", async () => {
+  const nowS = Math.floor(Date.now() / 1000);
+  const photos = [
+    // Captured older, uploaded MORE recently -> should come first when Added is active
+    { id: "recent-upload", ready: true, takenAt: "2020-01-01T10:00", createdAt: nowS - 3600, tags: ["alps"] },
+    // Captured newer, uploaded LESS recently (still within 7 days)
+    { id: "recent-capture", ready: true, takenAt: "2026-12-18T10:00", createdAt: nowS - 3 * 86400, tags: ["city"] },
+    // Uploaded 20 days ago (only matches month)
+    { id: "month-only", ready: true, takenAt: "2026-11-01T10:00", createdAt: nowS - 20 * 86400, tags: ["alps"] },
+  ];
+  const h = makeHomeHarness({
+    photos,
+    catalog: { collections: [], tags: [{ name: "alps", count: 2 }, { name: "city", count: 1 }] },
+  });
+  await runAppFn("renderHome", h.scope, { args: ["/stream", "week"] });
+  const els = h.elsRef();
+  assert.deepEqual(h.mountCalls.at(-1), ["recent-upload", "recent-capture"]);
+
+  // Narrow to day -> only recent-upload remains
+  els["home-filter-added"].value = "day";
+  els["home-filter-added"].dispatch("change");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.mountCalls.at(-1), ["recent-upload"]);
+
+  // Combine day + city -> combined empty state with Clear filters
+  els["home-filter-tag"].value = "city";
+  els["home-filter-tag"].dispatch("change");
+  await new Promise((r) => setImmediate(r));
+  assert.ok(els["home-stream"].innerHTML.includes("No photos uploaded in the past 24 hours match the selected filters."));
+  assert.ok(els["home-stream"].innerHTML.includes("Clear filters"));
+
+  // Switch to month with city -> matches recent-capture only
+  els["home-filter-added"].value = "month";
+  els["home-filter-added"].dispatch("change");
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(h.mountCalls.at(-1), ["recent-capture"]);
+
+  // Clear filters button resets everything
+  els["home-filter-clear"].dispatch("click");
+  await new Promise((r) => setImmediate(r));
+  assert.equal(els["home-filter-added"].value, "");
+  assert.equal(els["home-filter-tag"].value, "");
+  assert.equal(els["home-filter-clear"].hidden, true);
+  assert.equal(h.mountCalls.at(-1).length, 3);
 });

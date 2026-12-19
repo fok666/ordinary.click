@@ -766,6 +766,17 @@ async function renderHome(navRoute = "/", added = "") {
   const clearBtn = document.getElementById("home-filter-clear");
   const streamEl = document.getElementById("home-stream");
 
+  function clearFilters() {
+    selectedCollection = "";
+    selectedTag = "";
+    selectedAdded = "";
+    if (collectionSelect) collectionSelect.value = "";
+    if (tagSelect) tagSelect.value = "";
+    if (addedSelect) addedSelect.value = "";
+    pageSize = HOME_PAGE_SIZE;
+    renderStream();
+  }
+
   async function renderStream() {
     const isFiltered = Boolean(selectedCollection || selectedTag || selectedAdded);
     const pool = selectedAdded ? filterPhotosByTimeframe(photos, selectedAdded) : photos;
@@ -793,7 +804,12 @@ async function renderHome(navRoute = "/", added = "") {
         totalMatched: sorted.length,
         layout: layoutStrategy,
         renderTile: photoTile,
+        selectedAdded,
+        selectedCollection,
+        selectedTag,
       });
+
+      document.getElementById("home-empty-clear")?.addEventListener("click", clearFilters);
 
       const moreBtn = document.getElementById("home-stream-more");
       moreBtn?.addEventListener("click", () => {
@@ -823,16 +839,7 @@ async function renderHome(navRoute = "/", added = "") {
     renderStream();
   });
 
-  clearBtn?.addEventListener("click", () => {
-    selectedCollection = "";
-    selectedTag = "";
-    selectedAdded = "";
-    if (collectionSelect) collectionSelect.value = "";
-    if (tagSelect) tagSelect.value = "";
-    if (addedSelect) addedSelect.value = "";
-    pageSize = HOME_PAGE_SIZE;
-    renderStream();
-  });
+  clearBtn?.addEventListener("click", clearFilters);
 
   const galleryControlsEl = document.querySelector("#home-controls .gallery-controls");
   if (galleryControlsEl) {
@@ -937,16 +944,17 @@ async function renderSpatial() {
 // #/index is the page; #/collections and #/tags (#/categories) open it at
 // their section, so breadcrumbs and old links keep working.
 // ---------------------------------------------------------------------------
-async function renderIndex(section = "") {
+async function renderIndex(section = "", note = "") {
   markActiveNav("/index");
   render(pageHead({ title: "Index" }) + LOADING_HTML);
+  const noteHtml = note ? `<p class="index-note">${esc(note)}</p>` : "";
   try {
     const cat = await getCatalog(true);
     const collections = cat.collections || [];
     // Single-photo tags whose photo has other tags are server-marked hidden.
     const tags = (cat.tags || []).filter((t) => !t.hidden);
     if (!collections.length && !tags.length) {
-      render(`${pageHead({ title: "Index" })}<section class="empty"><p>No collections or tags yet.</p></section>`);
+      render(`${pageHead({ title: "Index" })}${noteHtml}<section class="empty"><p>No collections or tags yet.</p></section>`);
       return;
     }
     render(`
@@ -955,6 +963,7 @@ async function renderIndex(section = "") {
         title: "Index",
         sub: "Curated collections, and the tags that run through the archive.",
       })}
+      ${collections.length && !tags.length ? noteHtml : ""}
       ${collections.length ? `
       <section id="index-collections" class="index-section" aria-labelledby="index-collections-h">
         <h3 id="index-collections-h" class="section-label">Collections</h3>
@@ -963,6 +972,7 @@ async function renderIndex(section = "") {
       ${tags.length ? `
       <section id="index-tags" class="index-section" aria-labelledby="index-tags-h">
         <h3 id="index-tags-h" class="section-label">Tags</h3>
+        ${noteHtml}
         <div class="index-list">${tags.map((t) => `
           <a class="index-row" href="#/t/${encodeURIComponent(t.name)}"><span class="lbl">${esc(t.name)}</span><span class="count">${Number(t.count) || 0}</span></a>`).join("")}
         </div>
@@ -1532,6 +1542,7 @@ function route() {
   // Legacy aliases: "recent" is the stream narrowed to the past week's uploads.
   if (hash === "/recent" || hash === "/latest") return renderHome("/stream", "week");
   if (hash === "/index") return renderIndex();
+  if (hash === "/cloud") return renderIndex("tags", "The tag cloud has been retired \u2014 browse tags here.");
   if (hash === "/tags" || hash === "/categories") return renderIndex("tags");
   if (hash === "/collections") return renderIndex("collections");
   if (hash === "/map") return renderMap();
