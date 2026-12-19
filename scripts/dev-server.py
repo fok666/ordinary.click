@@ -26,6 +26,7 @@ Features:
     DELETE /api/admin/collections/<id>
     PUT  /api/admin/tags/<name>         (bulk stored-tag rename/merge; alias: categories)
     DELETE /api/admin/tags/<name>       (bulk stored-tag removal; alias: categories)
+    POST /api/admin/tags/bulk           (delete or merge many stored tags in one call; always done)
     GET/POST/DELETE /api/admin/archives/...  (Instagram archives, shared ig_archive logic)
     POST /api/dev/archive-receiver?key=<key>  (streamed zip upload target)
     GET  /api/dev/auth  (provides a mock JWT token for offline admin testing)
@@ -266,6 +267,9 @@ def _safe_name(name: Any) -> str | None:
     if not name or not _NAME_RE.match(name):
         return None
     return name
+
+
+_BULK_MAX_NAMES = 500  # per POST /api/admin/tags/bulk call, as in the Lambda
 
 
 def _effective_tags(p: dict[str, Any]) -> list[str]:
@@ -770,6 +774,8 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             return self._archive_receiver(parsed)
         if self._archives(parsed):
             return
+        if path == "/api/admin/tags/bulk":
+            return self._bulk_tags(self._json_body())
 
         # Dev: upload receiver (multipart body is consumed, not parsed)
         if path == "/api/dev/mock-upload-receiver":
@@ -930,6 +936,45 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                 p["tags"] = _effective_tags(p)
                 count += 1
         return self._send_json({"removed": count, "category": old})
+
+    def _bulk_tags(self, body: Any) -> None:
+        bad_name = {"error": "invalid category name(s)"}
+        op = body.get("op") if isinstance(body, dict) else None
+        if op not in ("delete", "merge"):
+            return self._send_json({"error": "invalid op"}, 400)
+        raw = body.get("names")
+        if not isinstance(raw, list):
+            return self._send_json(bad_name, 400)
+        if len(raw) > _BULK_MAX_NAMES:
+            return self._send_json({"error": f"too many names (max {_BULK_MAX_NAMES})"}, 400)
+        names = [_safe_name(n) for n in raw]
+        into = _safe_name(body.get("into")) if op == "merge" else None
+        if not names or None in names or (op == "merge" and not into):
+            return self._send_json(bad_name, 400)
+        first: dict[str, str] = {}
+        for n in names:
+            first.setdefault(_fold(n), n)
+        drop = set(first)
+        if into:
+            drop.add(_fold(into))
+        changed = 0
+        for p in MOCK_PHOTOS:
+            stored = list(p.get("categories") or [])
+            if not any(_fold(t) in first for t in stored):
+                continue
+            cats = [t for t in stored if _fold(t) not in drop]
+            if into:
+                cats.append(into)
+                if set(cats) == set(stored):
+                    continue
+            p["categories"] = cats
+            p["tags"] = _effective_tags(p)
+            changed += 1
+        out: dict[str, Any] = {"op": op, "changed": changed, "names": list(first.values())}
+        if into:
+            out["into"] = into
+        out["done"] = True
+        return self._send_json(out)
 
     def do_PUT(self) -> None:
         parsed = urllib.parse.urlparse(self.path)

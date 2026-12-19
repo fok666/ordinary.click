@@ -35,6 +35,7 @@ re-checked here, see `_jwt_claims`):
     DELETE /api/admin/collections/<id>        -> delete a collection (unlinks photos)
     PUT    /api/admin/tags/<name>             -> rename a stored tag across all photos
     DELETE /api/admin/tags/<name>             -> remove a stored tag from all photos
+    POST   /api/admin/tags/bulk               -> delete or merge many stored tags in one scan
 
 Instagram archive routes (/api/admin/archives/...) live in ig_archive.route; this
 module supplies the S3 store and DynamoDB catalog ports and the zip presign.
@@ -883,6 +884,76 @@ def _delete_tag(name: str) -> dict:
     return _response(200, {"removed": count, "category": old})
 
 
+# Wall-clock budget for the bulk route's write loop (seconds since it started).
+_BULK_BUDGET_SECONDS = 20
+_BULK_MAX_NAMES = 500
+
+
+def _parse_bulk_request(body: Any) -> tuple[str, dict[str, str], str | None] | dict:
+    """Validate a bulk body in the spec's order.
+
+    Returns (op, first, into) where `first` maps each fold key to the first
+    spelling given, or a 400 response.
+    """
+    if not isinstance(body, dict) or body.get("op") not in ("delete", "merge"):
+        return _response(400, {"error": "invalid op"})
+    op = body["op"]
+    raw = body.get("names")
+    if not isinstance(raw, list):
+        return _response(400, {"error": "invalid category name(s)"})
+    if len(raw) > _BULK_MAX_NAMES:
+        return _response(400, {"error": f"too many names (max {_BULK_MAX_NAMES})"})
+    names = [_safe_name(n) if isinstance(n, str) else None for n in raw]
+    into = _safe_name(body["into"]) if op == "merge" and isinstance(body.get("into"), str) else None
+    if not names or None in names or (op == "merge" and not into) or not _ddb:
+        return _response(400, {"error": "invalid category name(s)"})
+    first: dict[str, str] = {}
+    for n in names:
+        first.setdefault(_fold(n), n)
+    return op, first, into
+
+
+def _bulk_tags(body: Any) -> dict:
+    """POST /api/admin/tags/bulk: {op: delete|merge, names, [into]} -> {op, changed, names[, into], done}."""
+    deadline = time.monotonic() + _BULK_BUDGET_SECONDS
+    parsed = _parse_bulk_request(body)
+    if isinstance(parsed, dict):
+        return parsed
+    op, first, into = parsed
+    keys = set(first)
+    drop = keys | {_fold(into)} if into else keys
+    changed = 0
+    done = True
+    for p in _all_photos():
+        stored = set(p.get("categories", set()))
+        hits = {t for t in stored if _fold(t) in keys}
+        if not hits:
+            continue
+        if op == "delete":
+            update = {
+                "UpdateExpression": "DELETE categories :hits",
+                "ExpressionAttributeValues": {":hits": hits},
+            }
+        else:
+            cats = {t for t in stored if _fold(t) not in drop} | {into}
+            if cats == stored:
+                continue
+            update = {
+                "UpdateExpression": "SET categories = :cats",
+                "ExpressionAttributeValues": {":cats": cats},
+            }
+        if time.monotonic() >= deadline:
+            done = False
+            break
+        _ddb.update_item(Key={"pk": PHOTO_PK, "sk": p["sk"]}, **update)
+        changed += 1
+    out = {"op": op, "changed": changed, "names": list(first.values())}
+    if into:
+        out["into"] = into
+    out["done"] = done
+    return _response(200, out)
+
+
 # --- Instagram archives: ports for ig_archive -------------------------------
 
 def _conditional_failed(exc: Exception) -> bool:
@@ -1157,6 +1228,8 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
             return _update_collection(unquote(admin[1]), b)
         if method == "DELETE" and len(admin) == 2 and admin[0] == "collections":
             return _delete_collection(unquote(admin[1]))
+        if method == "POST" and admin == ["tags", "bulk"]:
+            return _bulk_tags(body)
         if method == "PUT" and len(admin) == 2 and admin[0] in ("tags", "categories"):
             return _rename_tag(unquote(admin[1]), b)
         if method == "DELETE" and len(admin) == 2 and admin[0] in ("tags", "categories"):

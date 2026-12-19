@@ -137,6 +137,7 @@ archives/<archiveId>/index.json    # Post index built server-side from the zips
   `POST .../import` (1–10 ids), `POST .../state` (`skipped`|`new`), `DELETE /api/admin/archives/<id>` (body `{confirm: <name>}`).
   Only allowlisted zip entries are read (`posts_N.html`, `archived_posts.html`, `posts.html`, `media/posts|archived_posts/*`); never DMs, likes, stories, reels.
   Spec: [docs/specs/admin-ig-import.md](docs/specs/admin-ig-import.md)
+- `POST /api/admin/tags/bulk` — body `{op:"delete", names}` or `{op:"merge", names, into}` (1–500 names), one scan, 20 s write budget, returns `{op, changed, names[, into], done}` (`done` false = budget spent, resend the same body to continue); JWT required.
 - Tag names, photo ids and collection ids are regex-validated server-side
 
 ## Security Notes
