@@ -4756,3 +4756,25 @@ test("admin-stamp-stale-tags #1: filter on #X, unstamp the only photo, its card 
   assert.equal(photoCards(el("photos-grid").innerHTML).length, 0);
   assert.match(el("photos-grid").innerHTML, /No photos tagged #Nature\./);
 });
+
+test("admin-stamp-stale-tags #2: filter on #X, remove the tile tag while a hashtag keeps it, the card stays in the filtered grid", async () => {
+  // GIVEN ID_1 stored under Nature and its description also says #Nature, so the API's effective tags keep Nature
+  const server = makeServer({
+    photos: [photo(ID_1, { categories: ["Nature"], tags: ["Nature"], description: "Pine #Nature" })],
+    tags: [{ name: "Nature", count: 1 }],
+  });
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ categories: [], tags: ["Nature"] }),
+  });
+  const badge = { textContent: "#Nature (1)", dataset: {}, closest: (sel) => (sel === ".tag-badge" ? badge : null) };
+  el("tags-list").dispatch("click", { target: badge });
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
+
+  // WHEN the Nature tile tag is removed from ID_1 and the dashboard settles
+  el("photos-grid").dispatch("click", { target: tileTagDel(ID_1, "Nature") });
+  await settle();
+
+  // THEN the card stays in the filtered grid and no empty note shows
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
+  assert.doesNotMatch(el("photos-grid").innerHTML, /No photos tagged #Nature\./);
+});
