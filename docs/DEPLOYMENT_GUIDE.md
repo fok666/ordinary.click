@@ -211,8 +211,8 @@ In the photo editing modal (`✏️`):
 - Click **+ Add all** to accept all suggestions, or **Dismiss** to discard them.
 - If you prefer fully automatic tagging without manual approval, set `rekognition_auto_merge = true` in `terraform.tfvars`.
 
-### Enhancing any photo on demand
-In the same modal, **✨ Enhance with Rekognition** runs label detection now, even for photos uploaded
+### Tagging any photo with AI on demand
+In the same modal, **Tag with AI** runs label detection now, even for photos uploaded
 before tagging was enabled and even when `rekognition_enabled = false`. New labels are merged into the
 tag chips (case-insensitive, up to 25 tags) and matching suggestions disappear; nothing is stored until
 you click **Save**. The API Lambda synchronously invokes the processor (`POST /api/admin/photos/<id>/labels`),
