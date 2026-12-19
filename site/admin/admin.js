@@ -718,6 +718,12 @@ async function saveMeta(e) {
   commitTagInput();
   const lat = $("meta-lat").value;
   const lng = $("meta-lng").value;
+  // Both blank clears the location; one blank or invalid would make the server erase both coordinates
+  const badInput = $("meta-lat").validity?.badInput || $("meta-lng").validity?.badInput;
+  if (badInput || !parseCoordinatePair(lat, lng).ok) {
+    showBanner($("meta-error"), "Enter both latitude and longitude, or clear both");
+    return;
+  }
   const r = await runBusy(
     $("meta-save"),
     "Saving\u2026",

@@ -3033,26 +3033,87 @@ test("admin-location-modal #10: a rejected save shows an inline banner, keeps th
   assert.equal(env.local.getItem(RECENTS_KEY), "[]");
 });
 
-test("admin-location-modal #11: a half-typed location saves per field, keeps ai_tags out and records nothing", async () => {
-  // GIVEN photo A with ai_tags open in the modal, no AI control used, and no stored recents
+test("admin-location-modal #11: a lone latitude is refused with a banner, sends no PUT and records nothing", async () => {
+  // GIVEN photo A with coordinates in the modal, ai_tags present and no stored recents
   await openLocationModal({
-    photos: [photo(ID_A, { categories: ["nature"], ai_tags: ["forest"] })],
+    photos: [photo(ID_A, { ...PINE, ...ZURICH, categories: ["nature"], ai_tags: ["forest"] })],
     routes: PUT_OK,
   });
 
-  // WHEN only the latitude is typed and the form is submitted
+  // WHEN the longitude is cleared, the latitude is typed and the form is submitted
+  typeInto("meta-lng", "");
   typeInto("meta-lat", "47.37");
   await submitMeta();
 
-  // THEN the PUT has the latitude, a null longitude and no ai_tags, and the recents key was never written
+  // THEN no PUT is sent (the stored location is not erased), the pair banner shows and the recents key was never written
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-error").hidden, false);
+  assert.equal(el("meta-error").innerHTML, "Enter both latitude and longitude, or clear both");
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(env.local.getItem(RECENTS_KEY), null);
+});
+
+test("admin-location-modal #11b: a lone longitude is refused the same way", async () => {
+  // GIVEN photo A with coordinates in the modal
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK });
+
+  // WHEN only the longitude is kept and the form is submitted
+  typeInto("meta-lat", "");
+  typeInto("meta-lng", "8.5417");
+  await submitMeta();
+
+  // THEN no PUT is sent and the pair banner shows
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-error").innerHTML, "Enter both latitude and longitude, or clear both");
+  assert.equal(el("meta-modal").hidden, false);
+});
+
+test("admin-location-modal #11c: an out-of-range latitude is refused before the PUT even when longitude is valid", async () => {
+  // GIVEN photo A in the modal
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK });
+
+  // WHEN latitude 95 and longitude 0 are typed and the form is submitted
+  typeInto("meta-lat", "95");
+  typeInto("meta-lng", "0");
+  await submitMeta();
+
+  // THEN no PUT is sent and the pair banner shows
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-error").innerHTML, "Enter both latitude and longitude, or clear both");
+});
+
+test("admin-location-modal #11c2: an unparsable latitude (badInput, empty value) is refused even though the pair reads as blank", async () => {
+  // GIVEN photo A in the modal
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK });
+
+  // WHEN latitude is typed as text the browser rejects (value reads "") with longitude cleared, and the form is submitted
+  typeInto("meta-lng", "");
+  el("meta-lat").value = "";
+  el("meta-lat").validity = { badInput: true };
+  await submitMeta();
+
+  // THEN no PUT is sent and the pair banner shows
+  assert.equal(photoPuts().length, 0);
+  assert.equal(el("meta-error").hidden, false);
+  assert.equal(el("meta-error").innerHTML, "Enter both latitude and longitude, or clear both");
+});
+
+test("admin-location-modal #11d: clearing both coordinates still sends a PUT with null latitude and longitude", async () => {
+  // GIVEN photo A with coordinates in the modal
+  await openLocationModal({ photos: [photo(ID_A, { ...PINE, ...ZURICH })], routes: PUT_OK });
+
+  // WHEN both fields are cleared and the form is submitted
+  typeInto("meta-lat", "");
+  typeInto("meta-lng", "");
+  await submitMeta();
+
+  // THEN the PUT clears the location and no banner shows
   const puts = photoPuts();
   assert.equal(puts.length, 1);
-  assert.equal(puts[0].url, `/api/admin/photos/${ID_A}`);
   const body = JSON.parse(puts[0].init.body);
-  assert.equal(body.latitude, 47.37);
+  assert.equal(body.latitude, null);
   assert.equal(body.longitude, null);
-  assert.equal("ai_tags" in body, false);
-  assert.equal(env.local.getItem(RECENTS_KEY), null);
+  assert.equal(el("meta-error").hidden, true);
 });
 
 test("admin-location-modal #12: without Leaflet the map button says so while a recent chip still fills and saves", async () => {
@@ -4903,4 +4964,48 @@ test("admin-scope-wiring #8: a finished stamp removes Select untagged while the 
   // cleanup: let B finish
   heldB.resolve();
   await settle();
+});
+
+test("admin-stamp-stale-tags #1: filter on #X, unstamp the only photo, its card leaves the grid and the empty note shows", async () => {
+  // GIVEN ID_1 stored under Nature (the API's effective tags carry it too) and the grid filtered on #Nature
+  const server = makeServer({
+    photos: [photo(ID_1, { categories: ["Nature"], tags: ["Nature"] })],
+    tags: [{ name: "Nature", count: 1 }],
+  });
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ categories: [], tags: [] }),
+  });
+  const badge = { textContent: "#Nature (1)", dataset: {}, closest: (sel) => (sel === ".tag-badge" ? badge : null) };
+  el("tags-list").dispatch("click", { target: badge });
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
+
+  // WHEN the Nature tile tag is removed from ID_1 and the dashboard settles
+  el("photos-grid").dispatch("click", { target: tileTagDel(ID_1, "Nature") });
+  await settle();
+
+  // THEN the card is gone from the filtered grid and the empty note names the tag
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 0);
+  assert.match(el("photos-grid").innerHTML, /No photos tagged #Nature\./);
+});
+
+test("admin-stamp-stale-tags #2: filter on #X, remove the tile tag while a hashtag keeps it, the card stays in the filtered grid", async () => {
+  // GIVEN ID_1 stored under Nature and its description also says #Nature, so the API's effective tags keep Nature
+  const server = makeServer({
+    photos: [photo(ID_1, { categories: ["Nature"], tags: ["Nature"], description: "Pine #Nature" })],
+    tags: [{ name: "Nature", count: 1 }],
+  });
+  await bootSignedIn(server, {
+    [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ categories: [], tags: ["Nature"] }),
+  });
+  const badge = { textContent: "#Nature (1)", dataset: {}, closest: (sel) => (sel === ".tag-badge" ? badge : null) };
+  el("tags-list").dispatch("click", { target: badge });
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
+
+  // WHEN the Nature tile tag is removed from ID_1 and the dashboard settles
+  el("photos-grid").dispatch("click", { target: tileTagDel(ID_1, "Nature") });
+  await settle();
+
+  // THEN the card stays in the filtered grid and no empty note shows
+  assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
+  assert.doesNotMatch(el("photos-grid").innerHTML, /No photos tagged #Nature\./);
 });
