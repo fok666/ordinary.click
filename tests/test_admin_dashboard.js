@@ -4392,15 +4392,18 @@ test("admin-enhance #3: a failed POST banners in the modal; a 401 expires the se
   assertSessionExpired();
 });
 
-test("admin-enhance #4: labels arriving after the modal closed are ignored", async () => {
+test("admin-enhance #4: labels arriving after the modal was closed and reopened on the same photo are ignored", async () => {
   const pending = deferred();
   await openAiModal([], ["nature"], { [`POST ${LABELS_URL}`]: () => pending.promise });
   el("meta-enhance").dispatch("click");
   await flush();
   el("meta-cancel").dispatch("click");
+  // Reopen without settle(): it waits for every in-flight request, including the held POST.
+  el("photos-grid").dispatch("click", { target: controlFromTag("button", { "data-action": "edit-photo", "data-id": ID_A }) });
+  await flush();
+  assert.equal(el("meta-modal").hidden, false);
   pending.resolve(jsonResponse({ labels: ["sky"] }));
   await settle();
-  await openEdit();
   assert.deepEqual(chipLabels(), ["nature"]);
   assert.equal(el("meta-enhance-note").textContent, "");
 });

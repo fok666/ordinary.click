@@ -184,6 +184,7 @@ let uploadTags = new Set(); // pre-upload tags; page memory only
 let editingPhoto = null;
 let editingTags = new Set();
 let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
+let metaSession = 0; // bumped per openMetaModal, so a late Enhance reply never lands in a reopened modal
 let aiTouched = false; // true once any AI suggestion control was used in the open modal
 
 // ---------------------------------------------------------------------------
@@ -413,6 +414,7 @@ function approveAiTag(tag) {
 async function enhanceTags() {
   const photo = editingPhoto;
   if (!photo) return;
+  const session = metaSession;
   clearBanner($("meta-error"));
   $("meta-enhance-note").textContent = "";
   let labels = [];
@@ -420,7 +422,7 @@ async function enhanceTags() {
     const res = await fetchAuthed(`/api/admin/photos/${encodeURIComponent(photo.id)}/labels`, jsonRequest("POST", {}));
     labels = Array.isArray(res?.labels) ? res.labels : [];
   });
-  if (r.skipped || !metaModal.isOpen || editingPhoto !== photo) return; // closed or switched photo meanwhile
+  if (r.skipped || !metaModal.isOpen || session !== metaSession) return; // closed or reopened meanwhile
   if (!r.ok) {
     if (isUnauthorized(r.error)) expireSession();
     else showBanner($("meta-error"), `Failed to enhance tags: ${errorText(r.error)}`);
@@ -611,6 +613,7 @@ function openMetaModal(id, opener) {
   const photo = photos.find((p) => p.id === id);
   if (!photo) return;
   editingPhoto = photo;
+  metaSession += 1;
   editingTags = new Set(photo.categories || []);
   pendingAiTags = [...(photo.ai_tags || [])];
   aiTouched = false;
