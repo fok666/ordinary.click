@@ -1079,6 +1079,27 @@ class ReplaceRouteTest(unittest.TestCase):
         self.assertTrue(json.loads(resp["body"])["retry"])
         self.assert_nothing_written()
 
+    def assert_ledger_call(self, call):
+        """Ledger write: a missing row becomes a full imported row; only imported old/new rows re-point."""
+        self.assertEqual(call["Key"], {"pk": "IGMEDIA", "sk": "1789"})
+        self.assertEqual(call["UpdateExpression"], "SET #s = :imported, photoId = :new, updatedAt = :now")
+        self.assertEqual(call["ConditionExpression"],
+                         "attribute_not_exists(sk) OR (#s = :imported AND photoId IN (:old, :new))")
+        self.assertEqual(call["ExpressionAttributeNames"], {"#s": "state"})
+        vals = dict(call["ExpressionAttributeValues"])
+        self.assertIsInstance(vals.pop(":now"), int)
+        self.assertEqual(vals, {":imported": "imported", ":new": ID2, ":old": ID1})
+
+    def test_absent_ledger_row_is_created_as_imported(self):
+        # MagicMock does not evaluate conditions: an absent row passes `attribute_not_exists(sk)`,
+        # so the update must carry state, photoId and updatedAt to upsert a complete row.
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        ledger = [c.kwargs for c in self.ddb.update_item.call_args_list if c.kwargs["Key"]["pk"] == "IGMEDIA"]
+        self.assertEqual(len(ledger), 1)
+        self.assert_ledger_call(ledger[0])
+        self.ddb.delete_item.assert_called_once()
+
     def test_happy_path_moves_cover_ledger_and_deletes_old(self):
         resp = self.replace({"newId": ID2})
         self.assertEqual(resp["statusCode"], 200, resp)
@@ -1099,9 +1120,7 @@ class ReplaceRouteTest(unittest.TestCase):
         self.assertIn("coverPhotoId", cover_call["UpdateExpression"])
 
         self.assertEqual(ledger_call["Key"], {"pk": "IGMEDIA", "sk": "1789"})
-        self.assertEqual(ledger_call["ConditionExpression"],
-                         "attribute_not_exists(photoId) OR photoId IN (:old, :new)")
-        self.assertEqual(ledger_call["ExpressionAttributeValues"], {":new": ID2, ":old": ID1})
+        self.assert_ledger_call(ledger_call)
 
         keys = [o["Key"] for o in self.s3.delete_objects.call_args.kwargs["Delete"]["Objects"]]
         self.assertEqual(keys, [f"originals/{ID1}.jpg", f"display/{ID1}.jpg", f"thumbs/{ID1}.jpg"])

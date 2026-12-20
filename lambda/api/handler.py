@@ -802,9 +802,11 @@ def _replace_photo(old_id: str, body: dict) -> dict:
         try:
             _ddb.update_item(
                 Key={"pk": IGMEDIA_PK, "sk": str(old["igMediaId"])},
-                UpdateExpression="SET photoId = :new",
-                ConditionExpression="attribute_not_exists(photoId) OR photoId IN (:old, :new)",
-                ExpressionAttributeValues={":new": new_pid, ":old": old_pid},
+                UpdateExpression="SET #s = :imported, photoId = :new, updatedAt = :now",
+                ConditionExpression="attribute_not_exists(sk) OR (#s = :imported AND photoId IN (:old, :new))",
+                ExpressionAttributeNames={"#s": "state"},
+                ExpressionAttributeValues={":imported": "imported", ":new": new_pid,
+                                           ":old": old_pid, ":now": int(time.time())},
             )
         except Exception as exc:  # noqa: BLE001
             if not _conditional_failed(exc):
