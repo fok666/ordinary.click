@@ -338,6 +338,11 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("meta-location-map-btn");
   add("meta-location-recent");
   add("meta-cancel");
+  add("meta-preview", { hidden: true });
+  add("photo-preview-modal", { hidden: true });
+  add("photo-preview-close");
+  add("photo-preview-img");
+  add("photo-preview-caption", { hidden: true });
   add("bulk-location", { hidden: true });
   add("bulk-location-title");
   add("bulk-location-form");
@@ -6459,4 +6464,130 @@ test("admin-bulk-location #12: signing out while the form is open closes it", as
   // THEN the form is closed and no write was sent
   assert.equal(el("bulk-location").hidden, true);
   assert.equal(photoPuts().length, 0);
+});
+
+test("admin-photo-preview #1: ready cards render a Preview button, unready cards do not, and clicking Preview opens the full-size image", async () => {
+  await bootSignedIn(
+    makeServer({
+      photos: [
+        photo(ID_1, {
+          url: "/images/full-1.jpg",
+          thumb: "/thumbs/thumb-1.jpg",
+          width: 1200,
+          height: 2400,
+          description: "Tall vertical shot",
+        }),
+        photo(ID_2, { ready: false, description: "Still processing" }),
+      ],
+    }),
+  );
+
+  const [readyCard, pendingCard] = photoCards(el("photos-grid").innerHTML);
+  const previewBtn = mustFind(readyCard.html, "preview-photo", ID_1);
+  assert.equal(findControl(pendingCard.html, "preview-photo", ID_2), null);
+
+  el("photos-grid").dispatch("click", { target: previewBtn });
+  await flush();
+
+  assert.equal(el("photo-preview-modal").hidden, false);
+  assert.equal(el("photo-preview-img").src, "/images/full-1.jpg");
+  assert.equal(el("photo-preview-img").alt, "Tall vertical shot");
+  assert.equal(el("photo-preview-caption").textContent, "1200×2400 · Tall vertical shot");
+  assert.equal(el("photo-preview-caption").hidden, false);
+  assert.equal(document.activeElement, el("photo-preview-close"));
+
+  el("photo-preview-close").dispatch("click");
+  await flush();
+
+  assert.equal(el("photo-preview-modal").hidden, true);
+  assert.equal(el("photo-preview-img").src, "");
+  assert.equal(el("photo-preview-caption").hidden, true);
+  assert.equal(document.activeElement, previewBtn);
+});
+
+test("admin-photo-preview #2: clicking a ready card thumbnail opens preview unless stamp mode is armed", async () => {
+  await bootSignedIn(
+    makeServer({
+      photos: [photo(ID_1, { url: "/images/full-1.jpg", thumb: "/thumbs/thumb-1.jpg", categories: ["street"] })],
+      tags: [{ name: "street", count: 1 }],
+    }),
+  );
+
+  const imgTarget = {
+    closest: (sel) => {
+      if (sel === ".photo-card img") return imgTarget;
+      if (sel === ".photo-card") return { dataset: { id: ID_1 } };
+      return null;
+    },
+    focus: () => (document.activeElement = imgTarget),
+  };
+
+  el("photos-grid").dispatch("click", { target: imgTarget });
+  await flush();
+  assert.equal(el("photo-preview-modal").hidden, false);
+  assert.equal(el("photo-preview-img").src, "/images/full-1.jpg");
+
+  // Backdrop click closes the preview
+  el("photo-preview-modal").dispatch("click", { target: el("photo-preview-modal") });
+  await flush();
+  assert.equal(el("photo-preview-modal").hidden, true);
+
+  // Arming a tag in #tag-bar suppresses thumbnail-click preview so clicking stamps instead
+  el("tag-bar").dispatch("click", {
+    target: { closest: (sel) => (sel === ".tag-chip" ? { dataset: { name: "street" } } : null) },
+  });
+  await flush();
+  el("photos-grid").dispatch("click", { target: imgTarget });
+  await flush();
+  assert.equal(el("photo-preview-modal").hidden, true);
+});
+
+test("admin-photo-preview #3: #meta-modal shows Preview for ready photos, opens preview on top, and Escape closes only the preview", async () => {
+  await bootSignedIn(
+    makeServer({
+      photos: [
+        photo(ID_1, { url: "/images/full-1.jpg", thumb: "/thumbs/thumb-1.jpg", description: "Wide pano", width: 2048, height: 600 }),
+        photo(ID_2, { ready: false, description: "Pending" }),
+      ],
+    }),
+  );
+
+  // Unready photo hides #meta-preview
+  el("photos-grid").dispatch("click", { target: controlFromTag("button", { "data-action": "edit-photo", "data-id": ID_2 }) });
+  await flush();
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(el("meta-preview").hidden, true);
+  el("meta-cancel").dispatch("click");
+  await flush();
+
+  // Ready photo shows #meta-preview and opens full-size preview above #meta-modal
+  el("photos-grid").dispatch("click", { target: controlFromTag("button", { "data-action": "edit-photo", "data-id": ID_1 }) });
+  await flush();
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(el("meta-preview").hidden, false);
+
+  el("meta-preview").dispatch("click");
+  await flush();
+  assert.equal(el("photo-preview-modal").hidden, false);
+  assert.equal(el("photo-preview-img").src, "/images/full-1.jpg");
+  assert.equal(el("meta-modal").hidden, false);
+
+  // Escape on document.body closes ONLY the preview, leaving #meta-modal open and returning focus to #meta-preview
+  document.dispatch("keydown", { key: "Escape", target: document.body });
+  await flush();
+  assert.equal(el("photo-preview-modal").hidden, true);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(document.activeElement, el("meta-preview"));
+});
+
+test("admin-photo-preview #4: signing out while the preview is open closes it", async () => {
+  await bootSignedIn(makeServer({ photos: [photo(ID_1, { url: "/images/full-1.jpg" })] }));
+  const previewBtn = mustFind(el("photos-grid").innerHTML, "preview-photo", ID_1);
+  el("photos-grid").dispatch("click", { target: previewBtn });
+  await flush();
+  assert.equal(el("photo-preview-modal").hidden, false);
+
+  el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
+  await settle();
+  assert.equal(el("photo-preview-modal").hidden, true);
 });

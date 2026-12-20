@@ -45,7 +45,9 @@ export function createModal({
   // Fallback for Escape pressed once focus has fallen to <body>; any other target is el's own listener's job.
   const focusIsOnPage = (target) => target === doc || target === doc.body || target === doc.documentElement;
   doc?.addEventListener?.("keydown", (e) => {
-    if (e.key === "Escape" && !el.hidden && focusIsOnPage(e.target)) modal.close();
+    if (e.key === "Escape" && !e.defaultPrevented && !el.hidden && focusIsOnPage(e.target)) {
+      if (modal.close()) e.preventDefault();
+    }
   });
 
   return modal;

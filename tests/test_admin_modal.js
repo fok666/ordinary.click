@@ -194,3 +194,26 @@ test("Escape on the document body closes an idle modal and is ignored by a busy 
   assert.equal(busy.el.hidden, false);
   assert.equal(busy.onClose.calls.length, 0);
 });
+
+test("Escape on the document body closes only the first open modal when stacked", () => {
+  const { FakeEl, makeDoc, last } = makeEnv();
+  const doc = makeDoc();
+  const topEl = new FakeEl({ hidden: true });
+  const topOpener = new FakeEl();
+  const topModal = createModal({ el: topEl, cancel: new FakeEl(), initialFocus: new FakeEl(), doc });
+  const bottomEl = new FakeEl({ hidden: true });
+  const bottomOpener = new FakeEl();
+  const bottomModal = createModal({ el: bottomEl, cancel: new FakeEl(), initialFocus: new FakeEl(), doc });
+
+  bottomModal.open(bottomOpener);
+  topModal.open(topOpener);
+
+  doc.dispatch("keydown", { key: "Escape", target: doc.body });
+  assert.equal(topEl.hidden, true);
+  assert.equal(bottomEl.hidden, false);
+  assert.equal(last(), topOpener);
+
+  doc.dispatch("keydown", { key: "Escape", target: doc.body });
+  assert.equal(bottomEl.hidden, true);
+  assert.equal(last(), bottomOpener);
+});
