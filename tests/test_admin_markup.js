@@ -1129,6 +1129,8 @@ test("admin markup has a hidden replace dialog with a single image file input an
   // AND it holds the title, the thumbnail with an empty alt, the explanation and Cancel
   assert.match(body, />Replace photo</);
   assert.match(openingTag(body, "replace-thumb")?.tag ?? "", /alt=""/);
+  // AND the thumbnail sits in a wrapper the script can hide for photos that are not ready
+  assert.match(openingTag(body, "replace-thumb-wrap")?.tag ?? "", /class="meta-thumb-wrap"/);
   assert.ok(body.includes("Tags, description, collection, cover, date, place and Instagram link move to the new file. The current file is deleted."));
   assert.equal(openingTag(body, "replace-cancel")?.name, "button");
   // AND the file input accepts one image
@@ -1137,6 +1139,7 @@ test("admin markup has a hidden replace dialog with a single image file input an
   assert.match(input.tag, /type="file"/);
   assert.match(input.tag, /accept="image\/\*"/);
   assert.doesNotMatch(input.tag, /\bmultiple\b/);
+  assert.match(input.tag, /aria-label="Choose the new file"/);
   // AND the status line is a polite live region
   const status = openingTag(body, "replace-status");
   assert.ok(status, "#replace-status exists");

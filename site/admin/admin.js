@@ -931,7 +931,9 @@ function openReplaceModal(id, opener) {
   if (!photo || !requireSession()) return;
   replacingId = id;
   clearBanner($("dashboard-notice"));
-  $("replace-thumb").src = photo.thumb || photo.url || "";
+  const thumbSrc = photo.ready ? (photo.thumb || photo.url || "") : "";
+  $("replace-thumb").src = thumbSrc;
+  $("replace-thumb-wrap").hidden = !thumbSrc;
   $("replace-status").textContent = "";
   $("replace-file-input").value = "";
   $("replace-file-input").disabled = false;

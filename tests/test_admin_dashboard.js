@@ -315,6 +315,7 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("upload-close");
   add("replace-modal", { hidden: true });
   add("replace-modal-title");
+  add("replace-thumb-wrap", { hidden: false });
   add("replace-thumb", { src: "" });
   add("replace-file-input");
   add("replace-status");
@@ -6819,17 +6820,34 @@ test("admin-replace #4: choosing the same file shows the message and re-enables 
   assert.equal(el("replace-cancel").disabled, false);
 });
 
-test("admin-replace #5: a server refusal shows its reason in the dialog", async () => {
-  // GIVEN a route that refuses with a reason
-  const refuse = () => jsonResponse({ error: "These photos link to different Instagram posts." }, 409, "Conflict");
+test("admin-replace #5: a server refusal shows its reason in the dialog as a sentence", async () => {
+  // GIVEN a route that refuses with a real server reason
+  const refuse = () => jsonResponse({ error: "instagram link conflict" }, 409, "Conflict");
   await bootSignedIn(makeServer({ photos: [photo(ID_A)] }), replaceRoutes(refuse));
   clickReplace();
   // WHEN a file is chosen
   await pickReplacement(new File(["n"], "new.jpg", { type: "image/jpeg" }));
-  // THEN the reason is the status and the dialog stays open
-  assert.equal(el("replace-status").textContent, "These photos link to different Instagram posts.");
+  // THEN the mapped sentence is the status and the dialog stays open
+  assert.equal(el("replace-status").textContent, "Both photos are linked to different Instagram posts. Nothing was changed.");
   assert.equal(el("replace-modal").hidden, false);
   assert.equal(el("dashboard-notice").hidden, true);
+});
+
+test("admin-replace #2b: a photo that is not ready opens the dialog without a thumbnail", async () => {
+  // GIVEN a failed photo
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, { ready: false, processingError: "cannot identify image file" })] }));
+  // WHEN Replace is clicked
+  clickReplace();
+  // THEN the thumbnail and its wrapper are hidden
+  assert.equal(el("replace-modal").hidden, false);
+  assert.equal(el("replace-thumb").src, "");
+  assert.equal(el("replace-thumb-wrap").hidden, true);
+  // AND a ready photo shows them again
+  el("replace-cancel").dispatch("click");
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)] }));
+  clickReplace();
+  assert.equal(el("replace-thumb-wrap").hidden, false);
+  assert.equal(el("replace-thumb").src, "/thumbs/a.jpg");
 });
 
 test("admin-replace #6: a 401 expires the session and closes the dialog without showing the message", async () => {

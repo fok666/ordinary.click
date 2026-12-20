@@ -122,11 +122,11 @@
   <div id="replace-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="replace-modal-title" hidden>
     <div class="modal-card">
       <h3 id="replace-modal-title" tabindex="-1">Replace photo</h3>
-      <div class="meta-thumb-wrap">
+      <div id="replace-thumb-wrap" class="meta-thumb-wrap">
         <img id="replace-thumb" class="meta-thumb replace-thumb" src="" alt="" />
       </div>
       <p class="replace-note">Tags, description, collection, cover, date, place and Instagram link move to the new file. The current file is deleted.</p>
-      <input type="file" id="replace-file-input" accept="image/*" />
+      <input type="file" id="replace-file-input" accept="image/*" aria-label="Choose the new file" />
       <p id="replace-status" class="replace-status" aria-live="polite"></p>
       <div class="modal-actions">
         <button type="button" id="replace-cancel" class="ghost">Cancel</button>

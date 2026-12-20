@@ -80,16 +80,55 @@ test("replacePhoto: upload failure without the prefix gets it", async () => {
   await assert.rejects(replacePhoto(OLD, FILE, env.opts), { message: "Upload failed: Failed to fetch" });
 });
 
-test("replacePhoto: non-retryable 409 surfaces the server reason", async () => {
+const refusal = (status, error) => Object.assign(new Error(String(status)), { status, body: error ? { error } : undefined });
+
+test("replacePhoto: non-retryable 409 surfaces the server reason as a sentence", async () => {
   // GIVEN a 409 without retry
-  const env = fakes({
-    post: async () => { throw Object.assign(new Error("409"), { status: 409, body: { error: "instagram link conflict" } }); },
-  });
+  const env = fakes({ post: async () => { throw refusal(409, "instagram link conflict"); } });
   // WHEN replacing
-  // THEN it rejects with the server reason after one call
-  await assert.rejects(replacePhoto(OLD, FILE, env.opts), { message: "instagram link conflict" });
+  // THEN it rejects with the readable sentence after one call
+  await assert.rejects(replacePhoto(OLD, FILE, env.opts), {
+    message: "Both photos are linked to different Instagram posts. Nothing was changed.",
+  });
   assert.equal(env.posts.length, 1);
   assert.deepEqual(env.sleeps, []);
+});
+
+test("replacePhoto: every known server reason maps to a sentence for the owner", async () => {
+  const cases = [
+    [409, "instagram ledger changed", "The Instagram archive entry for this photo changed. Nothing was changed; check the archive screen."],
+    [404, "photo not found", "This photo no longer exists. It may already have been replaced; reload the page."],
+    [409, "processing failed: cannot identify image file",
+      "The new file could not be processed (cannot identify image file). The old photo is unchanged."],
+  ];
+  for (const [status, error, message] of cases) {
+    const env = fakes({ post: async () => { throw refusal(status, error); } });
+    await assert.rejects(replacePhoto(OLD, FILE, env.opts), { message }, error);
+  }
+});
+
+test("replacePhoto: a processing failure stops after one call", async () => {
+  // GIVEN the new file failed processing
+  const env = fakes({ post: async () => { throw refusal(409, "processing failed: cannot identify image file"); } });
+  // WHEN replacing
+  // THEN it does not poll
+  await assert.rejects(replacePhoto(OLD, FILE, env.opts), /could not be processed \(cannot identify image file\)/);
+  assert.equal(env.posts.length, 1);
+  assert.deepEqual(env.sleeps, []);
+});
+
+test("replacePhoto: a 5xx or network error asks to choose the same file again", async () => {
+  const UNFINISHED = "Replace did not finish. Choose the same file again to complete it.";
+  for (const err of [refusal(500, "internal"), refusal(502), refusal(503), new TypeError("Failed to fetch")]) {
+    const env = fakes({ post: async () => { throw err; } });
+    await assert.rejects(replacePhoto(OLD, FILE, env.opts), (got) => got.message === UNFINISHED && got.cause === err);
+    assert.equal(env.posts.length, 1);
+  }
+});
+
+test("replacePhoto: an unknown reason is shown as the server sent it", async () => {
+  const env = fakes({ post: async () => { throw refusal(400, "invalid photo id"); } });
+  await assert.rejects(replacePhoto(OLD, FILE, env.opts), { message: "invalid photo id" });
 });
 
 test("replacePhoto: a route error keeps the original as .cause so callers can see its status", async () => {
