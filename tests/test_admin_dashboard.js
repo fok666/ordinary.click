@@ -100,7 +100,12 @@ function makeEvent(type, target, extra) {
     preventDefault() {
       this.defaultPrevented = true;
     },
-    stopPropagation() {},
+    propagationStopped: false,
+    stopPropagationCalls: 0,
+    stopPropagation() {
+      this.propagationStopped = true;
+      this.stopPropagationCalls += 1;
+    },
     ...extra,
   };
 }
@@ -119,6 +124,8 @@ class FakeEl {
     this.style = {};
     this.dataset = {};
     this.listeners = {};
+    this.registrations = []; // { type, fn, capture } in registration order, for phase-aware dispatch
+    this.requestSubmitCalls = []; // the argument list of each requestSubmit() call
     this.clickCalls = 0;
     this.disabled = false;
   }
@@ -154,12 +161,22 @@ class FakeEl {
     this._explicit = String(v);
   }
 
-  addEventListener(type, fn) {
+  addEventListener(type, fn, options) {
+    const capture = options === true || options?.capture === true;
     (this.listeners[type] ||= []).push(fn);
+    this.registrations.push({ type, fn, capture });
   }
 
   removeEventListener(type, fn) {
     this.listeners[type] = (this.listeners[type] || []).filter((f) => f !== fn);
+    this.registrations = this.registrations.filter((r) => !(r.type === type && r.fn === fn));
+  }
+
+  // Like form.requestSubmit(): fires the submit listeners with the submitter null (no constraint validation to fail here).
+  requestSubmit(...args) {
+    this.requestSubmitCalls.push(args);
+    const ev = makeEvent("submit", this, { submitter: null });
+    for (const fn of (this.listeners.submit || []).slice()) fn.call(this, ev);
   }
 
   // Fires every listener synchronously with a synthetic event; the caller awaits settle().
@@ -5739,4 +5756,285 @@ test("admin-ig-select-keep #7: the selection survives the plain reload after a d
   // THEN A is still selected
   assert.deepEqual(igSelectedCards(), [M.A]);
   assert.equal(igCount(), "1 selected");
+});
+
+// ---------------------------------------------------------------------------
+// Cmd/Ctrl+Enter saves the photo editor (admin-editor-save-shortcut)
+// ---------------------------------------------------------------------------
+// One keydown on `field` in DOM order: #meta-form capture listeners, then the field's own listeners
+// (target phase), then #meta-form bubble listeners; propagation stops after any phase that called
+// stopPropagation. `ev.phases` lists the phases that ran, so "the field's own listener never ran" is
+// readable as !phases.includes("target").
+function pressKey(field, init) {
+  const form = el("meta-form");
+  const ev = makeEvent("keydown", field, { ...init, phases: [] });
+  const run = (phase, listeners) => {
+    if (ev.propagationStopped) return;
+    ev.phases.push(phase);
+    for (const fn of listeners) fn.call(field, ev);
+  };
+  const formListeners = (capture) =>
+    form.registrations.filter((r) => r.type === "keydown" && r.capture === capture).map((r) => r.fn);
+  run("capture", formListeners(true));
+  run("target", (field.listeners.keydown || []).slice());
+  run("bubble", formListeners(false));
+  return ev;
+}
+
+const META_PUT_URL = `/api/admin/photos/${ID_A}`;
+const shortcutPuts = () => calls("PUT", META_PUT_URL);
+
+// Opens the editor for photo A (extra routes on top of PUT answering ok), with the fields a GIVEN may set.
+async function openShortcutEditor({ photoExtra = {}, routes = PUT_OK, desc } = {}) {
+  await bootSignedIn(makeServer({ photos: [photo(ID_A, photoExtra)], collections: [ALPS] }), routes);
+  await openEdit();
+  if (desc !== undefined) el("meta-desc").value = desc;
+}
+
+const LISBON_SEARCH = { [`GET ${nominatim("Lisbon")}`]: () => jsonResponse([]) };
+
+test("admin-editor-save-shortcut #1: Cmd+Enter in the description saves once, keeps the text and swallows the event", async () => {
+  // GIVEN the editor open for photo p1 with description "Sunset at the pier"
+  await openShortcutEditor({ desc: "Sunset at the pier" });
+
+  // WHEN Cmd+Enter is pressed in #meta-desc
+  const ev = pressKey(el("meta-desc"), { key: "Enter", metaKey: true });
+  await settle();
+
+  // THEN exactly one PUT carries the description, the modal closed through the save path and the event was swallowed
+  const puts = shortcutPuts();
+  assert.equal(puts.length, 1);
+  assert.equal(JSON.parse(puts[0].init.body).description, "Sunset at the pier");
+  assert.equal(el("meta-modal").hidden, true);
+  assert.equal(el("meta-desc").value, "Sunset at the pier");
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(ev.stopPropagationCalls, 1);
+  assert.deepEqual(el("meta-form").requestSubmitCalls, [[]]);
+});
+
+test("admin-editor-save-shortcut #2: Ctrl+Enter in the collection select saves once", async () => {
+  // GIVEN the editor open for photo p1
+  await openShortcutEditor();
+
+  // WHEN Ctrl+Enter is pressed in #meta-collection
+  pressKey(el("meta-collection"), { key: "Enter", ctrlKey: true });
+  await settle();
+
+  // THEN exactly one PUT is sent
+  assert.equal(shortcutPuts().length, 1);
+});
+
+test("admin-editor-save-shortcut #3: Cmd+Enter on the focused Cancel saves instead of cancelling", async () => {
+  // GIVEN the editor open for photo p1
+  await openShortcutEditor();
+
+  // WHEN Cmd+Enter is pressed on #meta-cancel
+  const ev = pressKey(el("meta-cancel"), { key: "Enter", metaKey: true });
+  await settle();
+
+  // THEN one PUT is sent, the default (Cancel's activation) was prevented, and the save path closed the modal and reloaded
+  assert.equal(shortcutPuts().length, 1);
+  assert.equal(ev.defaultPrevented, true);
+  assert.equal(el("meta-modal").hidden, true);
+  assertRefreshedAfterPut();
+});
+
+test("admin-editor-save-shortcut #4: Ctrl+Enter in the latitude field saves once and prevents the default", async () => {
+  // GIVEN the editor open for photo p1
+  await openShortcutEditor();
+
+  // WHEN Ctrl+Enter is pressed in #meta-lat
+  const ev = pressKey(el("meta-lat"), { key: "Enter", ctrlKey: true });
+  await settle();
+
+  // THEN exactly one PUT is sent and the event's default was prevented
+  assert.equal(shortcutPuts().length, 1);
+  assert.equal(ev.defaultPrevented, true);
+});
+
+test("admin-editor-save-shortcut #5: Cmd+Enter in the location search saves and runs no place search", async () => {
+  // GIVEN the editor open for photo p1 with "Lisbon" typed into the location search
+  await openShortcutEditor({ routes: { ...PUT_OK, ...LISBON_SEARCH } });
+  el("meta-location-search").value = "Lisbon";
+
+  // WHEN Cmd+Enter is pressed in #meta-location-search
+  const ev = pressKey(el("meta-location-search"), { key: "Enter", metaKey: true });
+  await settle();
+
+  // THEN one PUT is sent, propagation stopped once and no Nominatim request went out
+  assert.equal(shortcutPuts().length, 1);
+  assert.equal(ev.stopPropagationCalls, 1);
+  assert.equal(nominatimCalls().length, 0);
+});
+
+test("admin-editor-save-shortcut #6: Shift and Alt held with Cmd+Enter still save once", async () => {
+  // GIVEN the editor open for photo p1
+  await openShortcutEditor();
+
+  // WHEN Cmd+Shift+Alt+Enter is pressed in #meta-desc
+  pressKey(el("meta-desc"), { key: "Enter", metaKey: true, shiftKey: true, altKey: true });
+  await settle();
+
+  // THEN exactly one PUT is sent
+  assert.equal(shortcutPuts().length, 1);
+});
+
+test("admin-editor-save-shortcut #7: Cmd+Enter in the tag input saves the pending tag and skips the input's own Enter handler", async () => {
+  // GIVEN the editor open for photo p1 with chip beach and "sunset" typed into the tag input
+  await openShortcutEditor({ photoExtra: { categories: ["beach"], tags: ["beach"] } });
+  el("meta-tag-input").value = "sunset";
+
+  // WHEN Cmd+Enter is pressed in #meta-tag-input
+  const ev = pressKey(el("meta-tag-input"), { key: "Enter", metaKey: true });
+  await settle();
+
+  // THEN one PUT carries both tags, the input is empty, and the event never reached the input's own listener
+  const puts = shortcutPuts();
+  assert.equal(puts.length, 1);
+  assert.deepEqual(JSON.parse(puts[0].init.body).categories, ["beach", "sunset"]);
+  assert.equal(el("meta-tag-input").value, "");
+  assert.equal(ev.stopPropagationCalls, 1);
+  assert.equal(ev.phases.includes("target"), false);
+});
+
+test("admin-editor-save-shortcut #8: Ctrl+Enter with a pending #dusk tag and no chips saves categories [dusk]", async () => {
+  // GIVEN the editor open for photo p1 with no chips and "#dusk" typed into the tag input
+  await openShortcutEditor();
+  el("meta-tag-input").value = "#dusk";
+
+  // WHEN Ctrl+Enter is pressed in #meta-tag-input
+  pressKey(el("meta-tag-input"), { key: "Enter", ctrlKey: true });
+  await settle();
+
+  // THEN one PUT carries categories ["dusk"]
+  const puts = shortcutPuts();
+  assert.equal(puts.length, 1);
+  assert.deepEqual(JSON.parse(puts[0].init.body).categories, ["dusk"]);
+});
+
+test("admin-editor-save-shortcut #9: Cmd+Enter while a save is in flight sends nothing more", async () => {
+  // GIVEN a save in flight: submit dispatched, the PUT pending, Save disabled and reading "Saving…"
+  const pending = deferred();
+  await openShortcutEditor({ routes: { [`PUT ${META_PUT_URL}`]: () => pending.promise } });
+  el("meta-form").dispatch("submit");
+  await flush();
+  assert.equal(el("meta-save").disabled, true);
+  assert.equal(el("meta-save").textContent, "Saving\u2026");
+
+  // WHEN Cmd+Enter is pressed in #meta-desc
+  pressKey(el("meta-desc"), { key: "Enter", metaKey: true });
+  await flush();
+
+  // THEN still exactly one PUT in total
+  assert.equal(shortcutPuts().length, 1);
+  pending.resolve(jsonResponse({ ok: true }));
+  await settle();
+});
+
+test("admin-editor-save-shortcut #10: a failed shortcut save keeps the editor open with the button path's banner", async () => {
+  // GIVEN the editor open for photo p1 and the API answering the PUT with 500
+  await openShortcutEditor({ routes: { [`PUT ${META_PUT_URL}`]: () => jsonResponse({ error: "boom" }, 500, "Internal Server Error") } });
+
+  // WHEN Cmd+Enter is pressed in #meta-desc
+  pressKey(el("meta-desc"), { key: "Enter", metaKey: true });
+  await settle();
+
+  // THEN one PUT was sent, the modal stays visible and the banner starts with the save-failure prefix
+  assert.equal(shortcutPuts().length, 1);
+  assert.equal(el("meta-modal").hidden, false);
+  assert.match(el("meta-error").innerHTML, /^Failed to save metadata: /);
+});
+
+test("admin-editor-save-shortcut #11: Cmd+Enter on the document with the editor closed sends no PUT", async () => {
+  // GIVEN the dashboard loaded and #meta-modal hidden
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)], collections: [ALPS] }), PUT_OK);
+  assert.equal(el("meta-modal").hidden, true);
+
+  // WHEN Cmd+Enter is dispatched on the document
+  document.dispatch("keydown", { key: "Enter", metaKey: true });
+  await settle();
+
+  // THEN no PUT /api/admin/photos/* was sent
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-editor-save-shortcut #12: plain and Shift+Enter in the description save nothing and are left untouched", async () => {
+  // GIVEN the editor open for photo p1 with description "line one"
+  await openShortcutEditor({ desc: "line one" });
+
+  // WHEN Enter and, separately, Shift+Enter are pressed in #meta-desc
+  const plain = pressKey(el("meta-desc"), { key: "Enter" });
+  const shifted = pressKey(el("meta-desc"), { key: "Enter", shiftKey: true });
+  await settle();
+
+  // THEN no PUT is sent, neither event was prevented or stopped, and the modal stays visible
+  assert.equal(photoPuts().length, 0);
+  for (const ev of [plain, shifted]) {
+    assert.equal(ev.defaultPrevented, false);
+    assert.equal(ev.stopPropagationCalls, 0);
+  }
+  assert.equal(el("meta-modal").hidden, false);
+});
+
+test("admin-editor-save-shortcut #13: plain Enter in the tag input still adds the chip and saves nothing", async () => {
+  // GIVEN the editor open for photo p1 with "sunset" typed into the tag input
+  await openShortcutEditor();
+  el("meta-tag-input").value = "sunset";
+
+  // WHEN Enter is pressed in #meta-tag-input
+  const ev = pressKey(el("meta-tag-input"), { key: "Enter" });
+  await settle();
+
+  // THEN a sunset chip was added, the input is empty, nothing was stopped and no PUT was sent
+  assert.deepEqual(chipLabels(), ["sunset"]);
+  assert.equal(el("meta-tag-input").value, "");
+  assert.equal(ev.stopPropagationCalls, 0);
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-editor-save-shortcut #14: plain Enter in the location search still searches once and saves nothing", async () => {
+  // GIVEN the editor open for photo p1 with "Lisbon" typed and the Lisbon search answering []
+  await openShortcutEditor({ routes: { ...PUT_OK, ...LISBON_SEARCH } });
+  el("meta-location-search").value = "Lisbon";
+
+  // WHEN Enter is pressed in #meta-location-search
+  const ev = pressKey(el("meta-location-search"), { key: "Enter" });
+  await settle();
+
+  // THEN exactly one Lisbon place search went out, nothing was stopped and no PUT was sent
+  assert.equal(nominatimCalls().length, 1);
+  assert.equal(nominatimCalls()[0].url, nominatim("Lisbon"));
+  assert.equal(ev.stopPropagationCalls, 0);
+  assert.equal(photoPuts().length, 0);
+});
+
+test("admin-editor-save-shortcut #15: Cmd+S passes through untouched and saves nothing", async () => {
+  // GIVEN the editor open for photo p1
+  await openShortcutEditor();
+
+  // WHEN Cmd+S is pressed in #meta-desc
+  const ev = pressKey(el("meta-desc"), { key: "s", metaKey: true });
+  await settle();
+
+  // THEN no PUT is sent and the event was neither prevented nor stopped
+  assert.equal(photoPuts().length, 0);
+  assert.equal(ev.defaultPrevented, false);
+  assert.equal(ev.stopPropagationCalls, 0);
+});
+
+test("admin-editor-save-shortcut #16: the form's one keydown listener is capture-phase, so Ctrl+Enter in the location search saves without a search", async () => {
+  // GIVEN admin.js loaded and the editor open for photo p1 with "Lisbon" typed into the location search
+  await openShortcutEditor({ routes: { ...PUT_OK, ...LISBON_SEARCH } });
+  el("meta-location-search").value = "Lisbon";
+
+  // WHEN the form's keydown registrations are inspected and Ctrl+Enter is pressed in #meta-location-search
+  const keydowns = el("meta-form").registrations.filter((r) => r.type === "keydown");
+  pressKey(el("meta-location-search"), { key: "Enter", ctrlKey: true });
+  await settle();
+
+  // THEN exactly one keydown listener is on #meta-form and it is capture-phase; one PUT went out and no place search
+  assert.equal(keydowns.filter((r) => r.capture).length, 1);
+  assert.equal(keydowns.filter((r) => !r.capture).length, 0);
+  assert.equal(shortcutPuts().length, 1);
+  assert.equal(nominatimCalls().length, 0);
 });

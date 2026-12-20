@@ -440,7 +440,8 @@ test("admin-ux-wiring #1: index.html carries the dialog roles, banners, retry bu
   assert.ok(html.includes('<h3 id="upload-modal-title" tabindex="-1">Uploading Photos</h3>'));
   assert.ok(html.includes('<button type="button" id="upload-retry" class="ghost" hidden>Retry failed</button>'));
   assert.ok(html.includes('<h3 id="meta-modal-title">Edit Photo Metadata</h3>'));
-  assert.ok(html.includes('<button type="submit" id="meta-save" class="primary">Save Changes</button>'));
+  // (the #meta-save tag's attributes are pinned in the admin-save-shortcut tests)
+  assert.equal(enclosed(html, "meta-save", "</button>"), "Save Changes");
   assert.ok(html.includes('<button type="submit" id="collection-save" class="primary">Save</button>'));
   // AND every banner is a hidden alert region in the right container
   const banner = (id) => `<div id="${id}" class="admin-banner admin-banner-error" role="alert" hidden></div>`;
@@ -868,4 +869,56 @@ test("admin-phone-grid #8: the desktop grid, image, placeholder and info values 
   assert.ok(has(".photo-card img", "height", "180px"));
   assert.ok(has(".photo-status", "height", "180px"));
   assert.ok(has(".photo-info", "padding", "0.85rem"));
+});
+
+// Attribute value of `name` on an opening tag string, or null.
+function attr(tag, name) {
+  const m = new RegExp(`\\s${name}="([^"]*)"`).exec(tag);
+  return m ? m[1] : null;
+}
+
+// Rows of the .shortcut-table inside #admin-help-modal as [firstCellHtml, secondCellHtml].
+function helpRows(html) {
+  const open = openingTag(html, "admin-help-modal");
+  const table = /<table class="shortcut-table">([\s\S]*?)<\/table>/.exec(html.slice(open.end));
+  assert.ok(table, ".shortcut-table exists in #admin-help-modal");
+  return [...table[1].matchAll(/<tr>\s*<td>([\s\S]*?)<\/td>\s*<td>([\s\S]*?)<\/td>\s*<\/tr>/g)].map((m) => [m[1], m[2]]);
+}
+
+const SAVE_KEYS = "<kbd>Ctrl</kbd>/<kbd>\u2318</kbd> + <kbd>Enter</kbd>";
+
+test("admin-save-shortcut: #meta-save is a primary submit button that names the shortcut and keeps its text", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the opening tag of #meta-save is read
+  const open = openingTag(html, "meta-save");
+  // THEN it is a primary submit button announcing the shortcut
+  assert.equal(open.name, "button");
+  assert.equal(attr(open.tag, "type"), "submit");
+  assert.equal(attr(open.tag, "class"), "primary");
+  assert.equal(attr(open.tag, "aria-keyshortcuts"), "Control+Enter Meta+Enter");
+  assert.equal(attr(open.tag, "title"), "Save (Ctrl+Enter or \u2318+Enter)");
+  // AND its text is unchanged
+  assert.equal(enclosed(html, "meta-save", "</button>"), "Save Changes");
+});
+
+test("admin-save-shortcut: the shortcuts help table ends with Backspace then the save-shortcut row", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the rows of the help modal's shortcut table are read
+  const rows = helpRows(html);
+  // THEN there are 7 rows, Backspace is row 6 and the save shortcut is row 7
+  assert.equal(rows.length, 7);
+  assert.equal(rows[5][0], "<kbd>Backspace</kbd>");
+  assert.equal(rows[6][0], SAVE_KEYS);
+  assert.equal(rows[6][1], "Save photo details (photo editor)");
+});
+
+test("admin-save-shortcut: exactly one help row documents the save shortcut", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the help rows are searched for the save-shortcut first cell
+  const matches = helpRows(html).filter((r) => r[0] === SAVE_KEYS);
+  // THEN exactly one row has it
+  assert.equal(matches.length, 1);
 });
