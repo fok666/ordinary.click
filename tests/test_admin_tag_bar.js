@@ -1615,3 +1615,39 @@ test("while a location run is pending, collection Add, Stamp selected and a card
   assert.equal(tagSaves.length, 0);
   assert.equal(collSaves.length, 0);
 });
+
+test("tag-bar streamlined actions: Edit shows for 1 selected photo and Delete shows for 1+ selected photos", () => {
+  const bar = makeEl();
+  const grid = makeEl();
+  const edited = [];
+  const deleted = [];
+  const tb = createTagBar({
+    bar,
+    grid,
+    esc: (s) => String(s),
+    savePhotoTags: async () => ({}),
+    onEdit: (id) => edited.push(id),
+    onDelete: (ids) => deleted.push(ids),
+    onChange: () => {},
+  });
+  tb.load([mk("p1"), mk("p2")], []);
+
+  assert.ok(!bar.innerHTML.includes('data-action="edit-selected"'));
+  assert.ok(!bar.innerHTML.includes('data-action="delete-selected"'));
+
+  // Select p1
+  grid.dispatch("click", { target: selectBox("p1") });
+  assert.ok(bar.innerHTML.includes('data-action="edit-selected">Edit</button>'));
+  assert.ok(bar.innerHTML.includes('data-action="delete-selected">Delete</button>'));
+
+  bar.dispatch("click", { target: actionBtn("edit-selected") });
+  assert.deepEqual(edited, ["p1"]);
+
+  // Select p2 too -> Edit hides, Delete shows count
+  grid.dispatch("click", { target: selectBox("p2") });
+  assert.ok(!bar.innerHTML.includes('data-action="edit-selected"'));
+  assert.ok(bar.innerHTML.includes('data-action="delete-selected">Delete (2)</button>'));
+
+  bar.dispatch("click", { target: actionBtn("delete-selected") });
+  assert.deepEqual(deleted, [["p1", "p2"]]);
+});

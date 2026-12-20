@@ -5,6 +5,7 @@
 // first-person navigation. Pure vanilla ES6+, zero external dependencies.
 
 import { captureSortMs, formatCaptureDate, parseTakenAt } from "./sorter.js";
+import { cachedCity } from "./geo-place.js";
 
 export const PHI = 1.61803398875;
 
@@ -449,8 +450,9 @@ export function createPhotoLegendHtml(photo) {
     ? `<a href="#/collection/${encodeURIComponent(photo.collectionId)}" class="chip collection-chip">📁 Collection</a>`
     : "";
 
+  const geoCity = photo.latitude != null && photo.longitude != null ? cachedCity(photo.latitude, photo.longitude) : null;
   const geoBadge = photo.latitude != null && photo.longitude != null
-    ? `<span class="lb-geo">📍 <a href="#/near/${photo.latitude},${photo.longitude},5">${photo.latitude.toFixed(2)}, ${photo.longitude.toFixed(2)}</a></span>`
+    ? `<span class="lb-geo">📍 <a href="#/near/${photo.latitude},${photo.longitude},5" title="${photo.latitude.toFixed(2)}, ${photo.longitude.toFixed(2)}">${geoCity ? esc(geoCity) : `${photo.latitude.toFixed(2)}, ${photo.longitude.toFixed(2)}`}</a></span>`
     : "";
 
   const resBadge = photo.width && photo.height

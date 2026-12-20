@@ -38,6 +38,7 @@ import { foldTag } from "./route-data.js";
 import { esc } from "./route-panel.js";
 import { routeClaims, hashAction } from "./route-router.js";
 import { mountRoute } from "./route-view.js";
+import { cachedCity, resolveCity } from "./geo-place.js";
 
 const app = document.getElementById("app");
 
@@ -343,15 +344,27 @@ function showLightbox() {
   if (item.collectionId) {
     html += `<div class="lb-row"><a class="chip" href="#/collection/${encodeURIComponent(item.collectionId)}">collection</a></div>`;
   }
-  if (item.latitude != null && item.longitude != null) {
+  const hasGeo = item.latitude != null && item.longitude != null;
+  const cachedGeo = hasGeo ? cachedCity(item.latitude, item.longitude) : null;
+  if (hasGeo) {
     const lat = Number(item.latitude).toFixed(5);
     const lon = Number(item.longitude).toFixed(5);
-    html += `<div class="lb-geo">${esc(lat)}, ${esc(lon)} — <a href="#/near/${lat},${lon},${NEAR_DEFAULT_KM}">nearby</a> · <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}" target="_blank" rel="noopener">map</a></div>`;
+    const geoLabel = cachedGeo ? esc(cachedGeo) : `${esc(lat)}, ${esc(lon)}`;
+    html += `<div class="lb-geo"><span class="lb-geo-name" title="${esc(lat)}, ${esc(lon)}">${geoLabel}</span> — <a href="#/near/${lat},${lon},${NEAR_DEFAULT_KM}">nearby</a> · <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=15/${lat}/${lon}" target="_blank" rel="noopener">map</a></div>`;
   }
   const hasDate = parseTakenAt(item.takenAt) !== null;
   if (hasDate) html += `<div class="lb-when"></div>`;
   lightboxMeta.innerHTML = html;
+  if (hasGeo && !cachedGeo) fillLightboxGeo(item);
   if (hasDate) fillLightboxWhen(item);
+}
+
+async function fillLightboxGeo(item) {
+  const city = await resolveCity(item.latitude, item.longitude, { priority: true });
+  if (!city) return;
+  const el = lightboxMeta.querySelector(".lb-geo-name");
+  if (!el || lightboxItems[lightboxIndex]?.id !== item.id) return;
+  el.textContent = city;
 }
 
 // "Around that day / week / month" forks, with counts. The lightbox only holds
@@ -439,9 +452,12 @@ function photoTile(photo, i) {
   if (!photo.ready) {
     return `<div class="photo-item pending"><div class="pending-badge">processing…</div></div>`;
   }
+  const place = photo.latitude != null && photo.longitude != null ? cachedCity(photo.latitude, photo.longitude) : null;
   const caption = photo.description
     ? descHtml(photo.description)
-    : (photo.latitude != null ? `<span class="coord">${Number(photo.latitude).toFixed(2)}, ${Number(photo.longitude).toFixed(2)}</span>` : "");
+    : (photo.latitude != null
+        ? `<span class="coord" title="${Number(photo.latitude).toFixed(2)}, ${Number(photo.longitude).toFixed(2)}">${place ? esc(place) : `${Number(photo.latitude).toFixed(2)}, ${Number(photo.longitude).toFixed(2)}`}</span>`
+        : "");
   const isFav = Flags.isEnabled("favorites") && Favorites.has(photo.id);
   const favBtnHtml = Flags.isEnabled("favorites")
     ? `<button type="button" class="photo-fav ${isFav ? "active" : ""}" data-id="${esc(photo.id)}" data-index="${i}" title="${isFav ? "Remove from favorites (F)" : "Add to favorites (F)"}" aria-label="Favorite" aria-pressed="${isFav}">${isFav ? "♥" : "♡"}</button>`
@@ -1108,7 +1124,8 @@ async function renderWhen(date, unit) {
 async function renderNearby(lat, lng, km) {
   markActiveNav("/map");
   const crumb = `<a href="#/map">Map</a>`;
-  const title = `Around ${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+  const cachedPlace = cachedCity(lat, lng);
+  const title = `Around ${cachedPlace || `${lat.toFixed(4)}, ${lng.toFixed(4)}`}`;
   render(pageHead({ kicker: crumb, title }) + LOADING_HTML);
   try {
     const { images } = await fetchJSON("/api/geo");
@@ -1130,6 +1147,14 @@ async function renderNearby(lat, lng, km) {
         ? photoGridHtml(photos)
         : `<section class="empty"><p>No photos within ${km} km. Try a wider radius.</p></section>`}
     `);
+    if (!cachedPlace) {
+      const routeAtStart = location.hash;
+      resolveCity(lat, lng, { priority: true }).then((city) => {
+        if (!city || location.hash !== routeAtStart) return;
+        const h1 = appEl.querySelector(".page-head h1");
+        if (h1) h1.textContent = `Around ${city}`;
+      });
+    }
     await mountDrilldown(photos, null, false);
   } catch (err) {
     render(`${pageHead({ kicker: crumb, title })}<section class="empty"><p>Couldn't load nearby photos: ${esc(err.message)}</p></section>`);

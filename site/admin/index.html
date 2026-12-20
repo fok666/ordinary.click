@@ -193,6 +193,9 @@
       <form id="meta-form">
         <div id="meta-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
         <input type="hidden" id="meta-id" />
+        <div id="meta-thumb-wrap" class="meta-thumb-wrap" hidden>
+          <img id="meta-thumb" class="meta-thumb" src="" alt="" title="Click to preview full size" />
+        </div>
         <label class="field">Description
           <textarea id="meta-desc" rows="3" maxlength="2000" placeholder="Photo caption or story (#hashtags automatically become tags)"></textarea>
         </label>
@@ -231,6 +234,7 @@
               <input type="number" id="meta-lng" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Longitude" />
               <button type="button" id="meta-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
             </div>
+            <small id="meta-location-place" class="location-resolved" hidden></small>
             <div id="meta-location-map" class="location-picker-map" hidden></div>
             <div id="meta-location-recent" class="recent-locations"></div>
           </div>

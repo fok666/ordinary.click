@@ -22,6 +22,8 @@ export function createTagBar({
   afterApprove = async () => {},
   savePhotoLocation = async () => ({}),
   onSetLocation = () => {},
+  onEdit = () => {},
+  onDelete = () => {},
   afterWrite,
   onError = () => {},
   onChange,
@@ -107,9 +109,11 @@ export function createTagBar({
           ? `<button type="button" class="ghost sm" data-action="unstamp-selected">Remove from selected (${n})</button>`
           : `<button type="button" class="primary sm" data-action="stamp-selected">Stamp selected (${n})</button>`
         : "",
+      n === 1 ? `<button type="button" class="ghost sm" data-action="edit-selected">Edit</button>` : "",
       n && colls.length ? collectionPickHtml(sel) : "",
       n ? `<button type="button" class="ghost sm" data-action="set-location">Set location (${n})</button>` : "",
       aiCount ? `<button type="button" class="ghost sm" data-action="approve-ai">Approve AI tags (${aiCount})</button>` : "",
+      n >= 1 ? `<button type="button" class="danger sm" data-action="delete-selected">${n === 1 ? "Delete" : `Delete (${n})`}</button>` : "",
       `<button type="button" class="ghost sm" data-action="select-all">Select all</button>`,
       anyUntagged()
         ? `<button type="button" class="ghost sm" data-action="select-untagged">Select untagged</button>`
@@ -302,6 +306,14 @@ export function createTagBar({
         const sel = selection.selected(photos);
         if (sel.length && collChoice) moveToCollection(sel, collChoice === "-" ? null : collChoice);
         collChoice = "";
+        return;
+      } else if (action === "edit-selected") {
+        const sel = selection.selected(photos);
+        if (sel.length === 1) onEdit(sel[0].id, a);
+        return;
+      } else if (action === "delete-selected") {
+        const sel = selection.selected(photos);
+        if (sel.length) onDelete(sel.map((p) => p.id), a);
         return;
       } else if (action === "set-location") {
         const n = selection.selected(photos).length;

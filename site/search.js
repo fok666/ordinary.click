@@ -3,6 +3,8 @@
 // Client-side multi-term search indexer and query matcher.
 // Matches across photo tags, descriptions, filenames, collections, and locations.
 
+import { cachedCity } from "./geo-place.js";
+
 /**
  * Tokenize a search query into normalized lowercase terms.
  * Handles both plain words and hashtags (#tag).
@@ -50,6 +52,8 @@ export function buildPhotoSearchText(photo, collectionTitles = new Map()) {
   // Geo / place
   if (photo.latitude != null && photo.longitude != null) {
     parts.push(`${photo.latitude} ${photo.longitude}`);
+    const city = cachedCity(photo.latitude, photo.longitude);
+    if (city) parts.push(city);
   }
 
   return parts.join(" ").toLowerCase();
