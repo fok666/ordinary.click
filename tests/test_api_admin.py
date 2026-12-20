@@ -1028,10 +1028,16 @@ class ReplaceRouteTest(unittest.TestCase):
         self.items = {ID1: dict(self.OLD), ID2: dict(self.NEW)}
         self.collections = [{"pk": "COLLECTION", "sk": "aabbccdd", "coverPhotoId": ID1},
                             {"pk": "COLLECTION", "sk": "11223344", "coverPhotoId": ID3}]
+        self.ledger = {}
         self.ddb = MagicMock()
         self.ddb.get_item.side_effect = lambda Key, **kw: (
-            {"Item": self.items[Key["sk"]]} if Key["pk"] == "PHOTO" and Key["sk"] in self.items else {})
+            {"Item": self.items[Key["sk"]]} if Key["pk"] == "PHOTO" and Key["sk"] in self.items
+            else {"Item": self.ledger[Key["sk"]]} if Key["pk"] == "IGMEDIA" and Key["sk"] in self.ledger
+            else {})
         self.s3 = MagicMock()
+        self.parent = MagicMock()
+        self.parent.attach_mock(self.ddb, "ddb")
+        self.parent.attach_mock(self.s3, "s3")
         handler._ddb, handler._s3 = self.ddb, self.s3
         handler._all_collections = lambda: self.collections
 
@@ -1125,9 +1131,56 @@ class ReplaceRouteTest(unittest.TestCase):
         keys = [o["Key"] for o in self.s3.delete_objects.call_args.kwargs["Delete"]["Objects"]]
         self.assertEqual(keys, [f"originals/{ID1}.jpg", f"display/{ID1}.jpg", f"thumbs/{ID1}.jpg"])
         self.assertEqual(self.ddb.delete_item.call_args.kwargs["Key"], {"pk": "PHOTO", "sk": ID1})
-        last_writes = [c[0] for c in self.ddb.mock_calls if c[0] in ("update_item", "delete_item")]
-        self.assertEqual(last_writes[-1], "delete_item")
-        self.assertEqual(last_writes.count("delete_item"), 1)
+        self.assertEqual(new_call["ConditionExpression"], "attribute_exists(sk)")
+        writes = [(c[0], c.kwargs.get("Key", {}).get("pk")) for c in self.parent.mock_calls
+                  if c[0] in ("ddb.update_item", "ddb.delete_item", "s3.delete_objects")]
+        self.assertEqual(writes, [("ddb.update_item", "PHOTO"), ("ddb.update_item", "COLLECTION"),
+                                  ("ddb.update_item", "IGMEDIA"), ("s3.delete_objects", None),
+                                  ("ddb.delete_item", "PHOTO")])
+
+    def test_new_item_vanishing_mid_replace_is_retryable(self):
+        class Conditional(Exception):
+            response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+
+        def update(**kw):
+            if kw["Key"]["pk"] == "PHOTO":
+                raise Conditional()
+        self.ddb.update_item.side_effect = update
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertEqual(json.loads(resp["body"]), {"error": "not ready", "retry": True})
+        self.assertEqual(self.ddb.update_item.call_count, 1)
+        self.ddb.delete_item.assert_not_called()
+        self.s3.delete_objects.assert_not_called()
+
+    def test_processing_failure_is_final_and_writes_nothing(self):
+        self.items[ID2].update(ready=False, processingError="cannot identify image file")
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertEqual(json.loads(resp["body"]),
+                         {"error": "processing failed: cannot identify image file"})
+        self.assert_nothing_written()
+
+    def test_ledger_precheck_refuses_before_any_write(self):
+        for row in ({"pk": "IGMEDIA", "sk": "1789", "state": "skipped"},
+                    {"pk": "IGMEDIA", "sk": "1789", "state": "imported", "photoId": ID3}):
+            with self.subTest(row=row):
+                self.ledger["1789"] = row
+                resp = self.replace({"newId": ID2})
+                self.assertEqual(resp["statusCode"], 409, resp)
+                self.assertEqual(json.loads(resp["body"]), {"error": "instagram ledger changed"})
+                self.assert_nothing_written()
+
+    def test_ledger_precheck_allows_imported_row_for_old_or_new(self):
+        for pid in (ID1, ID2):
+            with self.subTest(photoId=pid):
+                self.ddb.reset_mock()
+                self.s3.reset_mock()
+                self.items = {ID1: dict(self.OLD), ID2: dict(self.NEW)}
+                self.ledger["1789"] = {"pk": "IGMEDIA", "sk": "1789", "state": "imported", "photoId": pid}
+                resp = self.replace({"newId": ID2})
+                self.assertEqual(resp["statusCode"], 200, resp)
+                self.ddb.delete_item.assert_called_once()
 
     def test_ledger_changed_keeps_old(self):
         class Conditional(Exception):

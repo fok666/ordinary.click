@@ -774,23 +774,36 @@ def _replace_photo(old_id: str, body: dict) -> dict:
     if not old:
         return _response(404, {"error": "photo not found"})
     new = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": new_pid}).get("Item")
+    if new and new.get("processingError"):
+        return _response(409, {"error": f"processing failed: {new['processingError']}"})
     if not new or not new.get("ready"):
         return _response(409, {"error": "not ready", "retry": True})
     try:
         merged = _replace_merge(old, new)
     except ValueError:
         return _response(409, {"error": "instagram link conflict"})
+    if old.get("igMediaId"):
+        # Refuse before any write; the conditional ledger update below stays as the race guard.
+        row = _ddb.get_item(Key={"pk": IGMEDIA_PK, "sk": str(old["igMediaId"])}).get("Item")
+        if row and not (row.get("state") == "imported" and row.get("photoId") in (old_pid, new_pid)):
+            return _response(409, {"error": "instagram ledger changed"})
 
     if merged:
         names = {f"#a{i}": k for i, k in enumerate(merged)}
         vals = {f":v{i}": v for i, v in enumerate(merged.values())}
         sets = ", ".join(f"#a{i} = :v{i}" for i in range(len(merged)))
-        _ddb.update_item(
-            Key={"pk": PHOTO_PK, "sk": new_pid},
-            UpdateExpression=f"SET {sets}",
-            ExpressionAttributeNames=names,
-            ExpressionAttributeValues=vals,
-        )
+        try:
+            _ddb.update_item(
+                Key={"pk": PHOTO_PK, "sk": new_pid},
+                UpdateExpression=f"SET {sets}",
+                ConditionExpression="attribute_exists(sk)",
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=vals,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not _conditional_failed(exc):
+                raise
+            return _response(409, {"error": "not ready", "retry": True})
     for coll in _all_collections():
         if coll.get("coverPhotoId") == old_pid:
             _ddb.update_item(

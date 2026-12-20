@@ -327,6 +327,13 @@ class ReplaceRouteTest(DevServerTestCase):
         self.assertEqual(self.replace().json(), {"error": "not ready", "retry": True})
         self.assertIn(self.OLD, [p["id"] for p in dev_server.MOCK_PHOTOS])
 
+    def test_replace_processing_failure_is_final(self):
+        self.new.update(ready=False, processingError="cannot identify image file")
+        r = self.replace()
+        self.assertEqual(r.status, 409)
+        self.assertEqual(r.json(), {"error": "processing failed: cannot identify image file"})
+        self.assertIn(self.OLD, [p["id"] for p in dev_server.MOCK_PHOTOS])
+
     def test_replace_moves_collection_cover(self):
         coll = dev_server.MOCK_COLLECTIONS[0]
         coll["coverPhotoId"] = self.OLD

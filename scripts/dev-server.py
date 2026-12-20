@@ -530,6 +530,8 @@ def _replace_photo(old_id: str, body: dict) -> tuple[dict, int]:
     if not old:
         return {"error": "photo not found"}, 404
     new = next((p for p in MOCK_PHOTOS if p["id"] == new_id), None)
+    if new and new.get("processingError"):
+        return {"error": f"processing failed: {new['processingError']}"}, 409
     if not new or not new.get("ready"):
         return {"error": "not ready", "retry": True}, 409
 
