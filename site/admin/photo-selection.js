@@ -36,15 +36,20 @@ export function createSelection() {
       anchorId = null;
     },
     // Keeps the ids whose photo is still ready and present; the anchor only while the same photo is still at its index.
+    // Returns true when it dropped at least one id.
     prune(photos) {
-      for (const id of [...ids]) {
-        if (!photos.some((p) => p.ready && p.id === id)) ids.delete(id);
-      }
+      const stale = [...ids].filter((id) => !photos.some((p) => p.ready && p.id === id));
+      for (const id of stale) ids.delete(id);
       const kept = anchor !== null && photos[anchor]?.ready && photos[anchor].id === anchorId;
       if (!kept) {
         anchor = null;
         anchorId = null;
       }
+      return stale.length > 0;
+    },
+    // Adds ready photos whose stored tag set is missing or empty.
+    addUntagged(photos) {
+      for (const p of photos) if (p.ready && !p.categories?.length) ids.add(p.id);
     },
     addTagged(photos, name) {
       const f = foldTag(name);

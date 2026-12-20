@@ -97,7 +97,7 @@ const mk = (id, categories = [], extra = {}) => ({ id, ready: true, categories, 
 const echo = async (id, categories) => ({ categories });
 
 // Builds bar + grid + recording fakes, creates the controller and loads the photos.
-const setup = ({ photos, catalogTags = [], collections, respond = echo, barHidden, onError: customOnError, saveCollection } = {}) => {
+const setup = ({ photos, catalogTags = [], collections, respond = echo, barHidden, onError: customOnError, saveCollection, visible, rescopeOnChange = false } = {}) => {
   const bar = makeEl();
   const grid = makeEl();
   if (barHidden !== undefined) bar.hidden = barHidden;
@@ -109,14 +109,21 @@ const setup = ({ photos, catalogTags = [], collections, respond = echo, barHidde
   };
   const afterWrite = recorder();
   const onError = customOnError || recorder();
-  const onChange = recorder();
+  let tb;
+  const onChange = rescopeOnChange
+    ? (...args) => {
+        onChange.calls.push(args);
+        tb.rescope();
+      }
+    : recorder();
+  if (rescopeOnChange) onChange.calls = [];
   const afterCollectionWrite = recorder();
   const collSaves = [];
   const savePhotoCollection = (id, cid) => {
     collSaves.push([id, cid]);
     return saveCollection ? saveCollection(id, cid) : Promise.resolve({});
   };
-  const tb = createTagBar({ bar, grid, esc, savePhotoTags, savePhotoCollection, afterWrite, afterCollectionWrite, onError, onChange });
+  tb = createTagBar({ bar, grid, esc, savePhotoTags, savePhotoCollection, afterWrite, afterCollectionWrite, onError, onChange, visible });
   tb.load(photos, catalogTags, collections);
   const pick = (id, extra = {}) => grid.dispatch("click", { target: selectBox(id), ...extra });
   const arm = (name) => bar.dispatch("click", { target: paletteChip(name) });
@@ -1017,4 +1024,265 @@ test("R13/D10: an in-flight batch stops stamping a tag name that a reload rename
     saves.map((s) => s.id),
     ["p0"],
   );
+});
+
+// ---- Selection scope: bulk selection acts only on the photos the grid shows (visible getter) ----
+
+const scopeSetup = (photos, getVisible, extra = {}) => {
+  const state = { visible: getVisible(photos) };
+  const ctx = setup({ photos, catalogTags: ["nature", "water", "sunset"], visible: () => state.visible, ...extra });
+  return { ...ctx, state };
+};
+const selectedIds = (tb, ids) => ids.map((id) => tb.isSelected(id));
+const click = (bar, action) => bar.dispatch("click", { target: actionBtn(action) });
+
+test("scope R1/R8: Select all adds only visible ready photos while the palette keeps every loaded tag", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"]), mk("p2", ["nature"]), mk("p3", ["nature"], { ready: false })];
+  // The palette is built from the loaded photos' stored tags, so "water" appears only because hidden p1 is in the loaded list.
+  const { bar, tb } = scopeSetup(p, (l) => [l[0], l[2], l[3]], { catalogTags: [] });
+  click(bar, "select-all");
+  assert.deepEqual(selectedIds(tb, ["p0", "p1", "p2", "p3"]), [true, false, true, false]);
+  assert.equal(countText(bar), "2 photos selected");
+  assert.ok(bar.innerHTML.includes('class="tag-chip off" data-name="water"'));
+  assert.ok(bar.innerHTML.includes('class="tag-chip off" data-name="nature"'));
+});
+
+test("scope R2: shift-click selects the run between anchor and click in the visible list only", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"]), mk("p2", ["nature"]), mk("p3", ["nature"])];
+  const { bar, tb, pick } = scopeSetup(p, (l) => [l[0], l[2], l[3]]);
+  pick("p0");
+  pick("p3", { shiftKey: true });
+  assert.deepEqual(selectedIds(tb, ["p0", "p1", "p2", "p3"]), [true, false, true, true]);
+  assert.equal(countText(bar), "3 photos selected");
+});
+
+test("scope R2/R9a: after the visible list changes, rescope drops the stale anchor and re-renders, so a shift-click is a plain toggle", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"]), mk("p2", ["nature"]), mk("p3", ["nature"])];
+  const { bar, tb, pick, state } = scopeSetup(p, (l) => [l[0], l[2], l[3]]);
+  pick("p2");
+  state.visible = [p[0], p[1], p[2], p[3]];
+  bar.innerHTML = "stale";
+  tb.rescope();
+  assert.notEqual(bar.innerHTML, "stale");
+  pick("p3", { shiftKey: true });
+  assert.deepEqual(selectedIds(tb, ["p0", "p1", "p2", "p3"]), [false, false, true, true]);
+});
+
+test("scope R3: a tile chip body with no tag armed selects only visible photos carrying the tag", () => {
+  const p = [mk("p0", ["Nature", "woods"]), mk("p1", ["nature"]), mk("p2", ["woods"])];
+  const { grid, tb } = scopeSetup(p, (l) => [l[0], l[2]]);
+  grid.dispatch("click", { target: tileChip("p0", "Nature") });
+  assert.equal(tb.isSelected("p0"), true);
+  assert.equal(tb.isSelected("p1"), false);
+});
+
+test("scope R4: rescope prunes selected photos that left the view and re-adds nothing when the view widens", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"])];
+  const { bar, tb, state } = scopeSetup(p, (l) => l);
+  click(bar, "select-all");
+  state.visible = [p[0]];
+  tb.rescope();
+  assert.equal(tb.isSelected("p1"), false);
+  assert.equal(countText(bar), "1 photo selected");
+  state.visible = [p[0], p[1]];
+  tb.rescope();
+  assert.equal(tb.isSelected("p1"), false);
+  assert.equal(countText(bar), "1 photo selected");
+});
+
+test("scope R4: Stamp selected after a rescope writes only the photos still in view", async () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"])];
+  const { bar, tb, state, saves, arm } = scopeSetup(p, (l) => l);
+  click(bar, "select-all");
+  state.visible = [p[0]];
+  tb.rescope();
+  arm("sunset");
+  assert.ok(bar.innerHTML.includes('data-action="stamp-selected">Stamp selected (1)</button>'));
+  click(bar, "stamp-selected");
+  await flush();
+  await flush();
+  assert.deepEqual(saves, [{ id: "p0", categories: ["nature", "sunset"] }]);
+});
+
+test("scope R5: load prunes the selection against the visible list under the filter in force after the reload", () => {
+  let loaded = [mk("p0", ["nature"]), mk("p1", ["nature"]), mk("p2", ["nature"])];
+  const hasNature = (p) => (p.tags || p.categories || []).includes("nature");
+  const { bar, tb, pick } = setup({ photos: loaded, catalogTags: ["nature"], visible: () => loaded.filter(hasNature) });
+  pick("p0");
+  pick("p2");
+  loaded = [mk("p0", [], { tags: [] }), mk("p1", ["nature"]), mk("p2", ["nature"])];
+  tb.load(loaded, ["nature"]);
+  assert.deepEqual(selectedIds(tb, ["p0", "p2"]), [false, true]);
+  assert.equal(countText(bar), "1 photo selected");
+});
+
+test("scope R6: pruning mid-batch never shrinks the running batch", async () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"]), mk("p2", ["nature"])];
+  const { bar, tb, state, saves, defs, arm } = scopeSetup(p, (l) => [l[0], l[2]], { respond: pending });
+  click(bar, "select-all");
+  arm("sunset");
+  click(bar, "stamp-selected");
+  assert.equal(saves.length, 1);
+  state.visible = [p[1]];
+  tb.rescope();
+  assert.deepEqual(selectedIds(tb, ["p0", "p2"]), [false, false]);
+  defs[0].resolve({ categories: ["nature", "sunset"] });
+  await flush();
+  await flush();
+  defs[1]?.resolve({ categories: ["nature", "sunset"] });
+  await flush();
+  await flush();
+  assert.deepEqual(saves.map((s) => s.id), ["p0", "p2"]);
+});
+
+const untaggedSet = () => [
+  mk("p0", []),
+  mk("p1", ["nature"]),
+  mk("p2", [], { ready: false }),
+  mk("p3", []),
+];
+
+test("scope R7: the bar shows Select untagged directly after Select all when a visible ready photo has no stored tags", () => {
+  const { bar } = setup({ photos: untaggedSet() });
+  assert.ok(
+    bar.innerHTML.includes(
+      'data-action="select-all">Select all</button><button type="button" class="ghost sm" data-action="select-untagged">Select untagged</button>',
+    ),
+  );
+});
+
+test("scope R7: Select untagged adds every ready photo with empty stored categories", () => {
+  const { bar, tb } = setup({ photos: untaggedSet() });
+  click(bar, "select-untagged");
+  assert.deepEqual(selectedIds(tb, ["p0", "p1", "p2", "p3"]), [true, false, false, true]);
+  assert.equal(countText(bar), "2 photos selected");
+});
+
+test("scope R7: Select untagged keeps existing selection and the shift anchor", () => {
+  const p = [mk("p0", []), mk("p1", ["nature"]), mk("p2", ["water"]), mk("p3", [])];
+  const { bar, tb, pick } = setup({ photos: p });
+  pick("p1");
+  click(bar, "select-untagged");
+  pick("p3", { shiftKey: true });
+  assert.deepEqual(selectedIds(tb, ["p0", "p1", "p2", "p3"]), [true, true, true, true]);
+});
+
+test("scope R7/R9c: the Select untagged button follows the visible list, and is absent when every ready photo is tagged", () => {
+  const p = [mk("p0", []), mk("p1", ["nature"])];
+  const { bar, tb, state } = scopeSetup(p, (l) => l);
+  assert.ok(bar.innerHTML.includes('data-action="select-untagged"'));
+  state.visible = [p[1]];
+  tb.rescope();
+  assert.ok(!bar.innerHTML.includes('data-action="select-untagged"'));
+  const tagged = setup({ photos: [mk("p0", ["nature"]), mk("p1", ["water"])] });
+  assert.ok(!tagged.bar.innerHTML.includes('data-action="select-untagged"'));
+});
+
+test("scope R7: Select untagged skips untagged photos the filter hides", () => {
+  const p = [mk("p0", []), mk("p1", []), mk("p2", ["nature"]), mk("p3", [])];
+  const { bar, tb } = scopeSetup(p, (l) => [l[0], l[2], l[3]]);
+  click(bar, "select-untagged");
+  assert.deepEqual(selectedIds(tb, ["p0", "p1", "p2", "p3"]), [true, false, false, true]);
+  assert.equal(countText(bar), "2 photos selected");
+});
+
+test("scope R7/A6: a photo untagged only in its stored categories counts as untagged even with hashtags in its description", () => {
+  const p = [mk("p0", [], { tags: ["beach"], description: "Shore #beach" }), mk("p1", ["beach"])];
+  const { bar, tb } = scopeSetup(p, (l) => l);
+  click(bar, "select-untagged");
+  assert.equal(tb.isSelected("p0"), true);
+  assert.equal(tb.isSelected("p1"), false);
+});
+
+test("scope R9: a save that changes nothing visible causes no extra bar render and keeps the typed draft", async () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"])];
+  const { bar, arm, clickCard, defs } = scopeSetup(p, (l) => l, { respond: pending, rescopeOnChange: true });
+  arm("sunset");
+  bar.dispatch("input", { target: tagInput("sun") });
+  let html = bar.innerHTML;
+  let sets = 0;
+  Object.defineProperty(bar, "innerHTML", {
+    get: () => html,
+    set(v) {
+      html = v;
+      sets += 1;
+    },
+  });
+  clickCard("p0");
+  const before = sets;
+  defs[0].resolve({ categories: ["nature", "sunset"] });
+  await flush();
+  await flush();
+  assert.equal(sets - before, 1, "only the drain's final render touches the bar");
+});
+
+test("scope R9c: the Select untagged button disappears as soon as the last visible untagged photo is stamped, while the queue still drains", async () => {
+  const p = [mk("p0", []), mk("p1", ["water"])];
+  const { bar, arm, clickCard, defs, saves } = scopeSetup(p, (l) => l, { respond: pending, rescopeOnChange: true });
+  arm("sunset");
+  clickCard("p0");
+  clickCard("p1");
+  assert.ok(bar.innerHTML.includes('data-action="select-untagged"'));
+  defs[0].resolve({ categories: ["sunset"] });
+  await flush();
+  await flush();
+  assert.ok(!bar.innerHTML.includes('data-action="select-untagged"'));
+  assert.equal(saves.length, 2);
+});
+
+// Counts every innerHTML assignment on the bar from now on.
+const countRenders = (bar) => {
+  let html = bar.innerHTML;
+  const c = { n: 0 };
+  Object.defineProperty(bar, "innerHTML", {
+    get: () => html,
+    set(v) {
+      html = v;
+      c.n += 1;
+    },
+  });
+  return c;
+};
+
+test("scope R7: the Select untagged button is absent when the only untagged visible photo is not ready", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", [], { ready: false }), mk("p2", ["water"])];
+  const { bar, tb, state } = scopeSetup(p, (l) => l);
+  assert.ok(!bar.innerHTML.includes('data-action="select-untagged"'));
+  state.visible = [p[1], p[2]];
+  tb.rescope();
+  assert.ok(!bar.innerHTML.includes('data-action="select-untagged"'));
+});
+
+test("scope R9: rescope re-renders when only the order of the visible ready ids changed", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"])];
+  const { bar, tb, state } = scopeSetup(p, (l) => l);
+  const renders = countRenders(bar);
+  state.visible = [p[1], p[0]];
+  tb.rescope();
+  assert.equal(renders.n, 1);
+});
+
+test("scope R9: rescope does not re-render when a visible photo that is not ready comes or goes", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"]), mk("p2", ["nature"], { ready: false })];
+  const { bar, tb, state } = scopeSetup(p, (l) => [l[0], l[1]]);
+  const renders = countRenders(bar);
+  state.visible = [p[0], p[1], p[2]];
+  tb.rescope();
+  state.visible = [p[0], p[2], p[1]];
+  tb.rescope();
+  state.visible = [p[0], p[1]];
+  tb.rescope();
+  assert.equal(renders.n, 0);
+});
+
+test("scope R9: a rescope that follows an absorbed visible-set change renders nothing", () => {
+  const p = [mk("p0", ["nature"]), mk("p1", ["water"])];
+  const { bar, tb, state } = scopeSetup(p, (l) => l);
+  const renders = countRenders(bar);
+  state.visible = [p[0]];
+  tb.rescope();
+  assert.equal(renders.n, 1);
+  tb.rescope();
+  tb.rescope();
+  assert.equal(renders.n, 1);
 });
