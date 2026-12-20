@@ -978,6 +978,42 @@ class UploadMetadataTest(unittest.TestCase):
         self.assertNotIn("longitude", self.table.item)
 
 
+class ReplaceMergeTest(unittest.TestCase):
+    OLD = {"sk": ID1, "categories": {"alps", "hike"}, "description": "Ridge #summer",
+           "collectionId": "aabbccdd", "collectionOrder": 3, "igMediaId": "1789",
+           "latitude": Decimal("46.5"), "longitude": Decimal("7.9"),
+           "takenAt": "2019-07-01T10:00", "createdAt": 1000, "source": "instagram",
+           "filename": "ig-1789.jpg", "ai_tags": {"rock"}}
+
+    def test_fills_gaps_on_a_fresh_upload(self):
+        new = {"sk": ID2, "createdAt": 5000, "categories": set()}
+        got = handler._replace_merge(self.OLD, new)
+        self.assertEqual(got, {"categories": {"alps", "hike"}, "description": "Ridge #summer",
+                               "collectionId": "aabbccdd", "collectionOrder": 3, "igMediaId": "1789",
+                               "latitude": Decimal("46.5"), "longitude": Decimal("7.9"),
+                               "takenAt": "2019-07-01T10:00", "createdAt": 1000})
+
+    def test_new_values_win_and_exif_date_and_place_are_kept(self):
+        new = {"sk": ID2, "description": "Mine", "collectionId": "11223344", "collectionOrder": 0,
+               "latitude": Decimal("1"), "longitude": Decimal("2"), "takenAt": "2019-07-01T09:58",
+               "createdAt": 500, "categories": {"lake"}}
+        got = handler._replace_merge(self.OLD, new)
+        self.assertEqual(got, {"categories": {"lake", "alps", "hike"}, "igMediaId": "1789"})
+
+    def test_empty_old_values_never_blank_new_ones(self):
+        got = handler._replace_merge({"sk": ID1, "description": ""}, {"sk": ID2, "description": "Keep"})
+        self.assertEqual(got, {})
+
+    def test_conflicting_instagram_links_raise(self):
+        with self.assertRaises(ValueError):
+            handler._replace_merge(self.OLD, {"sk": ID2, "igMediaId": "9999"})
+
+    def test_idempotent_after_applying(self):
+        new = {"sk": ID2, "createdAt": 5000}
+        merged = {**new, **handler._replace_merge(self.OLD, new)}
+        self.assertEqual(handler._replace_merge(self.OLD, merged), {})
+
+
 class ConfigTest(unittest.TestCase):
     def test_config_cognito_uris_point_at_admin(self):
         resp = handler._route("GET", "/api/config", {}, None)

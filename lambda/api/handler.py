@@ -691,6 +691,40 @@ def _update_photo(photo_id: str, body: dict) -> dict:
     return _response(200, _photo_public(resp["Attributes"]))
 
 
+def _replace_merge(old: dict, new: dict) -> dict:
+    """Attributes to SET on the new item when it replaces the old one (gap-fill).
+
+    A value already on the new item is never overwritten and an empty old value
+    never counts. Pairs (collectionId/collectionOrder, latitude/longitude) move
+    together, only when the new item lacks the first key. Tags are unioned and
+    createdAt keeps the older stamp. Raises ValueError when both items carry
+    different Instagram media ids.
+    """
+    def has(item: dict, key: str) -> bool:
+        return item.get(key) not in (None, "") and item.get(key) != set()
+
+    out: dict = {}
+    if has(old, "igMediaId"):
+        if has(new, "igMediaId"):
+            if old["igMediaId"] != new["igMediaId"]:
+                raise ValueError("instagram link conflict")
+        else:
+            out["igMediaId"] = old["igMediaId"]
+    for keys in (("description",), ("takenAt",),
+                 ("collectionId", "collectionOrder"), ("latitude", "longitude")):
+        if has(old, keys[0]) and not has(new, keys[0]):
+            for key in keys:
+                if has(old, key):
+                    out[key] = old[key]
+    new_cats = set(new.get("categories") or ())
+    union = new_cats | set(old.get("categories") or ())
+    if union != new_cats:
+        out["categories"] = union
+    if has(old, "createdAt") and (not has(new, "createdAt") or old["createdAt"] < new["createdAt"]):
+        out["createdAt"] = old["createdAt"]
+    return out
+
+
 def _detect_photo_labels(photo_id: str) -> dict:
     """Admin "Enhance": fresh Rekognition labels for a ready photo's thumbnail.
 
