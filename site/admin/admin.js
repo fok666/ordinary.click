@@ -26,6 +26,7 @@ import { createPendingPoller } from "./pending-poll.js";
 import { createUndoToasts } from "./toast.js";
 import { createSelection } from "./photo-selection.js";
 import { createTagSelection, createDoubleTapDetector } from "./tag-manager.js";
+import { createPhotoEditor } from "./photo-editor.js";
 import { cachedCity } from "../geo-place.js";
 import {
   PAGE_SIZE,
@@ -190,6 +191,45 @@ const bulkForm = createBulkLocationForm({
   run: (lat, lng) => tagBar.setLocation(lat, lng),
   focusAfterClose,
 });
+const photoEditEl = $("photo-edit-modal");
+let photoEditor = null;
+const photoEditModal = photoEditEl
+  ? createModal({
+      el: photoEditEl,
+      cancel: $("photo-edit-cancel"),
+      initialFocus: $("photo-edit-title"),
+      onClose: () => {
+        photoEditor?.cleanup();
+        const input = $("upload-file-input");
+        if (input) input.value = "";
+      },
+      focusAfterClose,
+    })
+  : null;
+if (photoEditModal) {
+  photoEditor = createPhotoEditor({
+    els: {
+      title: $("photo-edit-title"),
+      error: $("photo-edit-error"),
+      canvas: $("photo-edit-canvas"),
+      presetToggle: $("photo-edit-preset-ifok"),
+      beforeBtn: $("photo-edit-before"),
+      resetBtn: $("photo-edit-reset"),
+      aspectGroup: $("photo-edit-aspects"),
+      rotateLeft: $("photo-edit-rot-left"),
+      rotateRight: $("photo-edit-rot-right"),
+      straighten: $("photo-edit-straighten"),
+      straightenVal: $("photo-edit-straighten-val"),
+      zoom: $("photo-edit-zoom"),
+      zoomVal: $("photo-edit-zoom-val"),
+      filmstrip: $("photo-edit-filmstrip"),
+      applyBtn: $("photo-edit-apply"),
+    },
+    modal: photoEditModal,
+    esc,
+  });
+}
+
 const allModals = [
   uploadModal,
   metaModal,
@@ -198,6 +238,7 @@ const allModals = [
   helpModal,
   bulkForm.modal,
   ...(photoPreviewModal ? [photoPreviewModal] : []),
+  ...(photoEditModal ? [photoEditModal] : []),
 ];
 const anyModalOpen = () => allModals.some((m) => m.isOpen);
 const batch = createUploadBatch({ list: $("upload-list"), upload: uploadFile });
@@ -725,6 +766,26 @@ function readUploadGps() {
   return [lat, lng];
 }
 
+async function runUploadBatch(accepted, meta, gps, editsList = null) {
+  const existing = new Set(photos.map((p) => p.id));
+  $("upload-retry").hidden = true;
+  uploadModal.open($("admin-dropzone"));
+  uploadModal.setBusy(true);
+  const r = await batch.run(accepted, meta, existing, editsList);
+  uploadModal.setBusy(false);
+  $("upload-file-input").value = "";
+  if (r.expired) {
+    expireSession();
+    uploadModal.close();
+    return;
+  }
+  if (gps.length && batch.failedCount() < accepted.length) {
+    uploadLocationPicker.recordSave(gps[0], gps[1]);
+  }
+  $("upload-retry").hidden = batch.failedCount() === 0;
+  await loadAdminDashboard();
+}
+
 async function uploadFiles(files) {
   if (uploadModal.busy) return;
   if (!requireSession()) return;
@@ -742,23 +803,27 @@ async function uploadFiles(files) {
   if ($("upload-collection").value) meta.collectionId = $("upload-collection").value;
   if ($("upload-desc").value.trim()) meta.description = $("upload-desc").value;
   if (gps.length) [meta.latitude, meta.longitude] = gps;
-  const existing = new Set(photos.map((p) => p.id));
-  $("upload-retry").hidden = true;
-  uploadModal.open($("admin-dropzone"));
-  uploadModal.setBusy(true);
-  const r = await batch.run(accepted, meta, existing);
-  uploadModal.setBusy(false);
-  $("upload-file-input").value = "";
-  if (r.expired) {
-    expireSession();
-    uploadModal.close();
+
+  const presetToggle = $("upload-preset-ifok");
+  const defaultPreset = presetToggle?.checked ? "ifok" : null;
+  const reviewToggle = $("upload-review-edits");
+  if (photoEditor && (!reviewToggle || reviewToggle.checked)) {
+    await photoEditor.openBatch(accepted, {
+      defaultPreset,
+      opener: $("admin-dropzone"),
+      onConfirm: (plan) =>
+        runUploadBatch(
+          plan.map((p) => p.file),
+          meta,
+          gps,
+          plan.map((p) => p.edits),
+        ),
+    });
     return;
   }
-  if (gps.length && batch.failedCount() < accepted.length) {
-    uploadLocationPicker.recordSave(gps[0], gps[1]);
-  }
-  $("upload-retry").hidden = batch.failedCount() === 0;
-  await loadAdminDashboard();
+
+  const editsList = defaultPreset ? accepted.map(() => ({ preset: defaultPreset })) : null;
+  await runUploadBatch(accepted, meta, gps, editsList);
 }
 
 async function retryUploads() {
@@ -819,6 +884,8 @@ function openMetaModal(id, opener) {
   aiTouched = false;
   const previewBtn = $("meta-preview");
   if (previewBtn) previewBtn.hidden = !(photo.ready && (photo.url || photo.thumb));
+  const editLookBtn = $("meta-edit-look");
+  if (editLookBtn) editLookBtn.hidden = !(photo.ready && photoEditor);
   const thumbWrap = $("meta-thumb-wrap");
   const thumbImg = $("meta-thumb");
   const thumbSrc = photo.ready ? (photo.thumb || photo.url || "") : "";
@@ -1816,6 +1883,30 @@ $("photos-grid").addEventListener("dblclick", (e) => {
 });
 $("meta-preview")?.addEventListener("click", () => {
   if (editingPhoto) openPhotoPreview(editingPhoto.id, $("meta-preview"));
+});
+$("meta-edit-look")?.addEventListener("click", () => {
+  if (!editingPhoto || !photoEditor || !requireSession()) return;
+  const target = editingPhoto;
+  photoEditor.openPhoto(target, {
+    opener: $("meta-edit-look"),
+    fetchOriginal: (id) => fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}/original`),
+    saveEdits: (id, edits) =>
+      fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}/edits`, jsonRequest("PUT", { edits })),
+    onSaved: async (updated) => {
+      if (updated) {
+        const idx = photos.findIndex((p) => p.id === updated.id);
+        if (idx >= 0) photos[idx] = { ...photos[idx], ...updated };
+        if (editingPhoto && editingPhoto.id === updated.id) {
+          editingPhoto = { ...editingPhoto, ...updated };
+          const thumbImg = $("meta-thumb");
+          if (thumbImg && (updated.thumb || updated.url)) {
+            thumbImg.src = updated.thumb || updated.url;
+          }
+        }
+      }
+      await loadAdminDashboard();
+    },
+  });
 });
 $("meta-thumb")?.addEventListener("click", () => {
   if (editingPhoto) openPhotoPreview(editingPhoto.id, $("meta-thumb"));

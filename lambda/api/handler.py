@@ -63,6 +63,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -116,6 +117,8 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB
 PRESIGN_EXPIRES_SECONDS = 600
 MAX_TAGS_PER_PHOTO = 25
 MAX_DESCRIPTION_LEN = 2000
+SUPPORTED_PRESETS = frozenset({"ifok"})
+MIN_CROP_SIZE = 0.05
 
 # [^\W_] = Unicode alnum (so "ü"/"ö" work); \w adds underscore.
 _NAME_RE = re.compile(r"^[^\W_][\w .-]{0,63}$")
@@ -231,6 +234,79 @@ def _clean_description(raw: Any) -> str | None:
     return unicodedata.normalize("NFC", str(raw))[:MAX_DESCRIPTION_LEN]
 
 
+def _edit_float(val: Any, default: float) -> float:
+    if isinstance(val, Decimal):
+        return float(val)
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+        return float(val)
+    return default
+
+
+def _clean_edits(raw: Any) -> dict[str, Any] | None:
+    """Validate and normalize a non-destructive edit recipe. Returns None when neutral."""
+    if not isinstance(raw, dict):
+        return None
+
+    preset = raw.get("preset")
+    if isinstance(preset, str):
+        preset = preset.strip().lower()
+    if preset not in SUPPORTED_PRESETS:
+        preset = None
+
+    try:
+        r90 = int(raw.get("rotate90", 0)) % 360
+    except (TypeError, ValueError):
+        r90 = 0
+    if r90 not in (0, 90, 180, 270):
+        r90 = 0
+
+    straighten = round(max(-45.0, min(45.0, _edit_float(raw.get("straighten"), 0.0))), 2)
+    if abs(straighten) < 0.05:
+        straighten = 0.0
+
+    crop_raw = raw.get("crop")
+    x, y, w, h = 0.0, 0.0, 1.0, 1.0
+    if isinstance(crop_raw, dict):
+        x = max(0.0, min(1.0 - MIN_CROP_SIZE, _edit_float(crop_raw.get("x"), 0.0)))
+        y = max(0.0, min(1.0 - MIN_CROP_SIZE, _edit_float(crop_raw.get("y"), 0.0)))
+        w = max(MIN_CROP_SIZE, min(1.0 - x, _edit_float(crop_raw.get("w"), 1.0)))
+        h = max(MIN_CROP_SIZE, min(1.0 - y, _edit_float(crop_raw.get("h"), 1.0)))
+        x, y, w, h = round(x, 5), round(y, 5), round(w, 5), round(h, 5)
+
+    has_crop = abs(x) > 1e-4 or abs(y) > 1e-4 or abs(w - 1.0) > 1e-4 or abs(h - 1.0) > 1e-4
+    if preset is None and r90 == 0 and straighten == 0.0 and not has_crop:
+        return None
+
+    out: dict[str, Any] = {}
+    if preset is not None:
+        out["preset"] = preset
+    if r90:
+        out["rotate90"] = r90
+    if straighten:
+        out["straighten"] = straighten
+    if has_crop:
+        out["crop"] = {"x": x, "y": y, "w": w, "h": h}
+    return out
+
+
+def _edits_to_ddb(edits: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if "preset" in edits:
+        out["preset"] = edits["preset"]
+    if "rotate90" in edits:
+        out["rotate90"] = int(edits["rotate90"])
+    if "straighten" in edits:
+        out["straighten"] = Decimal(str(edits["straighten"]))
+    if "crop" in edits:
+        c = edits["crop"]
+        out["crop"] = {k: Decimal(str(c[k])) for k in ("x", "y", "w", "h")}
+    return out
+
+
+def _edits_from_ddb(raw: Any) -> dict[str, Any] | None:
+    return _clean_edits(raw)
+
+
 # ---------------------------------------------------------------------------
 # DynamoDB reads
 # ---------------------------------------------------------------------------
@@ -265,6 +341,15 @@ def _photo_key(item: dict) -> str:
     return f"{item['sk']}.{item.get('ext', 'jpg')}"
 
 
+def _derivative_key(item: dict) -> str:
+    try:
+        ver = max(0, int(item.get("editVersion") or 0))
+    except (TypeError, ValueError):
+        ver = 0
+    ext = item.get("ext", "jpg")
+    return f"{item['sk']}-v{ver}.{ext}" if ver > 0 else f"{item['sk']}.{ext}"
+
+
 def _photo_tags(item: dict) -> set[str]:
     """Effective tags: the stored set plus #hashtags found in the description."""
     tags = set(item.get("categories", set()))
@@ -279,11 +364,12 @@ def _photo_tags(item: dict) -> set[str]:
 
 def _photo_public(item: dict) -> dict:
     obj = _photo_key(item)
+    deriv = _derivative_key(item)
     out: dict[str, Any] = {
         "id": item["sk"],
         "filename": item.get("filename", obj),
-        "url": _display_url(obj),
-        "thumb": _thumb_url(obj),
+        "url": _display_url(deriv),
+        "thumb": _thumb_url(deriv),
         # `categories` is the stored, editable set; `tags` adds description hashtags.
         "categories": sorted(item.get("categories", set())),
         "tags": sorted(_photo_tags(item)),
@@ -311,6 +397,15 @@ def _photo_public(item: dict) -> dict:
     taken = item.get("takenAt")
     if isinstance(taken, str) and _TAKEN_AT_RE.fullmatch(taken):
         out["takenAt"] = taken
+    edits = _edits_from_ddb(item.get("edits"))
+    if edits:
+        out["edits"] = edits
+    try:
+        ver = int(item.get("editVersion") or 0)
+    except (TypeError, ValueError):
+        ver = 0
+    if ver > 0:
+        out["editVersion"] = ver
     return out
 
 
@@ -320,7 +415,7 @@ def _tags_from(photos: list[dict]) -> list[dict]:
     for p in photos:
         if not p.get("ready"):
             continue
-        obj = _photo_key(p)
+        obj = _derivative_key(p)
         keys: set[str] = set()
         for name in _photo_tags(p):
             # Grouped by fold key so spelling variants collapse into one
@@ -364,7 +459,7 @@ def _collections_from(photos: list[dict], coll_items: list[dict]) -> list[dict]:
         members.setdefault(cid, []).append((
             int(p.get("collectionOrder", 0)),
             p["sk"],
-            _photo_key(p),
+            _derivative_key(p),
             bool(p.get("ready")),
         ))
     result = []
@@ -486,7 +581,8 @@ def _admin_photos() -> list[dict]:
 
 def _upsert_photo_on_upload(hash_: str, ext: str, filename: str, content_type: str,
                             categories: list[str], collection_id: str | None,
-                            description: str | None, lat: float | None, lng: float | None) -> None:
+                            description: str | None, lat: float | None, lng: float | None,
+                            edits: dict[str, Any] | None = None) -> None:
     """Create or merge a photo item at upload time.
 
     Immutable-ish identity fields use if_not_exists so a re-upload of the same
@@ -521,6 +617,9 @@ def _upsert_photo_on_upload(hash_: str, ext: str, filename: str, content_type: s
         sets.append("longitude = :lng")
         vals[":lat"] = Decimal(str(lat))
         vals[":lng"] = Decimal(str(lng))
+    if edits:
+        sets.append("edits = :edits")
+        vals[":edits"] = _edits_to_ddb(edits)
 
     expr = "SET " + ", ".join(sets)
     if categories:
@@ -568,8 +667,9 @@ def _presign_upload(body: dict) -> dict:
         ExpiresIn=PRESIGN_EXPIRES_SECONDS,
     )
 
+    edits = _clean_edits(body.get("edits"))
     _upsert_photo_on_upload(hash_, ext, filename, content_type,
-                            categories, collection_id, description, lat, lng)
+                            categories, collection_id, description, lat, lng, edits=edits)
 
     return _response(200, {
         "url": post["url"],
@@ -710,7 +810,7 @@ def _detect_photo_labels(photo_id: str) -> dict:
     try:
         resp = _lambda.invoke(
             FunctionName=PROCESSOR_FUNCTION,
-            Payload=json.dumps({"detectLabels": f"{THUMBS_PREFIX}{_photo_key(item)}"}).encode(),
+            Payload=json.dumps({"detectLabels": f"{THUMBS_PREFIX}{_derivative_key(item)}"}).encode(),
         )
         payload = json.loads(resp["Payload"].read() or b"{}")
     except Exception:  # noqa: BLE001
@@ -723,6 +823,124 @@ def _detect_photo_labels(photo_id: str) -> dict:
     return _response(200, {"labels": labels})
 
 
+def _get_photo_original(photo_id: str) -> dict:
+    """Short-lived presigned GET URL for an untouched original (admin photo editor)."""
+    pid = str(photo_id or "").strip().lower()
+    if not _HASH_RE.match(pid) or not _ddb:
+        return _response(400, {"error": "invalid photo id"})
+    item = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": pid}).get("Item")
+    if not item:
+        return _response(404, {"error": "photo not found"})
+    key = f"{ORIGINALS_PREFIX}{_photo_key(item)}"
+    url = _s3.generate_presigned_url(
+        "get_object",
+        Params={"Bucket": BUCKET, "Key": key},
+        ExpiresIn=PRESIGN_EXPIRES_SECONDS,
+    )
+    out: dict[str, Any] = {
+        "id": pid,
+        "url": url,
+        "edits": _edits_from_ddb(item.get("edits")),
+    }
+    if "width" in item and "height" in item:
+        out["width"] = int(item["width"])
+        out["height"] = int(item["height"])
+    return _response(200, out)
+
+
+def _update_photo_edits(photo_id: str, body: dict) -> dict:
+    """Save non-destructive edits and synchronously re-render versioned derivatives."""
+    pid = str(photo_id or "").strip().lower()
+    if not _HASH_RE.match(pid) or not _ddb:
+        return _response(400, {"error": "invalid photo id"})
+    if not PROCESSOR_FUNCTION:
+        return _response(503, {"error": "photo reprocessing is not configured"})
+    item = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": pid}).get("Item")
+    if not item:
+        return _response(404, {"error": "photo not found"})
+
+    raw_edits = body.get("edits") if isinstance(body, dict) else None
+    clean = _clean_edits(raw_edits)
+    ext = str(item.get("ext", "jpg"))
+    old_deriv = _derivative_key(item)
+    try:
+        old_ver = max(0, int(item.get("editVersion") or 0))
+    except (TypeError, ValueError):
+        old_ver = 0
+    new_ver = old_ver + 1
+
+    try:
+        resp = _lambda.invoke(
+            FunctionName=PROCESSOR_FUNCTION,
+            Payload=json.dumps({
+                "reprocess": {
+                    "photoId": pid,
+                    "ext": ext,
+                    "edits": clean,
+                    "editVersion": new_ver,
+                }
+            }).encode(),
+        )
+        payload = json.loads(resp["Payload"].read() or b"{}")
+    except Exception:  # noqa: BLE001
+        LOG.exception("photo reprocess invoke failed for %s", pid)
+        return _response(502, {"error": "photo reprocessing failed"})
+    if resp.get("FunctionError") or not isinstance(payload, dict) or not payload.get("width"):
+        LOG.warning("photo reprocess failed for %s: %s", pid, payload)
+        return _response(502, {"error": "photo reprocessing failed"})
+
+    sets = [
+        "editVersion = :ver",
+        "width = :w",
+        "height = :h",
+        "updatedAt = :ts",
+        "#ready = :true",
+    ]
+    removes: list[str] = []
+    vals: dict[str, Any] = {
+        ":ver": new_ver,
+        ":w": int(payload["width"]),
+        ":h": int(payload["height"]),
+        ":ts": int(time.time()),
+        ":true": True,
+    }
+    if clean:
+        sets.append("edits = :edits")
+        vals[":edits"] = _edits_to_ddb(clean)
+    else:
+        removes.append("edits")
+
+    clauses = ["SET " + ", ".join(sets)]
+    if removes:
+        clauses.append("REMOVE " + ", ".join(removes))
+
+    updated = _ddb.update_item(
+        Key={"pk": PHOTO_PK, "sk": pid},
+        UpdateExpression=" ".join(clauses),
+        ExpressionAttributeNames={"#ready": "ready"},
+        ExpressionAttributeValues=vals,
+        ReturnValues="ALL_NEW",
+    )["Attributes"]
+
+    new_deriv = _derivative_key(updated)
+    if old_deriv != new_deriv:
+        try:
+            _s3.delete_objects(
+                Bucket=BUCKET,
+                Delete={
+                    "Objects": [
+                        {"Key": f"{DISPLAY_PREFIX}{old_deriv}"},
+                        {"Key": f"{THUMBS_PREFIX}{old_deriv}"},
+                    ],
+                    "Quiet": True,
+                },
+            )
+        except Exception:  # noqa: BLE001
+            LOG.warning("failed to clean up old derivatives %s", old_deriv, exc_info=True)
+
+    return _response(200, _photo_public(updated))
+
+
 def _delete_photo(photo_id: str) -> dict:
     pid = str(photo_id or "").strip().lower()
     if not _HASH_RE.match(pid) or not _ddb:
@@ -733,11 +951,14 @@ def _delete_photo(photo_id: str) -> dict:
         return _response(404, {"error": "photo not found"})
 
     obj = _photo_key(item)
-    keys = [
+    deriv = _derivative_key(item)
+    keys = list({
         f"{ORIGINALS_PREFIX}{obj}",
+        f"{DISPLAY_PREFIX}{deriv}",
+        f"{THUMBS_PREFIX}{deriv}",
         f"{DISPLAY_PREFIX}{obj}",
         f"{THUMBS_PREFIX}{obj}",
-    ]
+    })
     _s3.delete_objects(
         Bucket=BUCKET,
         Delete={"Objects": [{"Key": k} for k in keys], "Quiet": True},
@@ -1179,6 +1400,8 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
     if method in ("GET", "HEAD"):
         if parts == ["admin", "photos"]:
             return _response(200, {"photos": _admin_photos()})
+        if len(parts) == 4 and parts[0] == "admin" and parts[1] == "photos" and parts[3] == "original":
+            return _get_photo_original(unquote(parts[2]))
         if parts == ["health"]:
             return _response(200, {"status": "ok"})
         if parts == ["config"]:
@@ -1218,6 +1441,8 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
             return _presign_upload(b)
         if method == "POST" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "labels":
             return _detect_photo_labels(unquote(admin[1]))
+        if method == "PUT" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "edits":
+            return _update_photo_edits(unquote(admin[1]), b)
         if method == "PUT" and len(admin) == 2 and admin[0] == "photos":
             return _update_photo(unquote(admin[1]), b)
         if method == "DELETE" and len(admin) == 2 and admin[0] == "photos":
