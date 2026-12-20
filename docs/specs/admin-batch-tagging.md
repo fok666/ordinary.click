@@ -95,7 +95,7 @@ After segregating admin controls into `/admin/` (Slice 1 of `docs/specs/admin-se
 - Adding a server-side bulk photo-update endpoint or changing `lambda/api/handler.py`, `terraform/`, or `scripts/dev-server.py`.
 - Changing bulk tag rename/merge or bulk tag delete in `#tags-list` (`R9` of `docs/specs/admin-segregation.md`, shipped in `7527ccc`; R11 must coexist).
 - Changing Rekognition `ai_tags` display, approve, or dismiss UI in `#meta-modal` (`R7`, shipped in `e1723c3`; R11 must coexist).
-- Bulk photo delete, bulk collection assignment, or bulk GPS editing from `#tag-bar`.
+- Bulk photo delete or bulk collection assignment from `#tag-bar`. (Bulk GPS editing from `#tag-bar` left this list on 2026-12-19, decided by the owner, fok666@gmail.com; it is specified in `docs/specs/admin-bulk-location.md`.)
 - Making `"Select all"` respect the tag filter, and selection in the Instagram archive view (2026-12-19 audit follow-ups; `R13` does not change either).
 - Changing the pre-upload metadata form (`R10`, shipped in `a2e4354`) or collection cover photo selector (`R13`, shipped in `e54a7fe`); R11 must coexist with both. Leaflet/Nominatim GPS picker (`R12`, separate spec) and keyboard shortcuts and visual polish (`R14`).
 - Unspecified: Unicode casefold differences between JavaScript `toLowerCase()` and Python `casefold()` on ligatures such as German `"ß"` vs `"ss"`; any behavior is acceptable and none is tested.

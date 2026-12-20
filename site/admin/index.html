@@ -240,6 +240,35 @@
     </div>
   </div>
 
+  <!-- Bulk Location Modal -->
+  <div id="bulk-location" class="modal" role="dialog" aria-modal="true" aria-labelledby="bulk-location-title" hidden>
+    <div class="modal-card">
+      <h3 id="bulk-location-title">Set location</h3>
+      <form id="bulk-location-form" novalidate>
+        <div id="bulk-location-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
+        <div class="location-picker" id="bulk-location-picker">
+          <div class="location-search-wrap">
+            <input type="text" id="bulk-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
+            <button type="button" id="bulk-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
+            <ul id="bulk-location-results" class="location-results"></ul>
+          </div>
+          <small id="bulk-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
+          <div class="location-coords">
+            <input type="number" id="bulk-lat" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Latitude" />
+            <input type="number" id="bulk-lng" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Longitude" />
+            <button type="button" id="bulk-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
+          </div>
+          <div id="bulk-location-map" class="location-picker-map" hidden></div>
+          <div id="bulk-location-recent" class="recent-locations"></div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" id="bulk-location-cancel" class="ghost">Cancel</button>
+          <button type="submit" id="bulk-location-save" class="primary">Set location</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Collection Modal -->
   <div id="collection-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="collection-modal-title" hidden>
     <div class="modal-card">

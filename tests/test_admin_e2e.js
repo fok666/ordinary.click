@@ -61,6 +61,10 @@ const IDS = [
   "upload-modal-title", "meta-modal-title", "meta-save", "collection-save",
   "admin-help-modal", "admin-help-modal-title", "admin-help-close",
   "undo-toasts", "admin-tag-options",
+  "bulk-location", "bulk-location-title", "bulk-location-form", "bulk-location-error", "bulk-location-picker",
+  "bulk-location-search", "bulk-location-search-btn", "bulk-location-attribution", "bulk-location-results",
+  "bulk-lat", "bulk-lng", "bulk-location-map-btn", "bulk-location-map", "bulk-location-recent",
+  "bulk-location-cancel", "bulk-location-save",
 ];
 
 let saved;
@@ -1126,5 +1130,42 @@ test("admin-tags-e2e #7: selecting multiple tags supports batch Merge and batch 
   assert.equal(tagRequests().filter((r) => r.method === "DELETE").length, 0);
   names = (await catalogTags()).map((t) => t.name);
   assert.ok(!names.includes("outdoor") && !names.includes("minimal"), "catalog dropped outdoor and minimal");
+  assert.deepEqual(alerts, []);
+});
+
+// --- Bulk location from the tag bar (admin-bulk-location-e2e) ------------------------------------
+test("admin-bulk-location-e2e #1: a bulk location run on two selected photos stores the pair on the dev server and keeps their other fields", async () => {
+  // GIVEN the dev server and a signed-in admin.js with two ready mock photos selected
+  await signIn();
+  const before = [await adminPhoto("mock_photo_1"), await adminPhoto("mock_photo_2")];
+  selectPhoto("mock_photo_1");
+  selectPhoto("mock_photo_2");
+  assert.match(els["tag-bar"].innerHTML, /Set location \(2\)/);
+
+  // WHEN the bulk form is opened, filled with 46.5 / 7.25 and submitted, and the run settles
+  clickBarAction("set-location");
+  assert.equal(els["bulk-location"].hidden, false);
+  assert.equal(els["bulk-location-title"].textContent, "Set location for 2 photos");
+  els["bulk-lat"].value = "46.5";
+  els["bulk-lng"].value = "7.25";
+  els["bulk-location-form"].dispatch("submit");
+  assert.equal(els["bulk-location"].hidden, true);
+  await eventually(() => {
+    assert.doesNotMatch(els["tag-bar"].className, /busy/);
+    assert.match(els["tag-bar"].innerHTML, /2 photos selected/);
+  }, "run settled with the selection kept");
+
+  // THEN the dev server lists both photos at the pair with description and categories unchanged
+  for (const prior of before) {
+    let now = await adminPhoto(prior.id);
+    for (let i = 0; i < 100 && now.latitude !== 46.5; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+      now = await adminPhoto(prior.id);
+    }
+    assert.equal(now.latitude, 46.5);
+    assert.equal(now.longitude, 7.25);
+    assert.equal(now.description, prior.description);
+    assert.deepEqual(now.categories, prior.categories);
+  }
   assert.deepEqual(alerts, []);
 });

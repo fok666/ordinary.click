@@ -43,7 +43,7 @@ node --test tests/test_site.js tests/test_home.js tests/test_route_core.js tests
     tests/test_admin_tag_rules.js tests/test_admin_photo_selection.js tests/test_admin_tag_paint.js \
     tests/test_admin_tag_bar.js tests/test_admin_tag_manager.js tests/test_admin_feedback.js tests/test_admin_modal.js \
     tests/test_admin_upload_batch.js tests/test_admin_pending_poll.js tests/test_admin_ig_archive.js \
-    tests/test_admin_toast.js
+    tests/test_admin_toast.js tests/test_admin_bulk_location.js
 
 echo ""
 echo "=========================================="
