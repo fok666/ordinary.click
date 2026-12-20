@@ -339,6 +339,9 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("meta-location-recent");
   add("meta-cancel");
   add("meta-preview", { hidden: true });
+  add("meta-thumb-wrap", { hidden: true });
+  add("meta-thumb", { src: "", alt: "" });
+  add("meta-location-place", { hidden: true });
   add("photo-preview-modal", { hidden: true });
   add("photo-preview-close");
   add("photo-preview-img");
@@ -6466,7 +6469,7 @@ test("admin-bulk-location #12: signing out while the form is open closes it", as
   assert.equal(photoPuts().length, 0);
 });
 
-test("admin-photo-preview #1: ready cards render a Preview button, unready cards do not, and clicking Preview opens the full-size image", async () => {
+test("admin-photo-preview #1: ready cards omit per-card action buttons, unready cards keep Edit/Delete, and clicking a ready image opens full-size preview", async () => {
   await bootSignedIn(
     makeServer({
       photos: [
@@ -6483,10 +6486,25 @@ test("admin-photo-preview #1: ready cards render a Preview button, unready cards
   );
 
   const [readyCard, pendingCard] = photoCards(el("photos-grid").innerHTML);
-  const previewBtn = mustFind(readyCard.html, "preview-photo", ID_1);
-  assert.equal(findControl(pendingCard.html, "preview-photo", ID_2), null);
+  assert.equal(findControl(readyCard.html, "preview-photo", ID_1), null);
+  assert.equal(findControl(readyCard.html, "edit-photo", ID_1), null);
+  assert.equal(findControl(readyCard.html, "delete-photo", ID_1), null);
+  assert.ok(!readyCard.html.includes("photo-actions"));
 
-  el("photos-grid").dispatch("click", { target: previewBtn });
+  assert.equal(findControl(pendingCard.html, "preview-photo", ID_2), null);
+  assert.ok(findControl(pendingCard.html, "edit-photo", ID_2));
+  assert.ok(findControl(pendingCard.html, "delete-photo", ID_2));
+
+  const imgTarget = {
+    closest: (sel) => {
+      if (sel === ".photo-card img") return imgTarget;
+      if (sel === ".photo-card") return { dataset: { id: ID_1 } };
+      return null;
+    },
+    focus: () => (document.activeElement = imgTarget),
+  };
+
+  el("photos-grid").dispatch("click", { target: imgTarget });
   await flush();
 
   assert.equal(el("photo-preview-modal").hidden, false);
@@ -6502,7 +6520,7 @@ test("admin-photo-preview #1: ready cards render a Preview button, unready cards
   assert.equal(el("photo-preview-modal").hidden, true);
   assert.equal(el("photo-preview-img").src, "");
   assert.equal(el("photo-preview-caption").hidden, true);
-  assert.equal(document.activeElement, previewBtn);
+  assert.equal(document.activeElement, imgTarget);
 });
 
 test("admin-photo-preview #2: clicking a ready card thumbnail opens preview unless stamp mode is armed", async () => {
@@ -6582,12 +6600,127 @@ test("admin-photo-preview #3: #meta-modal shows Preview for ready photos, opens 
 
 test("admin-photo-preview #4: signing out while the preview is open closes it", async () => {
   await bootSignedIn(makeServer({ photos: [photo(ID_1, { url: "/images/full-1.jpg" })] }));
-  const previewBtn = mustFind(el("photos-grid").innerHTML, "preview-photo", ID_1);
-  el("photos-grid").dispatch("click", { target: previewBtn });
+  const imgTarget = {
+    closest: (sel) => {
+      if (sel === ".photo-card img") return imgTarget;
+      if (sel === ".photo-card") return { dataset: { id: ID_1 } };
+      return null;
+    },
+    focus: () => (document.activeElement = imgTarget),
+  };
+  el("photos-grid").dispatch("click", { target: imgTarget });
   await flush();
   assert.equal(el("photo-preview-modal").hidden, false);
 
   el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
   await settle();
   assert.equal(el("photo-preview-modal").hidden, true);
+});
+
+test("admin-tweaks #1: selecting photos in #tag-bar exposes Edit (single) and Delete (single/bulk), and double-clicking card info opens Edit", async () => {
+  await bootSignedIn(
+    makeServer({
+      photos: [
+        photo(ID_1, { thumb: "/thumbs/1.jpg", url: "/images/1.jpg", description: "First" }),
+        photo(ID_2, { thumb: "/thumbs/2.jpg", url: "/images/2.jpg", description: "Second" }),
+      ],
+    }),
+  );
+
+  // Initially neither Edit nor Delete is in #tag-bar
+  assert.ok(!el("tag-bar").innerHTML.includes('data-action="edit-selected"'));
+  assert.ok(!el("tag-bar").innerHTML.includes('data-action="delete-selected"'));
+
+  // Select 1 photo -> Edit and Delete appear
+  const selectTarget = (id) => ({
+    closest: (sel) => {
+      if (sel === ".photo-select") return {};
+      if (sel === ".photo-card") return { dataset: { id } };
+      return null;
+    },
+  });
+  el("photos-grid").dispatch("click", { target: selectTarget(ID_1) });
+  await flush();
+  assert.ok(el("tag-bar").innerHTML.includes('data-action="edit-selected">Edit</button>'));
+  assert.ok(el("tag-bar").innerHTML.includes('data-action="delete-selected">Delete</button>'));
+
+  // Clicking Edit in #tag-bar opens #meta-modal for the selected photo
+  const editBtn = controlFromTag("button", { "data-action": "edit-selected" });
+  el("tag-bar").dispatch("click", { target: editBtn });
+  await flush();
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(el("meta-desc").value, "First");
+  el("meta-cancel").dispatch("click");
+  await flush();
+
+  // Select a second photo -> Edit disappears, Delete becomes Delete (2)
+  el("photos-grid").dispatch("click", { target: selectTarget(ID_2) });
+  await flush();
+  assert.ok(!el("tag-bar").innerHTML.includes('data-action="edit-selected"'));
+  assert.ok(el("tag-bar").innerHTML.includes('data-action="delete-selected">Delete (2)</button>'));
+
+  // Double-clicking .photo-info on a ready card opens #meta-modal
+  const infoTarget = {
+    closest: (sel) => {
+      if (sel === ".photo-info") return infoTarget;
+      if (sel === ".photo-card") return { dataset: { id: ID_2 } };
+      return null;
+    },
+    focus: () => (document.activeElement = infoTarget),
+  };
+  el("photos-grid").dispatch("dblclick", { target: infoTarget });
+  await flush();
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(el("meta-desc").value, "Second");
+  el("meta-cancel").dispatch("click");
+  await flush();
+});
+
+test("admin-tweaks #2: #meta-modal shows photo thumbnail (clicking opens preview) and resolved city name without calling Nominatim", async () => {
+  await bootSignedIn(
+    makeServer({
+      photos: [
+        photo(ID_1, {
+          thumb: "/thumbs/zurich.jpg",
+          url: "/images/zurich.jpg",
+          description: "Lake view",
+          latitude: 47.3769,
+          longitude: 8.5417,
+        }),
+        photo(ID_2, { ready: false, description: "Pending" }),
+      ],
+    }),
+  );
+
+  // Ready photo shows thumbnail and Near Zürich, with 0 Nominatim calls
+  el("photos-grid").dispatch("click", { target: controlFromTag("button", { "data-action": "edit-photo", "data-id": ID_1 }) });
+  await flush();
+  assert.equal(el("meta-thumb-wrap").hidden, false);
+  assert.equal(el("meta-thumb").src, "/thumbs/zurich.jpg");
+  assert.equal(el("meta-location-place").hidden, false);
+  assert.equal(el("meta-location-place").textContent, "Near Zürich");
+  assert.equal(nominatimCalls().length, 0);
+
+  // Clicking the editor thumbnail opens full-size preview
+  el("meta-thumb").dispatch("click");
+  await flush();
+  assert.equal(el("photo-preview-modal").hidden, false);
+  assert.equal(el("photo-preview-img").src, "/images/zurich.jpg");
+  el("photo-preview-close").dispatch("click");
+  await flush();
+
+  // Closing the editor clears thumbnail and location place
+  el("meta-cancel").dispatch("click");
+  await flush();
+  assert.equal(el("meta-thumb-wrap").hidden, true);
+  assert.equal(el("meta-thumb").src, "");
+  assert.equal(el("meta-location-place").hidden, true);
+
+  // Unready photo hides thumbnail
+  el("photos-grid").dispatch("click", { target: controlFromTag("button", { "data-action": "edit-photo", "data-id": ID_2 }) });
+  await flush();
+  assert.equal(el("meta-thumb-wrap").hidden, true);
+  assert.equal(el("meta-location-place").hidden, true);
+  el("meta-cancel").dispatch("click");
+  await flush();
 });

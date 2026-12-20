@@ -26,6 +26,7 @@ import { createPendingPoller } from "./pending-poll.js";
 import { createUndoToasts } from "./toast.js";
 import { createSelection } from "./photo-selection.js";
 import { createTagSelection, createDoubleTapDetector } from "./tag-manager.js";
+import { cachedCity } from "../geo-place.js";
 import {
   PAGE_SIZE,
   parseCoordinatePair,
@@ -128,6 +129,18 @@ const metaModal = createModal({
   cancel: $("meta-cancel"),
   initialFocus: $("meta-desc"),
   onClose: () => {
+    const thumbWrap = $("meta-thumb-wrap");
+    const thumbImg = $("meta-thumb");
+    if (thumbImg) {
+      thumbImg.src = "";
+      thumbImg.alt = "";
+    }
+    if (thumbWrap) thumbWrap.hidden = true;
+    const placeEl = $("meta-location-place");
+    if (placeEl) {
+      placeEl.textContent = "";
+      placeEl.hidden = true;
+    }
     locationPicker.reset();
     clearBanner($("meta-error"));
   },
@@ -239,6 +252,7 @@ let activeTagFilter = ""; // fold-compared tag filter for #photos-grid; "" = all
 const tagSelection = createTagSelection();
 const tagDoubleTap = createDoubleTapDetector();
 const pendingTagGroups = new Map(); // undoKey -> Set<foldedName> for multi-tag delete
+const pendingPhotoGroups = new Map(); // undoKey -> Set<photoId> for multi-photo delete
 let renamingTags = []; // 1 tag for rename, 2+ tags for multi-tag merge
 let coverChoices = []; // ready member photos of the collection being edited
 let coverChoice = ""; // selected cover photo id; "" = Auto
@@ -277,12 +291,11 @@ function photoCardHtml(p) {
   const aiBadge = p.ai_tags?.length
     ? `<span class="ai-pending-badge" title="Pending AI tag suggestions">\u2728 ${p.ai_tags.length}</span>`
     : "";
-  const actions = `<div class="photo-actions">
-        ${p.ready ? `<button type="button" class="ghost sm" data-action="preview-photo" data-id="${esc(p.id)}">Preview</button>` : ""}
+  if (!p.ready) {
+    const actions = `<div class="photo-actions">
         <button type="button" class="ghost sm" data-action="edit-photo" data-id="${esc(p.id)}">Edit</button>
         <button type="button" class="danger sm" data-action="delete-photo" data-id="${esc(p.id)}">Delete</button>
       </div>`;
-  if (!p.ready) {
     return `<div class="photo-card" data-id="${esc(p.id)}" data-status="${p.processingError ? "error" : "pending"}">
       <p class="photo-status">${esc(p.processingError || "Pending processing")}</p>
       <div class="photo-info">
@@ -304,13 +317,12 @@ function photoCardHtml(p) {
       <button type="button" class="photo-select" title="Select (shift-click for a range)" aria-pressed="${sel}">\u2713</button>
       ${stampBtn}
       <img src="${esc(p.thumb)}" alt="${esc(p.description || p.id)}" loading="lazy" />
-      <div class="photo-info">
+      <div class="photo-info" title="Double-click to edit">
         <p class="photo-desc">${esc(p.description || "No description")}</p>
         ${aiBadge}
         ${collectionLabelHtml(p)}
         <div class="tile-tags">${tileTagsHtml(p)}</div>
       </div>
-      ${actions}
     </div>`;
 }
 
@@ -324,7 +336,15 @@ const isTagDeletePending = (name) => {
   }
   return false;
 };
-const shownPhotos = () => photos.filter((p) => !undo.isPending(`photo:${p.id}`));
+const isPhotoDeletePending = (id) => {
+  if (undo.isPending(`photo:${id}`)) return true;
+  for (const [k, ids] of pendingPhotoGroups) {
+    if (!undo.isPending(k)) pendingPhotoGroups.delete(k);
+    else if (ids.has(id)) return true;
+  }
+  return false;
+};
+const shownPhotos = () => photos.filter((p) => !isPhotoDeletePending(p.id));
 const shownCollections = () => collections.filter((c) => !undo.isPending(`collection:${c.id}`));
 const shownTags = () => catalogTags.filter((t) => !isTagDeletePending(t.name));
 const storedTagSet = () => new Set(photos.flatMap((p) => (p.categories || []).map(foldTag)));
@@ -396,6 +416,8 @@ const tagBar = tagBarEl
           throw Object.assign(new Error(err.body.error), { status: err.status, body: err.body });
         }),
       onSetLocation: (n, opener) => bulkForm.open(n, opener),
+      onEdit: (id, opener) => openMetaModal(id, opener),
+      onDelete: (ids) => deletePhotos(ids),
       afterWrite: async () => {
         if (isLoggedIn()) await refreshCatalogLists();
       },
@@ -777,6 +799,16 @@ function openPhotoPreview(id, opener) {
   photoPreviewModal.open(opener);
 }
 
+function updateMetaLocationPlace() {
+  const placeEl = $("meta-location-place");
+  if (!placeEl) return;
+  const lat = $("meta-lat").value;
+  const lng = $("meta-lng").value;
+  const city = lat !== "" && lng !== "" ? cachedCity(lat, lng) : null;
+  placeEl.textContent = city ? `Near ${city}` : "";
+  placeEl.hidden = !city;
+}
+
 function openMetaModal(id, opener) {
   const photo = photos.find((p) => p.id === id);
   if (!photo) return;
@@ -787,9 +819,18 @@ function openMetaModal(id, opener) {
   aiTouched = false;
   const previewBtn = $("meta-preview");
   if (previewBtn) previewBtn.hidden = !(photo.ready && (photo.url || photo.thumb));
+  const thumbWrap = $("meta-thumb-wrap");
+  const thumbImg = $("meta-thumb");
+  const thumbSrc = photo.ready ? (photo.thumb || photo.url || "") : "";
+  if (thumbWrap && thumbImg) {
+    thumbImg.src = thumbSrc;
+    thumbImg.alt = photo.description || photo.filename || photo.id;
+    thumbWrap.hidden = !thumbSrc;
+  }
   $("meta-desc").value = photo.description || "";
   $("meta-lat").value = photo.latitude ?? "";
   $("meta-lng").value = photo.longitude ?? "";
+  updateMetaLocationPlace();
   $("meta-collection").innerHTML = `<option value="">(None)</option>` +
     collections.map((c) => `<option value="${esc(c.id)}"${c.id === photo.collectionId ? " selected" : ""}>${esc(c.title)}</option>`).join("");
   renderChips();
@@ -869,6 +910,33 @@ function scheduleDelete(key, label, what, path) {
 
 function deletePhoto(id) {
   scheduleDelete(`photo:${id}`, `photo ${id.slice(0, 8)}`, "photo", `/api/admin/photos/${encodeURIComponent(id)}`);
+}
+
+function deletePhotos(ids) {
+  if (!requireSession() || !ids.length) return;
+  if (ids.length === 1) {
+    deletePhoto(ids[0]);
+    return;
+  }
+  const key = `photos:${[...ids].sort().join(",")}`;
+  pendingPhotoGroups.set(key, new Set(ids));
+  undo.schedule({
+    key,
+    label: `${ids.length} photos`,
+    commit: async () => {
+      try {
+        for (const id of ids) {
+          await fetchAuthed(`/api/admin/photos/${encodeURIComponent(id)}`, { method: "DELETE" });
+        }
+      } finally {
+        await loadAdminDashboard();
+      }
+    },
+    onError: (err) => {
+      if (isUnauthorized(err)) expireSession();
+      else showBanner($("dashboard-error"), `Failed to delete photos: ${errorText(err)}`);
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1326,7 +1394,9 @@ function igCardHtml(p, i) {
   const sel = igSelection.has(p.id);
   const state = p.state === "new" && !p.available ? "unavailable" : p.state;
   const label = state === "unavailable" ? "Not in zips" : IG_STATE_LABELS[p.state];
-  const where = p.latitude !== null ? `${p.latitude.toFixed(4)}, ${p.longitude.toFixed(4)}` : "no location";
+  const where = p.latitude !== null
+    ? (cachedCity(p.latitude, p.longitude) || `${p.latitude.toFixed(4)}, ${p.longitude.toFixed(4)}`)
+    : "no location";
   const edit = p.photoId
     ? `<div class="photo-actions"><button type="button" class="ghost sm" data-action="ig-edit-photo" data-id="${esc(p.photoId)}">Edit</button></div>`
     : "";
@@ -1736,8 +1806,19 @@ $("photos-grid").addEventListener("click", (e) => {
   const card = e.target.closest?.(".photo-card");
   if (card?.dataset?.id) openPhotoPreview(card.dataset.id, img);
 });
+$("photos-grid").addEventListener("dblclick", (e) => {
+  if (tagBar.hasArmed?.()) return;
+  if (e.target.closest?.(".tile-tag-del, .photo-select, .photo-stamp, [data-action]")) return;
+  const info = e.target.closest?.(".photo-info");
+  if (!info) return;
+  const card = info.closest?.(".photo-card") || e.target.closest?.(".photo-card");
+  if (card?.dataset?.id) openMetaModal(card.dataset.id, info);
+});
 $("meta-preview")?.addEventListener("click", () => {
   if (editingPhoto) openPhotoPreview(editingPhoto.id, $("meta-preview"));
+});
+$("meta-thumb")?.addEventListener("click", () => {
+  if (editingPhoto) openPhotoPreview(editingPhoto.id, $("meta-thumb"));
 });
 photoPreviewEl?.addEventListener("click", (e) => {
   if (e.target === photoPreviewEl || e.target.classList?.contains("photo-preview-shell")) {
@@ -1868,6 +1949,9 @@ delegate("ig-section", {
 onTagEntry("meta-tag-input", commitTagInput, () => popLastTag(editingTags, renderChips));
 $("meta-form").addEventListener("submit", saveMeta);
 $("meta-form").addEventListener("keydown", onMetaFormShortcut, true);
+$("meta-lat").addEventListener("input", updateMetaLocationPlace);
+$("meta-lng").addEventListener("input", updateMetaLocationPlace);
+$("meta-location-picker")?.addEventListener("click", updateMetaLocationPlace);
 $("collection-form").addEventListener("submit", saveCollection);
 $("collection-cover-picker")?.addEventListener("click", onCoverPickerClick);
 $("tag-rename-form")?.addEventListener("submit", submitTagRename);

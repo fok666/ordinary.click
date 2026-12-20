@@ -1090,3 +1090,25 @@ test("photo-preview-markup: index.html has #meta-preview and #photo-preview-moda
   assert.ok(imgRule, ".photo-preview-img rule exists");
   assert.match(imgRule[2], /object-fit:\s*contain\s*;/);
 });
+
+test("admin-tweaks-markup: edit modal has thumbnail & resolved place, and .chips-input flows chips horizontally", () => {
+  const html = read("index.html");
+  const css = read("admin.css");
+
+  const metaBody = divBody(html, "meta-modal");
+  assert.ok(metaBody, "#meta-modal exists");
+  const thumbWrap = openingTag(metaBody, "meta-thumb-wrap");
+  assert.equal(thumbWrap?.name, "div");
+  assert.match(thumbWrap.tag, /\shidden(?=[\s>=])/);
+  assert.equal(openingTag(metaBody, "meta-thumb")?.name, "img");
+  const place = openingTag(metaBody, "meta-location-place");
+  assert.equal(place?.name, "small");
+  assert.match(place.tag, /\shidden(?=[\s>=])/);
+
+  const spanRule = /\.chips-input\s*>\s*span\s*\{([^}]*)\}/.exec(css);
+  assert.ok(spanRule, ".chips-input > span rule exists");
+  assert.match(spanRule[1], /display:\s*contents\s*;/);
+  const chipRule = /\.chips-input\s+\.chip\s*\{([^}]*)\}/.exec(css);
+  assert.ok(chipRule, ".chips-input .chip rule exists");
+  assert.match(chipRule[1], /display:\s*inline-flex\s*;/);
+});
