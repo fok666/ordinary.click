@@ -19,6 +19,7 @@ Features:
     POST /api/admin/uploads
     POST /api/admin/photos/<id>
     POST /api/admin/photos/<id>/labels  (fixed mock Rekognition labels; nothing stored)
+    POST /api/admin/photos/<id>/replace  (gap-fill the new photo from this one, then delete this one)
     PUT  /api/admin/photos/<id>
     DELETE /api/admin/photos/<id>
     POST /api/admin/collections
@@ -517,6 +518,55 @@ def _generate_svg_placeholder(photo_id: str, is_thumb: bool = False) -> bytes:
     return svg.encode("utf-8")
 
 
+def _replace_photo(old_id: str, body: dict) -> tuple[dict, int]:
+    """Dict-based port of the API handler's _replace_photo / _replace_merge (gap-fill)."""
+    old_id = str(old_id or "").strip().lower()
+    new_id = str((body or {}).get("newId") or "").strip().lower()
+    if not _HASH_RE.match(old_id) or not _HASH_RE.match(new_id):
+        return {"error": "invalid photo id"}, 400
+    if old_id == new_id:
+        return {"error": "same photo"}, 400
+    old = next((p for p in MOCK_PHOTOS if p["id"] == old_id), None)
+    if not old:
+        return {"error": "photo not found"}, 404
+    new = next((p for p in MOCK_PHOTOS if p["id"] == new_id), None)
+    if new and new.get("processingError"):
+        return {"error": f"processing failed: {new['processingError']}"}, 409
+    if not new or not new.get("ready"):
+        return {"error": "not ready", "retry": True}, 409
+
+    def has(item: dict, key: str) -> bool:
+        return item.get(key) not in (None, "")
+
+    if has(old, "igMediaId") and has(new, "igMediaId") and old["igMediaId"] != new["igMediaId"]:
+        return {"error": "instagram link conflict"}, 409
+    media_id = str(old["igMediaId"]) if has(old, "igMediaId") else ""
+    row = _ig_catalog.get_media_state(media_id) if media_id else None
+    if media_id and row and not (row.get("state") == "imported" and row.get("photoId") in (old_id, new_id)):
+        return {"error": "instagram ledger changed"}, 409
+
+    merged: dict[str, Any] = {}
+    for keys in (("igMediaId",), ("description",), ("takenAt",),
+                 ("collectionId", "collectionOrder"), ("latitude", "longitude")):
+        if has(old, keys[0]) and not has(new, keys[0]):
+            merged.update({k: old[k] for k in keys if has(old, k)})
+    new["categories"] = list(new.get("categories") or []) + [
+        c for c in old.get("categories") or [] if c not in (new.get("categories") or [])]
+    if has(old, "createdAt") and (not has(new, "createdAt") or old["createdAt"] < new["createdAt"]):
+        merged["createdAt"] = old["createdAt"]
+    new.update(merged)
+    new["tags"] = _effective_tags(new)
+    new["updatedAt"] = int(time.time())
+    for coll in MOCK_COLLECTIONS:
+        if coll.get("coverPhotoId") == old_id:
+            coll["coverPhotoId"] = new_id
+    if media_id:
+        _ig_catalog.put_media_state(media_id, {**(row or {}), "state": "imported", "photoId": new_id,
+                                               "updatedAt": int(time.time())})
+    MOCK_PHOTOS.remove(old)  # delete the old photo last, like the dev DELETE route
+    return new, 200
+
+
 class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
     """HTTP handler supporting static files from site/ and mock API routes."""
 
@@ -826,6 +876,11 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         body = self._json_body()
+
+        m_replace = re.match(r"^/api/admin/photos/([^/]+)/replace$", path)
+        if m_replace:
+            out, status = _replace_photo(urllib.parse.unquote(m_replace.group(1)), body)
+            return self._send_json(out, status)
 
         # Admin: on-demand Rekognition labels (Lambda invokes the processor; offline, fixed labels)
         m_labels = re.match(r"^/api/admin/photos/([^/]+)/labels$", path)

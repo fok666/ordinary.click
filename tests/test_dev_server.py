@@ -276,6 +276,91 @@ class PhotoAndCollectionMutationTest(DevServerTestCase):
                 self.assertNotIn("collectionOrder", p)
 
 
+class ReplaceRouteTest(DevServerTestCase):
+    """POST /api/admin/photos/<old>/replace mirrors the API Lambda's _replace_photo."""
+
+    OLD, NEW = "c" * 64, "d" * 64
+
+    def setUp(self):
+        super().setUp()
+        self._ledger = copy.deepcopy(dev_server.MOCK_IG_MEDIA)
+        self.addCleanup(lambda: (dev_server.MOCK_IG_MEDIA.clear(),
+                                 dev_server.MOCK_IG_MEDIA.update(self._ledger)))
+        base = {"url": "/images/x.jpg", "thumb": "/thumbs/x.jpg", "ready": True, "tags": [],
+                "createdAt": 100, "updatedAt": 100}
+        self.old = dict(base, id=self.OLD, categories=["alps"], description="Peak #summit",
+                        collectionId="c_travel", collectionOrder=2, createdAt=50)
+        self.new = dict(base, id=self.NEW, categories=["snow"], description="")
+        dev_server.MOCK_PHOTOS.extend([self.old, self.new])
+
+    def replace(self, old=None, new=None):
+        return send("POST", f"/api/admin/photos/{old or self.OLD}/replace", {"newId": new or self.NEW})
+
+    def test_replace_moves_metadata_and_deletes_old(self):
+        r = self.replace()
+        self.assertEqual(r.status, 200)
+        body = r.json()
+        self.assertEqual(body["id"], self.NEW)
+        self.assertEqual(sorted(body["categories"]), ["alps", "snow"])
+        self.assertEqual(body["description"], "Peak #summit")
+        self.assertEqual(set(body["tags"]), {"alps", "snow", "summit"})
+        self.assertEqual((body["collectionId"], body["collectionOrder"]), ("c_travel", 2))
+        self.assertEqual(body["createdAt"], 50)
+        ids = [p["id"] for p in send("GET", "/api/admin/photos").json()["photos"]]
+        self.assertNotIn(self.OLD, ids)
+        self.assertIn(self.NEW, ids)
+
+    def test_replace_never_overwrites_the_new_photo(self):
+        self.new["description"] = "Keep me"
+        self.new["collectionId"] = "c_other"
+        body = self.replace().json()
+        self.assertEqual(body["description"], "Keep me")
+        self.assertEqual(body["collectionId"], "c_other")
+        self.assertNotIn("collectionOrder", body)
+
+    def test_replace_validation_and_not_ready(self):
+        self.assertEqual(self.replace(new=self.OLD).json(), {"error": "same photo"})
+        self.assertEqual(self.replace(new="nope").status, 400)
+        self.assertEqual(self.replace(old="e" * 64).json(), {"error": "photo not found"})
+        self.assertEqual(self.replace(new="e" * 64).json(), {"error": "not ready", "retry": True})
+        self.new["ready"] = False
+        self.assertEqual(self.replace().json(), {"error": "not ready", "retry": True})
+        self.assertIn(self.OLD, [p["id"] for p in dev_server.MOCK_PHOTOS])
+
+    def test_replace_processing_failure_is_final(self):
+        self.new.update(ready=False, processingError="cannot identify image file")
+        r = self.replace()
+        self.assertEqual(r.status, 409)
+        self.assertEqual(r.json(), {"error": "processing failed: cannot identify image file"})
+        self.assertIn(self.OLD, [p["id"] for p in dev_server.MOCK_PHOTOS])
+
+    def test_replace_moves_collection_cover(self):
+        coll = dev_server.MOCK_COLLECTIONS[0]
+        coll["coverPhotoId"] = self.OLD
+        self.assertEqual(self.replace().status, 200)
+        self.assertEqual(coll["coverPhotoId"], self.NEW)
+
+    def test_replace_repoints_instagram_ledger(self):
+        self.old["igMediaId"] = "111"
+        dev_server.MOCK_IG_MEDIA["111"] = {"state": "imported", "photoId": self.OLD,
+                                           "archiveId": "a1", "updatedAt": 1}
+        body = self.replace().json()
+        self.assertEqual(body["igMediaId"], "111")
+        row = dev_server.MOCK_IG_MEDIA["111"]
+        self.assertEqual((row["state"], row["photoId"], row["archiveId"]), ("imported", self.NEW, "a1"))
+        self.assertGreater(row["updatedAt"], 1)
+
+    def test_replace_conflicts_delete_nothing(self):
+        self.old["igMediaId"] = "111"
+        self.new["igMediaId"] = "222"
+        self.assertEqual(self.replace().json(), {"error": "instagram link conflict"})
+        del self.new["igMediaId"]
+        dev_server.MOCK_IG_MEDIA["111"] = {"state": "skipped", "archiveId": "a1", "updatedAt": 1}
+        self.assertEqual(self.replace().json(), {"error": "instagram ledger changed"})
+        self.assertEqual(dev_server.MOCK_IG_MEDIA["111"]["state"], "skipped")
+        self.assertIn(self.OLD, [p["id"] for p in dev_server.MOCK_PHOTOS])
+
+
 class DetectLabelsMockTest(DevServerTestCase):
     def test_labels_route_returns_mock_labels_without_storing(self):
         before = copy.deepcopy(dev_server.MOCK_PHOTOS)

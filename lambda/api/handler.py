@@ -36,6 +36,7 @@ re-checked here, see `_jwt_claims`):
     PUT    /api/admin/tags/<name>             -> rename a stored tag across all photos
     DELETE /api/admin/tags/<name>             -> remove a stored tag from all photos
     POST   /api/admin/tags/bulk               -> delete or merge many stored tags in one scan
+    POST   /api/admin/photos/<id>/replace     -> gap-fill a ready new photo from <id>, then delete <id>
 
 Instagram archive routes (/api/admin/archives/...) live in ig_archive.route; this
 module supplies the S3 store and DynamoDB catalog ports and the zip presign.
@@ -791,6 +792,40 @@ def _update_photo(photo_id: str, body: dict) -> dict:
     return _response(200, _photo_public(resp["Attributes"]))
 
 
+def _replace_merge(old: dict, new: dict) -> dict:
+    """Attributes to SET on the new item when it replaces the old one (gap-fill).
+
+    A value already on the new item is never overwritten and an empty old value
+    never counts. Pairs (collectionId/collectionOrder, latitude/longitude) move
+    together, only when the new item lacks the first key. Tags are unioned and
+    createdAt keeps the older stamp. Raises ValueError when both items carry
+    different Instagram media ids.
+    """
+    def has(item: dict, key: str) -> bool:
+        return item.get(key) not in (None, "") and item.get(key) != set()
+
+    out: dict = {}
+    if has(old, "igMediaId"):
+        if has(new, "igMediaId"):
+            if old["igMediaId"] != new["igMediaId"]:
+                raise ValueError("instagram link conflict")
+        else:
+            out["igMediaId"] = old["igMediaId"]
+    for keys in (("description",), ("takenAt",),
+                 ("collectionId", "collectionOrder"), ("latitude", "longitude")):
+        if has(old, keys[0]) and not has(new, keys[0]):
+            for key in keys:
+                if has(old, key):
+                    out[key] = old[key]
+    new_cats = set(new.get("categories") or ())
+    union = new_cats | set(old.get("categories") or ())
+    if union != new_cats:
+        out["categories"] = union
+    if has(old, "createdAt") and (not has(new, "createdAt") or old["createdAt"] < new["createdAt"]):
+        out["createdAt"] = old["createdAt"]
+    return out
+
+
 def _detect_photo_labels(photo_id: str) -> dict:
     """Admin "Enhance": fresh Rekognition labels for a ready photo's thumbnail.
 
@@ -821,6 +856,81 @@ def _detect_photo_labels(photo_id: str) -> dict:
         return _response(502, {"error": "label detection failed"})
     labels = [t for t in payload.get("labels") or [] if isinstance(t, str) and _NAME_RE.match(t)]
     return _response(200, {"labels": labels})
+
+
+def _replace_photo(old_id: str, body: dict) -> dict:
+    """Admin "Replace": move the old photo's metadata onto a ready new photo, then delete the old.
+
+    Writes in order: new item (merge), collection covers, Instagram ledger, then the
+    old photo's delete, so a failure part-way leaves the old photo in place.
+    """
+    old_pid = str(old_id or "").strip().lower()
+    new_pid = str((body or {}).get("newId") or "").strip().lower()
+    if not _HASH_RE.match(old_pid) or not _HASH_RE.match(new_pid) or not _ddb:
+        return _response(400, {"error": "invalid photo id"})
+    if old_pid == new_pid:
+        return _response(400, {"error": "same photo"})
+    old = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": old_pid}).get("Item")
+    if not old:
+        return _response(404, {"error": "photo not found"})
+    new = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": new_pid}).get("Item")
+    if new and new.get("processingError"):
+        return _response(409, {"error": f"processing failed: {new['processingError']}"})
+    if not new or not new.get("ready"):
+        return _response(409, {"error": "not ready", "retry": True})
+    try:
+        merged = _replace_merge(old, new)
+    except ValueError:
+        return _response(409, {"error": "instagram link conflict"})
+    if old.get("igMediaId"):
+        # Refuse before any write; the conditional ledger update below stays as the race guard.
+        row = _ddb.get_item(Key={"pk": IGMEDIA_PK, "sk": str(old["igMediaId"])}).get("Item")
+        if row and not (row.get("state") == "imported" and row.get("photoId") in (old_pid, new_pid)):
+            return _response(409, {"error": "instagram ledger changed"})
+
+    if merged:
+        names = {f"#a{i}": k for i, k in enumerate(merged)}
+        vals = {f":v{i}": v for i, v in enumerate(merged.values())}
+        sets = ", ".join(f"#a{i} = :v{i}" for i in range(len(merged)))
+        try:
+            _ddb.update_item(
+                Key={"pk": PHOTO_PK, "sk": new_pid},
+                UpdateExpression=f"SET {sets}",
+                ConditionExpression="attribute_exists(sk)",
+                ExpressionAttributeNames=names,
+                ExpressionAttributeValues=vals,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not _conditional_failed(exc):
+                raise
+            return _response(409, {"error": "not ready", "retry": True})
+    for coll in _all_collections():
+        if coll.get("coverPhotoId") == old_pid:
+            _ddb.update_item(
+                Key={"pk": COLLECTION_PK, "sk": coll["sk"]},
+                UpdateExpression="SET coverPhotoId = :new",
+                ExpressionAttributeValues={":new": new_pid},
+            )
+    if old.get("igMediaId"):
+        try:
+            _ddb.update_item(
+                Key={"pk": IGMEDIA_PK, "sk": str(old["igMediaId"])},
+                UpdateExpression="SET #s = :imported, photoId = :new, updatedAt = :now",
+                ConditionExpression="attribute_not_exists(sk) OR (#s = :imported AND photoId IN (:old, :new))",
+                ExpressionAttributeNames={"#s": "state"},
+                ExpressionAttributeValues={":imported": "imported", ":new": new_pid,
+                                           ":old": old_pid, ":now": int(time.time())},
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not _conditional_failed(exc):
+                raise
+            return _response(409, {"error": "instagram ledger changed"})
+
+    deleted = _delete_photo(old_pid)
+    if deleted["statusCode"] != 200:
+        return deleted
+    item = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": new_pid}).get("Item") or new
+    return _response(200, _photo_public(item))
 
 
 def _get_photo_original(photo_id: str) -> dict:
@@ -1441,6 +1551,8 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
             return _presign_upload(b)
         if method == "POST" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "labels":
             return _detect_photo_labels(unquote(admin[1]))
+        if method == "POST" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "replace":
+            return _replace_photo(unquote(admin[1]), b)
         if method == "PUT" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "edits":
             return _update_photo_edits(unquote(admin[1]), b)
         if method == "PUT" and len(admin) == 2 and admin[0] == "photos":

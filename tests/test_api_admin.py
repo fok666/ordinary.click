@@ -978,6 +978,233 @@ class UploadMetadataTest(unittest.TestCase):
         self.assertNotIn("longitude", self.table.item)
 
 
+class ReplaceMergeTest(unittest.TestCase):
+    OLD = {"sk": ID1, "categories": {"alps", "hike"}, "description": "Ridge #summer",
+           "collectionId": "aabbccdd", "collectionOrder": 3, "igMediaId": "1789",
+           "latitude": Decimal("46.5"), "longitude": Decimal("7.9"),
+           "takenAt": "2019-07-01T10:00", "createdAt": 1000, "source": "instagram",
+           "filename": "ig-1789.jpg", "ai_tags": {"rock"}}
+
+    def test_fills_gaps_on_a_fresh_upload(self):
+        new = {"sk": ID2, "createdAt": 5000, "categories": set()}
+        got = handler._replace_merge(self.OLD, new)
+        self.assertEqual(got, {"categories": {"alps", "hike"}, "description": "Ridge #summer",
+                               "collectionId": "aabbccdd", "collectionOrder": 3, "igMediaId": "1789",
+                               "latitude": Decimal("46.5"), "longitude": Decimal("7.9"),
+                               "takenAt": "2019-07-01T10:00", "createdAt": 1000})
+
+    def test_new_values_win_and_exif_date_and_place_are_kept(self):
+        new = {"sk": ID2, "description": "Mine", "collectionId": "11223344", "collectionOrder": 0,
+               "latitude": Decimal("1"), "longitude": Decimal("2"), "takenAt": "2019-07-01T09:58",
+               "createdAt": 500, "categories": {"lake"}}
+        got = handler._replace_merge(self.OLD, new)
+        self.assertEqual(got, {"categories": {"lake", "alps", "hike"}, "igMediaId": "1789"})
+
+    def test_empty_old_values_never_blank_new_ones(self):
+        got = handler._replace_merge({"sk": ID1, "description": ""}, {"sk": ID2, "description": "Keep"})
+        self.assertEqual(got, {})
+
+    def test_conflicting_instagram_links_raise(self):
+        with self.assertRaises(ValueError):
+            handler._replace_merge(self.OLD, {"sk": ID2, "igMediaId": "9999"})
+
+    def test_idempotent_after_applying(self):
+        new = {"sk": ID2, "createdAt": 5000}
+        merged = {**new, **handler._replace_merge(self.OLD, new)}
+        self.assertEqual(handler._replace_merge(self.OLD, merged), {})
+
+
+class ReplaceRouteTest(unittest.TestCase):
+    """POST /api/admin/photos/<oldId>/replace: gap-fill merge, then delete the old photo."""
+
+    PATH = f"/api/admin/photos/{ID1}/replace"
+    OLD = {"pk": "PHOTO", "sk": ID1, "ext": "jpg", "ready": True, "igMediaId": "1789",
+           "categories": {"alps"}, "description": "Ridge", "createdAt": 1000}
+    NEW = {"pk": "PHOTO", "sk": ID2, "ext": "jpg", "ready": True, "categories": set(), "createdAt": 5000}
+
+    def setUp(self):
+        self._orig = (handler._ddb, handler._s3, handler._all_collections)
+        self.addCleanup(self._restore)
+        self.items = {ID1: dict(self.OLD), ID2: dict(self.NEW)}
+        self.collections = [{"pk": "COLLECTION", "sk": "aabbccdd", "coverPhotoId": ID1},
+                            {"pk": "COLLECTION", "sk": "11223344", "coverPhotoId": ID3}]
+        self.ledger = {}
+        self.ddb = MagicMock()
+        self.ddb.get_item.side_effect = lambda Key, **kw: (
+            {"Item": self.items[Key["sk"]]} if Key["pk"] == "PHOTO" and Key["sk"] in self.items
+            else {"Item": self.ledger[Key["sk"]]} if Key["pk"] == "IGMEDIA" and Key["sk"] in self.ledger
+            else {})
+        self.s3 = MagicMock()
+        self.parent = MagicMock()
+        self.parent.attach_mock(self.ddb, "ddb")
+        self.parent.attach_mock(self.s3, "s3")
+        handler._ddb, handler._s3 = self.ddb, self.s3
+        handler._all_collections = lambda: self.collections
+
+    def _restore(self):
+        handler._ddb, handler._s3, handler._all_collections = self._orig
+
+    def replace(self, body, claims=CLAIMS):
+        return handler._route("POST", self.PATH, body, claims)
+
+    def assert_nothing_written(self):
+        self.ddb.update_item.assert_not_called()
+        self.ddb.delete_item.assert_not_called()
+        self.s3.delete_objects.assert_not_called()
+
+    def test_requires_claims(self):
+        resp = self.replace({"newId": ID2}, claims=None)
+        self.assertEqual(resp["statusCode"], 401, resp)
+        self.assert_nothing_written()
+
+    def test_bad_ids_and_same_photo(self):
+        for new_id, error in (("x", "invalid photo id"), (ID1, "same photo")):
+            with self.subTest(new_id=new_id):
+                resp = self.replace({"newId": new_id})
+                self.assertEqual(resp["statusCode"], 400, resp)
+                self.assertEqual(json.loads(resp["body"])["error"], error)
+        self.s3.delete_objects.assert_not_called()
+        self.ddb.delete_item.assert_not_called()
+
+    def test_missing_old_is_404_and_missing_new_is_retryable(self):
+        del self.items[ID1]
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 404, resp)
+        self.assertEqual(json.loads(resp["body"])["error"], "photo not found")
+        self.items[ID1] = dict(self.OLD)
+        del self.items[ID2]
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertEqual(json.loads(resp["body"]), {"error": "not ready", "retry": True})
+        self.assert_nothing_written()
+
+    def test_new_not_ready_is_retryable_and_writes_nothing(self):
+        self.items[ID2]["ready"] = False
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertTrue(json.loads(resp["body"])["retry"])
+        self.assert_nothing_written()
+
+    def assert_ledger_call(self, call):
+        """Ledger write: a missing row becomes a full imported row; only imported old/new rows re-point."""
+        self.assertEqual(call["Key"], {"pk": "IGMEDIA", "sk": "1789"})
+        self.assertEqual(call["UpdateExpression"], "SET #s = :imported, photoId = :new, updatedAt = :now")
+        self.assertEqual(call["ConditionExpression"],
+                         "attribute_not_exists(sk) OR (#s = :imported AND photoId IN (:old, :new))")
+        self.assertEqual(call["ExpressionAttributeNames"], {"#s": "state"})
+        vals = dict(call["ExpressionAttributeValues"])
+        self.assertIsInstance(vals.pop(":now"), int)
+        self.assertEqual(vals, {":imported": "imported", ":new": ID2, ":old": ID1})
+
+    def test_absent_ledger_row_is_created_as_imported(self):
+        # MagicMock does not evaluate conditions: an absent row passes `attribute_not_exists(sk)`,
+        # so the update must carry state, photoId and updatedAt to upsert a complete row.
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        ledger = [c.kwargs for c in self.ddb.update_item.call_args_list if c.kwargs["Key"]["pk"] == "IGMEDIA"]
+        self.assertEqual(len(ledger), 1)
+        self.assert_ledger_call(ledger[0])
+        self.ddb.delete_item.assert_called_once()
+
+    def test_happy_path_moves_cover_ledger_and_deletes_old(self):
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"])["id"], ID2)
+
+        calls = self.ddb.update_item.call_args_list
+        self.assertEqual(len(calls), 3, calls)
+        new_call, cover_call, ledger_call = (c.kwargs for c in calls)
+
+        self.assertEqual(new_call["Key"], {"pk": "PHOTO", "sk": ID2})
+        names, vals = new_call["ExpressionAttributeNames"], new_call["ExpressionAttributeValues"]
+        set_by_attr = {names[n]: vals[v] for n, v in re.findall(r"(#\w+) = (:\w+)", new_call["UpdateExpression"])}
+        self.assertEqual(set_by_attr, {"igMediaId": "1789", "description": "Ridge",
+                                       "categories": {"alps"}, "createdAt": 1000})
+
+        self.assertEqual(cover_call["Key"], {"pk": "COLLECTION", "sk": "aabbccdd"})
+        self.assertEqual(cover_call["ExpressionAttributeValues"], {":new": ID2})
+        self.assertIn("coverPhotoId", cover_call["UpdateExpression"])
+
+        self.assertEqual(ledger_call["Key"], {"pk": "IGMEDIA", "sk": "1789"})
+        self.assert_ledger_call(ledger_call)
+
+        keys = [o["Key"] for o in self.s3.delete_objects.call_args.kwargs["Delete"]["Objects"]]
+        # _delete_photo dedups its keys through a set (versioned derivatives), so order is not fixed.
+        self.assertEqual(sorted(keys), sorted([f"originals/{ID1}.jpg", f"display/{ID1}.jpg", f"thumbs/{ID1}.jpg"]))
+        self.assertEqual(self.ddb.delete_item.call_args.kwargs["Key"], {"pk": "PHOTO", "sk": ID1})
+        self.assertEqual(new_call["ConditionExpression"], "attribute_exists(sk)")
+        writes = [(c[0], c.kwargs.get("Key", {}).get("pk")) for c in self.parent.mock_calls
+                  if c[0] in ("ddb.update_item", "ddb.delete_item", "s3.delete_objects")]
+        self.assertEqual(writes, [("ddb.update_item", "PHOTO"), ("ddb.update_item", "COLLECTION"),
+                                  ("ddb.update_item", "IGMEDIA"), ("s3.delete_objects", None),
+                                  ("ddb.delete_item", "PHOTO")])
+
+    def test_new_item_vanishing_mid_replace_is_retryable(self):
+        class Conditional(Exception):
+            response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+
+        def update(**kw):
+            if kw["Key"]["pk"] == "PHOTO":
+                raise Conditional()
+        self.ddb.update_item.side_effect = update
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertEqual(json.loads(resp["body"]), {"error": "not ready", "retry": True})
+        self.assertEqual(self.ddb.update_item.call_count, 1)
+        self.ddb.delete_item.assert_not_called()
+        self.s3.delete_objects.assert_not_called()
+
+    def test_processing_failure_is_final_and_writes_nothing(self):
+        self.items[ID2].update(ready=False, processingError="cannot identify image file")
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertEqual(json.loads(resp["body"]),
+                         {"error": "processing failed: cannot identify image file"})
+        self.assert_nothing_written()
+
+    def test_ledger_precheck_refuses_before_any_write(self):
+        for row in ({"pk": "IGMEDIA", "sk": "1789", "state": "skipped"},
+                    {"pk": "IGMEDIA", "sk": "1789", "state": "imported", "photoId": ID3}):
+            with self.subTest(row=row):
+                self.ledger["1789"] = row
+                resp = self.replace({"newId": ID2})
+                self.assertEqual(resp["statusCode"], 409, resp)
+                self.assertEqual(json.loads(resp["body"]), {"error": "instagram ledger changed"})
+                self.assert_nothing_written()
+
+    def test_ledger_precheck_allows_imported_row_for_old_or_new(self):
+        for pid in (ID1, ID2):
+            with self.subTest(photoId=pid):
+                self.ddb.reset_mock()
+                self.s3.reset_mock()
+                self.items = {ID1: dict(self.OLD), ID2: dict(self.NEW)}
+                self.ledger["1789"] = {"pk": "IGMEDIA", "sk": "1789", "state": "imported", "photoId": pid}
+                resp = self.replace({"newId": ID2})
+                self.assertEqual(resp["statusCode"], 200, resp)
+                self.ddb.delete_item.assert_called_once()
+
+    def test_ledger_changed_keeps_old(self):
+        class Conditional(Exception):
+            response = {"Error": {"Code": "ConditionalCheckFailedException"}}
+
+        def update(**kw):
+            if kw["Key"]["pk"] == "IGMEDIA":
+                raise Conditional()
+        self.ddb.update_item.side_effect = update
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertEqual(json.loads(resp["body"])["error"], "instagram ledger changed")
+        self.ddb.delete_item.assert_not_called()
+        self.s3.delete_objects.assert_not_called()
+
+    def test_conflicting_links_write_nothing(self):
+        self.items[ID2]["igMediaId"] = "9999"
+        resp = self.replace({"newId": ID2})
+        self.assertEqual(resp["statusCode"], 409, resp)
+        self.assertEqual(json.loads(resp["body"])["error"], "instagram link conflict")
+        self.assert_nothing_written()
+
+
 class ConfigTest(unittest.TestCase):
     def test_config_cognito_uris_point_at_admin(self):
         resp = handler._route("GET", "/api/config", {}, None)

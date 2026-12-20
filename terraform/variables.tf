@@ -67,7 +67,7 @@ variable "tags" {
 variable "rekognition_enabled" {
   description = "Enable AWS Rekognition auto-tagging for newly uploaded images."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "rekognition_min_confidence" {
@@ -85,7 +85,7 @@ variable "rekognition_max_labels" {
 variable "rekognition_auto_merge" {
   description = "If true, automatically merges Rekognition labels into stored categories."
   type        = bool
-  default     = false
+  default     = true
 }
 
 variable "display_max_px" {
