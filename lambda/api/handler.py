@@ -36,6 +36,7 @@ re-checked here, see `_jwt_claims`):
     PUT    /api/admin/tags/<name>             -> rename a stored tag across all photos
     DELETE /api/admin/tags/<name>             -> remove a stored tag from all photos
     POST   /api/admin/tags/bulk               -> delete or merge many stored tags in one scan
+    POST   /api/admin/photos/<id>/replace     -> gap-fill a ready new photo from <id>, then delete <id>
 
 Instagram archive routes (/api/admin/archives/...) live in ig_archive.route; this
 module supplies the S3 store and DynamoDB catalog ports and the zip presign.
@@ -757,6 +758,66 @@ def _detect_photo_labels(photo_id: str) -> dict:
     return _response(200, {"labels": labels})
 
 
+def _replace_photo(old_id: str, body: dict) -> dict:
+    """Admin "Replace": move the old photo's metadata onto a ready new photo, then delete the old.
+
+    Writes in order: new item (merge), collection covers, Instagram ledger, then the
+    old photo's delete, so a failure part-way leaves the old photo in place.
+    """
+    old_pid = str(old_id or "").strip().lower()
+    new_pid = str((body or {}).get("newId") or "").strip().lower()
+    if not _HASH_RE.match(old_pid) or not _HASH_RE.match(new_pid) or not _ddb:
+        return _response(400, {"error": "invalid photo id"})
+    if old_pid == new_pid:
+        return _response(400, {"error": "same photo"})
+    old = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": old_pid}).get("Item")
+    if not old:
+        return _response(404, {"error": "photo not found"})
+    new = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": new_pid}).get("Item")
+    if not new or not new.get("ready"):
+        return _response(409, {"error": "not ready", "retry": True})
+    try:
+        merged = _replace_merge(old, new)
+    except ValueError:
+        return _response(409, {"error": "instagram link conflict"})
+
+    if merged:
+        names = {f"#a{i}": k for i, k in enumerate(merged)}
+        vals = {f":v{i}": v for i, v in enumerate(merged.values())}
+        sets = ", ".join(f"#a{i} = :v{i}" for i in range(len(merged)))
+        _ddb.update_item(
+            Key={"pk": PHOTO_PK, "sk": new_pid},
+            UpdateExpression=f"SET {sets}",
+            ExpressionAttributeNames=names,
+            ExpressionAttributeValues=vals,
+        )
+    for coll in _all_collections():
+        if coll.get("coverPhotoId") == old_pid:
+            _ddb.update_item(
+                Key={"pk": COLLECTION_PK, "sk": coll["sk"]},
+                UpdateExpression="SET coverPhotoId = :new",
+                ExpressionAttributeValues={":new": new_pid},
+            )
+    if old.get("igMediaId"):
+        try:
+            _ddb.update_item(
+                Key={"pk": IGMEDIA_PK, "sk": str(old["igMediaId"])},
+                UpdateExpression="SET photoId = :new",
+                ConditionExpression="attribute_not_exists(photoId) OR photoId IN (:old, :new)",
+                ExpressionAttributeValues={":new": new_pid, ":old": old_pid},
+            )
+        except Exception as exc:  # noqa: BLE001
+            if not _conditional_failed(exc):
+                raise
+            return _response(409, {"error": "instagram ledger changed"})
+
+    deleted = _delete_photo(old_pid)
+    if deleted["statusCode"] != 200:
+        return deleted
+    item = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": new_pid}).get("Item") or new
+    return _response(200, _photo_public(item))
+
+
 def _delete_photo(photo_id: str) -> dict:
     pid = str(photo_id or "").strip().lower()
     if not _HASH_RE.match(pid) or not _ddb:
@@ -1252,6 +1313,8 @@ def _route(method: str, path: str, body: dict | None, claims: dict | None = None
             return _presign_upload(b)
         if method == "POST" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "labels":
             return _detect_photo_labels(unquote(admin[1]))
+        if method == "POST" and len(admin) == 3 and admin[0] == "photos" and admin[2] == "replace":
+            return _replace_photo(unquote(admin[1]), b)
         if method == "PUT" and len(admin) == 2 and admin[0] == "photos":
             return _update_photo(unquote(admin[1]), b)
         if method == "DELETE" and len(admin) == 2 and admin[0] == "photos":

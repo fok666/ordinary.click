@@ -131,6 +131,7 @@ archives/<archiveId>/index.json    # Post index built server-side from the zips
 - `POST/PUT/DELETE /api/admin/*` (uploads, photos, collections, tags) — Cognito JWT required
 - `POST /api/admin/photos/<id>/labels` — on-demand Rekognition labels for the tag editor's "Tag with AI"; the API
   invokes the processor Lambda synchronously (`{"detectLabels": "thumbs/<id>.<ext>"}`) and returns `{labels}`, storing nothing
+- `POST /api/admin/photos/<id>/replace` — body `{newId}`; moves tags, description, collection, cover, date, place and Instagram link onto a ready new photo (gap-fill), then deletes `<id>`; 409 `retry:true` until the new photo is ready.
 - Instagram archives (admin, JWT, `Cache-Control: no-store`): `POST/GET /api/admin/archives`,
   `POST /api/admin/archives/<id>/zips` (7-day presigned POST), `POST .../zips/<zipId>/complete`,
   `POST .../index`, `GET /api/admin/archives/<id>?status=&q=&offset=&limit=`, `GET .../media/<mediaId>` (base64 preview ≤ 4 MiB),
