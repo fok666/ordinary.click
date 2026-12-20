@@ -1346,6 +1346,23 @@ button:disabled {
   min-height: 1.25em;
 }
 
+/* From Google Photos: the button under the dropzone (outside it, so its click does not browse files) and in Replace. */
+.gphotos-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 0.75rem;
+}
+
+.gphotos-row > * {
+  margin: 0.75rem 0 0;
+}
+
+#gphotos-replace {
+  display: block;
+  margin-top: 0.5rem;
+}
+
 .photo-admin-grid:not(.stamp-mode) .photo-card img {
   cursor: zoom-in;
 }

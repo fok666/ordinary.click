@@ -70,6 +70,10 @@
         <p style="font-size: 0.85rem; color: var(--fg-muted); margin-top: 0.25rem;">Supports JPEG, PNG, WebP, GIF, AVIF (max 25 MiB)</p>
         <input type="file" id="upload-file-input" multiple accept="image/*" style="display: none;" />
       </div>
+      <div class="gphotos-row">
+        <button type="button" id="gphotos-upload" class="ghost sm" hidden>Connect Google Photos</button>
+        <p id="gphotos-upload-status" class="gphotos-status" aria-live="polite" hidden></p>
+      </div>
       <div id="upload-status" style="margin-top: 1rem; display: none;"></div>
     </section>
 
@@ -131,6 +135,7 @@
       </div>
       <p class="replace-note">Tags, description, collection, cover, date, place and Instagram link move to the new file. The current file is deleted.</p>
       <input type="file" id="replace-file-input" accept="image/*" aria-label="Choose the new file" />
+      <button type="button" id="gphotos-replace" class="ghost sm" hidden>Connect Google Photos</button>
       <p id="replace-status" class="replace-status" aria-live="polite"></p>
       <div class="modal-actions">
         <button type="button" id="replace-cancel" class="ghost">Cancel</button>
