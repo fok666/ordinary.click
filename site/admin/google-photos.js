@@ -10,6 +10,17 @@ const EXT = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "im
 const CANCELLED = "Google sign-in was cancelled.";
 const EXPIRED = "Google Photos sign-in expired. Connect again.";
 const NOT_CHOSEN = "No photos were chosen in Google Photos.";
+const BAD_PICKER = "Google Photos failed: bad picker address";
+
+/** True when `value` parses as an https URL whose host (no port) ends with `suffix`, e.g. ".google.com". */
+function httpsUnder(value, suffix) {
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && u.host.endsWith(suffix);
+  } catch {
+    return false;
+  }
+}
 
 /** Google's filename with its extension replaced by the one for the downloaded content type. */
 export function fileNameFor(filename, contentType) {
@@ -76,9 +87,23 @@ export function createGooglePhotos({
   }
 
   async function api(method, path, body) {
-    const res = await authed(API + path, body === undefined
+    return result(await authed(API + path, body === undefined
       ? { method }
-      : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }));
+  }
+
+  /** One session poll; null when the request failed at the network (the caller polls again). */
+  async function poll(id) {
+    let res;
+    try {
+      res = await authed(`${API}/sessions/${encodeURIComponent(id)}`, { method: "GET" });
+    } catch {
+      return null;
+    }
+    return result(res);
+  }
+
+  async function result(res) {
     if (res.status === 401) {
       disconnect();
       throw new Error(EXPIRED);
@@ -90,7 +115,8 @@ export function createGooglePhotos({
   /** One item to a File, or null when it is skipped. Throws only on 401. */
   async function download(item) {
     const media = item.mediaFile || {};
-    if (item.type !== "PHOTO" || !media.baseUrl) return null;
+    // The bearer goes to Google's content host only.
+    if (item.type !== "PHOTO" || !httpsUnder(media.baseUrl, ".googleusercontent.com")) return null;
     let res;
     try {
       res = await authed(`${media.baseUrl}=d`);
@@ -105,8 +131,8 @@ export function createGooglePhotos({
     const type = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
     if (!EXT[type]) return null;
     try {
-      const bytes = await res.arrayBuffer();
-      return new File([bytes], fileNameFor(media.filename || "photo", type), { type });
+      const blob = await res.blob();
+      return new File([blob], fileNameFor(media.filename || "photo", type), { type });
     } catch {
       return null;
     }
@@ -114,7 +140,9 @@ export function createGooglePhotos({
 
   // `signal` (optional AbortSignal) stops the pick at its next await: the window is closed, the session
   // still deleted, and the promise rejects with an error named "AbortError".
-  async function pick({ max, onStage = () => {}, onBlocked = () => {}, signal }) {
+  // onSession(url) gets the picker link once the session exists; onBlocked(url) too when no window opened.
+  // onStage("waiting"), onStage("downloading") and then onStage("downloading", { current, total }) per item.
+  async function pick({ max, onStage = () => {}, onBlocked = () => {}, onSession = () => {}, signal }) {
     const win = openWindow("about:blank"); // synchronous, inside the tap
     const bearer = token; // for the final DELETE, even after a 401 cleared the token
     let session = null;
@@ -139,20 +167,26 @@ export function createGooglePhotos({
         throw err;
       }
       checkAbort();
+      if (!httpsUnder(session.pickerUri, ".google.com")) {
+        win?.close?.();
+        throw new Error(BAD_PICKER);
+      }
       const url = `${session.pickerUri}/autoclose`;
       if (win) win.location = url;
       else onBlocked(url);
+      onSession(url);
 
       onStage("waiting");
       const started = now();
+      let cfg = session.pollingConfig || {};
       for (;;) {
-        const s = await api("GET", `/sessions/${encodeURIComponent(session.id)}`);
+        const s = await poll(session.id); // null: a network failure, poll again
         checkAbort();
-        if (s.mediaItemsSet) break;
-        const cfg = s.pollingConfig || {};
-        if (seconds(cfg.timeoutIn, 1) === 0 || now() - started >= LIMIT_MS) throw new Error(NOT_CHOSEN);
+        if (s?.mediaItemsSet) break;
+        if (s) cfg = s.pollingConfig || {};
+        if ((s && seconds(cfg.timeoutIn, 1) === 0) || now() - started >= LIMIT_MS) throw new Error(NOT_CHOSEN);
         const woke = new Promise((r) => (wake = r));
-        await Promise.race([sleep(seconds(cfg.pollInterval, 3000)), woke]);
+        await Promise.race([sleep(Math.max(1000, seconds(cfg.pollInterval, 3000))), woke]);
         wake = null;
         checkAbort();
       }
@@ -171,7 +205,8 @@ export function createGooglePhotos({
 
       const files = [];
       let skipped = 0;
-      for (const item of items) {
+      for (const [i, item] of items.entries()) {
+        onStage("downloading", { current: i + 1, total: items.length });
         const file = await download(item);
         checkAbort();
         if (file) files.push(file);

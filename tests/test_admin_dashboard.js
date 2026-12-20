@@ -6946,7 +6946,7 @@ function imageResponse(text, type = "image/jpeg") {
     status: 200,
     statusText: "OK",
     headers: { get: (n) => (n.toLowerCase() === "content-type" ? type : null) },
-    arrayBuffer: async () => new TextEncoder().encode(text).buffer,
+    blob: async () => new Blob([text], { type }),
   };
 }
 

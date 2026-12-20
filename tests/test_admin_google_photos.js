@@ -18,7 +18,9 @@ function resp(status, { json, type = "application/json", bytes } = {}) {
     status,
     headers: { get: (k) => (k.toLowerCase() === "content-type" ? type : null) },
     json: async () => json,
-    arrayBuffer: async () => (bytes || new Uint8Array()).buffer,
+    arrayBuffer: async () => {
+      throw new Error("downloads read blob(), not arrayBuffer()");
+    },
     blob: async () => new Blob([bytes || new Uint8Array()], { type }),
   };
 }
@@ -28,8 +30,8 @@ function photo(n, { type = "PHOTO", filename = `IMG_${n}.HEIC` } = {}) {
 }
 
 // Routes: { session: [responses for GET /sessions/<id>], pages: [list pages], downloads: {n: resp} }
-function env({ win = {}, session, pages, downloads = {}, polls } = {}) {
-  const e = { calls: [], order: [], stages: [], blocked: [], sleeps: [], t: 1_000_000, listeners: new Set() };
+function env({ win = {}, session, pages, downloads = {}, polls, pickerUri = PICKER } = {}) {
+  const e = { calls: [], order: [], stages: [], progress: [], blocked: [], sessions: [], sleeps: [], t: 1_000_000, listeners: new Set() };
   const sessionResps = session || [resp(200, { json: { id: SID, mediaItemsSet: true } })];
   const pageResps = pages || [resp(200, { json: { mediaItems: [photo(1)] } })];
   let si = 0;
@@ -50,7 +52,7 @@ function env({ win = {}, session, pages, downloads = {}, polls } = {}) {
     }
     if (method === "POST" && url === `${API}/sessions`) {
       return resp(200, {
-        json: { id: SID, pickerUri: PICKER, mediaItemsSet: false, pollingConfig: { pollInterval: "2s", timeoutIn: "600s" } },
+        json: { id: SID, pickerUri, mediaItemsSet: false, pollingConfig: { pollInterval: "2s", timeoutIn: "600s" } },
       });
     }
     if (method === "GET" && url === `${API}/sessions/${SID}`) {
@@ -97,7 +99,12 @@ function env({ win = {}, session, pages, downloads = {}, polls } = {}) {
     now: () => e.t,
     doc: e.doc,
   });
-  e.opts = (max = 1) => ({ max, onStage: (s) => e.stages.push(s), onBlocked: (u) => e.blocked.push(u) });
+  e.opts = (max = 1) => ({
+    max,
+    onStage: (s, p) => (p ? e.progress.push([s, p]) : e.stages.push(s)),
+    onBlocked: (u) => e.blocked.push(u),
+    onSession: (u) => e.sessions.push(u),
+  });
   return e;
 }
 
@@ -357,4 +364,89 @@ test("abort during downloading stops before the next download", async () => {
   await assert.rejects(gp.pick({ max: 2, signal: ctrl.signal }), { name: "AbortError" });
   assert.equal(e.calls.filter((c) => c.url === `${BASE}2=d`).length, 0);
   assert.equal(e.calls.filter((c) => c.method === "DELETE").length, 1);
+});
+
+test("onSession reports the picker link once, whether the window opened or was blocked", async () => {
+  for (const win of [{}, null]) {
+    const e = env({ win });
+    await e.gp.connect();
+    await e.gp.pick(e.opts(1));
+    assert.deepEqual(e.sessions, [`${PICKER}/autoclose`]);
+  }
+});
+
+test("a network failure on a poll keeps polling and still returns the files", async () => {
+  let n = 0;
+  const e = env({
+    polls: () => {
+      n += 1;
+      if (n === 1) throw new TypeError("Failed to fetch");
+      return resp(200, { json: { id: SID, mediaItemsSet: true } });
+    },
+  });
+  await e.gp.connect();
+  const res = await e.gp.pick(e.opts(1));
+  assert.equal(n, 2);
+  assert.deepEqual(e.sleeps, [2000]);
+  assert.equal(res.files.length, 1);
+});
+
+test("network failures on every poll still give up after 10 minutes", async () => {
+  const e = env({
+    polls: () => {
+      throw new TypeError("Failed to fetch");
+    },
+  });
+  await e.gp.connect();
+  await assert.rejects(e.gp.pick(e.opts(1)), { message: "No photos were chosen in Google Photos." });
+  assert.ok(e.calls.some((c) => c.method === "DELETE" && c.url === `${API}/sessions/${SID}`));
+});
+
+test("a poll interval under a second sleeps 1000 ms", async () => {
+  const e = env({
+    session: [
+      resp(200, { json: { id: SID, mediaItemsSet: false, pollingConfig: { pollInterval: "0s", timeoutIn: "500s" } } }),
+      resp(200, { json: { id: SID, mediaItemsSet: true } }),
+    ],
+  });
+  await e.gp.connect();
+  await e.gp.pick(e.opts(1));
+  assert.deepEqual(e.sleeps, [1000]);
+});
+
+test("a picker address off Google rejects, closes the window and deletes the session", async () => {
+  for (const uri of ["https://evil.example/picker", "http://photos.google.com/picker/abc", "https://photos.google.com.evil.example/p", "not a url"]) {
+    const win = { closed: false, close() { this.closed = true; } };
+    const e = env({ win, pickerUri: uri });
+    await e.gp.connect();
+    await assert.rejects(e.gp.pick(e.opts(1)), { message: "Google Photos failed: bad picker address" }, uri);
+    assert.equal(win.closed, true, uri);
+    assert.equal(win.location, undefined, uri);
+    assert.deepEqual(e.sessions, [], uri);
+    assert.equal(e.calls.filter((c) => c.method === "GET").length, 0, uri);
+    assert.equal(e.calls.filter((c) => c.method === "DELETE" && c.url === `${API}/sessions/${SID}`).length, 1, uri);
+  }
+});
+
+test("a download address off googleusercontent.com is skipped without a request", async () => {
+  const off = ["https://evil.example/x", "http://lh3.googleusercontent.com/y", "https://googleusercontent.com.evil.example/z", "::"];
+  const items = off.map((baseUrl, i) => ({ id: `x${i}`, type: "PHOTO", mediaFile: { baseUrl, filename: `x${i}.jpg` } }));
+  const e = env({ pages: [resp(200, { json: { mediaItems: [...items, photo(1)] } })] });
+  await e.gp.connect();
+  const res = await e.gp.pick(e.opts(50));
+  assert.equal(res.files.length, 1);
+  assert.equal(res.skipped, off.length);
+  assert.equal(e.calls.filter((c) => !c.url.startsWith(API) && !c.url.startsWith(BASE)).length, 0);
+  assert.equal(e.calls.filter((c) => c.url.startsWith("http://")).length, 0);
+});
+
+test("downloading reports progress per item", async () => {
+  const e = env({ pages: [resp(200, { json: { mediaItems: [photo(1), photo(2)] } })] });
+  await e.gp.connect();
+  await e.gp.pick(e.opts(50));
+  assert.deepEqual(e.stages, ["waiting", "downloading"]);
+  assert.deepEqual(e.progress, [
+    ["downloading", { current: 1, total: 2 }],
+    ["downloading", { current: 2, total: 2 }],
+  ]);
 });
