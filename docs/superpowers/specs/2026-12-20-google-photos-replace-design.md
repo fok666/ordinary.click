@@ -148,19 +148,27 @@ Not carried over (my calls): `edits` and `editVersion` (crop, rotation and prese
   token exists, then "Choose from Google Photos". Reason: both the Google sign-in popup and the
   picker window need their own user tap, and browsers block the second popup in one tap.
 - **Picking:** create a session (`maxItemCount` `"1"` for Replace, `"50"` for upload), open a
-  blank window inside the tap and point it at `pickerUri + "/autoclose"`; if the window is
-  blocked, show a plain "Open Google Photos" link instead. Poll `sessions.get` at
-  `pollingConfig.pollInterval` (wake early on `visibilitychange`), stop on `mediaItemsSet`, on
-  `timeoutIn` 0, or after 10 minutes. Then list all pages of `mediaItems`, download each
-  `baseUrl + "=d"` with the bearer token, and delete the session.
+  blank window inside the tap and point it at `pickerUri + "/autoclose"`. While waiting, the status
+  always shows "Waiting for Google Photos…" with a plain "Open Google Photos" link (the window may be
+  blocked or lost behind the admin page). Poll `sessions.get` at `pollingConfig.pollInterval`, at
+  least 1 s (wake early on `visibilitychange`); a poll that fails at the network is retried, an HTTP
+  error ends the pick. Stop on `mediaItemsSet`, on `timeoutIn` 0, or after 10 minutes. Then list all
+  pages of `mediaItems`, download each `baseUrl + "=d"` with the bearer token ("Downloading N of M
+  from Google Photos…"), and delete the session.
+- **Google hosts only:** `pickerUri` must be `https:` on a `*.google.com` host, else the pick fails
+  with "Google Photos failed: bad picker address" (window closed, session deleted). A `baseUrl` must be
+  `https:` on a `*.googleusercontent.com` host before the token is attached, else the item is skipped.
 - **Files:** only `type == "PHOTO"` items; each download becomes a `File` named after the
   Google filename with its extension set from the response type (`IMG_4227.HEIC` → `IMG_4227.jpg`),
   typed by the response `content-type`. Types outside the existing upload allowlist, videos and failed
   downloads are skipped and reported by count.
 - **Upload box:** a "From Google Photos" button next to the drop zone; picked files go through the
-  existing `uploadFiles` path (pre-upload tags, collection, description and location apply).
+  existing `uploadFiles` path (pre-upload tags, collection, description and location apply). If an
+  upload is already running when they arrive, the status says "An upload is already running; choose
+  from Google Photos again when it finishes."
 - **Replace dialog:** a "From Google Photos" button next to the file chooser; the one picked
-  file goes through `replacePhoto` exactly like a chosen file.
+  file goes through `replacePhoto` exactly like a chosen file. Closing the dialog while waiting
+  aborts the pick; the aborted pick then leaves the (possibly reopened) dialog alone.
 - **Location:** unchanged rules. If Google's `=d` keeps the position, the processor picks it up
   from EXIF as for any upload; otherwise Replace copies the old location and new uploads use the
   pre-upload location picker.

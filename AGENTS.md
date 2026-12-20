@@ -8,6 +8,8 @@ Serverless personal photo gallery on AWS. Scale-to-zero: CloudFront → S3 + API
 - **Backend**: Python 3.14 on Lambda (ARM64), Pillow 13.0.0 for image processing
 - **Frontend**: Vanilla ES6+ JavaScript, Leaflet 1.9.4 (CDN), no bundler
 - **Auth**: Cognito with PKCE authorization code flow, JWTs validated at API Gateway
+- **Google Photos** (admin only, when Terraform `google_client_id` is set): Google Identity Services script
+  (token client) and the Photos Picker API, for "From Google Photos" in the upload box and the Replace dialog
 - **CI/CD**: GitHub Actions with OIDC federation (no long-lived AWS keys)
 
 ## Project Structure
@@ -127,6 +129,7 @@ archives/<archiveId>/index.json    # Post index built server-side from the zips
 
 ## API Endpoints
 
+- `GET /api/config` — public; returns `googleClientId` only when `google_client_id` is configured
 - `GET /api/catalog`, `/api/tags`, `/api/tags/<name>`, `/api/collections`, `/api/collections/<id>`, `/api/geo` — public, 60s CloudFront cache (`categories` accepted as path alias for `tags`)
 - `POST/PUT/DELETE /api/admin/*` (uploads, photos, collections, tags) — Cognito JWT required
 - `POST /api/admin/photos/<id>/labels` — on-demand Rekognition labels for the tag editor's "Tag with AI"; the API
@@ -147,3 +150,5 @@ archives/<archiveId>/index.json    # Post index built server-side from the zips
 - S3 buckets use OAC (no public access), encryption at rest
 - Cognito self-signup is disabled; admin-created users only
 - CloudFront enforces security headers (X-Content-Type-Options, X-Frame-Options, etc.)
+- The Google Identity Services script runs on the admin page with access to its origin (trade-off accepted for a
+  single-owner site); the Google access token is kept in memory only and sent to Google hosts only
