@@ -1,6 +1,6 @@
 # Replace a photo, and pick from Google Photos — design
 
-Date: 2026-12-20 · Status: step 1 (Replace photo) implemented; step 2 (Google Photos picker) not started
+Date: 2026-12-20 · Status: step 1 (Replace photo) implemented; step 2 (Google Photos picker) designed from test results
 
 ## Intent
 
@@ -114,53 +114,56 @@ Not carried over (my calls): `edits` and `editVersion` (crop, rotation and prese
 
 ## Step 2 — From Google Photos
 
-### Throwaway test first (not shipped)
+### Test results (2026-12-20, desktop Edge on macOS, `spikes/gphotos-picker` on a local branch)
 
-A single local test page run against the dev server (`http://localhost:8000`) and, for the
-phone checks, the deployed admin. It answers, with the owner's account:
+1. **Picker API from the browser: yes.** `POST /sessions`, `GET /sessions/<id>`, `GET /mediaItems`
+   and `DELETE /sessions/<id>` all returned 200 from `http://localhost:8765`; no CORS block.
+2. **`baseUrl` download from the browser: yes.** `fetch(baseUrl + "=d", {Authorization: Bearer})`
+   returned 200 with the bytes. No Lambda fetch route is needed.
+3. **Full resolution: yes** (5712 × 3213 decoded, the camera size, EXIF kept). Whether `=d`
+   returns a camera JPEG byte-for-byte is not tested.
+4. **HEIC arrives as JPEG.** An iPhone photo listed as `image/heif` downloaded as
+   `image/jpeg` (2.7 MB) with `=d`; `=w5712-h3213` also gave JPEG (2.2 MB, no GPS block).
+   The `=d` file kept a GPS block; whether it holds a position is not tested.
+5. **Desktop flow:** a Google Photos web tab opened from the click, closed itself
+   (`/autoclose`), and the gallery page finished polling on its own.
+   **Phones (Android, iPhone): not tested** (owner: skip for now).
 
-1. Can the browser call `photospicker.googleapis.com` (sessions, mediaItems) directly?
-2. Can the browser `fetch` a `baseUrl=d` with the bearer token (CORS)?
-3. Is `=d` the full original resolution and byte size? Compare with a download from photos.google.com.
-4. What does an iPhone HEIC photo arrive as with `=d` (mime type), and does `=w…-h…` give a JPEG?
-5. On Android Chrome and iPhone Safari: does `pickerUri` open the Google Photos app or a
-   web page, and does the gallery tab resume and finish the poll afterwards?
+### Owner decisions after the test
 
-Owner prerequisite: a Google Cloud project with the Picker API enabled, an OAuth web client
-whose authorized JavaScript origins are the site's domains and `http://localhost:8000`,
-consent screen in Testing with the owner as test user. I'll provide a walkthrough.
+- **HEIC support dropped.** Google's JPEG rendition from `=d` is accepted as the stored
+  original. No `pillow-heif`, no `image/heic` in the allowlist.
+- Phone behaviour is not verified before building; the design keeps a fallback link for a
+  blocked popup, and the owner checks phones after release.
 
-### Intended design (adjusted by the test results)
+### Design
 
-- Config: Terraform variable `google_client_id` (default empty); `/api/config` returns it;
-  the "From Google Photos" buttons appear only when it is set.
-- Sign-in: Google Identity Services *token* client in the browser (short-lived access
-  token, no refresh token), requested on the button click.
-- Planning: step 2 is planned in detail only after the owner has run the test and the
-  answers are written into this doc; step 1 and the test page are planned now.
-- Flow: create a picking session (`maxItemCount` 1 for Replace; 50 for upload, my call,
-  then fed one at a time through the existing one-file-at-a-time upload batch), open `pickerUri + "/autoclose"` in a window opened synchronously in the click handler
-  (popup blockers, iOS), poll `sessions.get` at the given interval until
-  `mediaItemsSet` or timeout, list the items, download, delete the session.
-- Download, depending on test answer 2:
-  - **Browser can fetch:** turn each item into a `File` and hand it to the existing
-    upload / Replace path unchanged.
-  - **Browser cannot:** new admin route `POST /api/admin/gphotos/fetch`
-    `{accessToken, baseUrl, mimeType, filename}`. Lambda allowlists the `baseUrl` host
-    (Google user-content hosts only, https) to prevent SSRF, fetches `=d`, enforces the
-    25 MiB and type allowlist, hashes server-side, writes `originals/<sha>.<ext>`, and creates
-    the PHOTO item like the presign route does. It returns `{id}`. It never logs or stores the token.
-  - If the Picker API itself is CORS-blocked, the session calls go through the same Lambda
-    the same way.
-- Location: Google strips it. For Replace, step 1's rule copies the old location. For new
-  uploads, the existing pre-upload location picker applies, as for any file without GPS.
-- HEIC (owner's choice): keep the true original. Add `image/heic` (and `image/heif`) to the
-  upload allowlist (presign route and the Google fetch route), store `originals/<sha>.heic`,
-  and have the processor decode it with `pillow-heif` and write JPEG display and thumbnail
-  versions. EXIF date extraction must work for HEIC too. Fallback, only if `pillow-heif` has no usable
-  wheel for Python 3.14 on Lambda ARM64: request a full-size JPEG rendition from Google
-  (`=w<width>-h<height>`) instead. This also lets desktop users pick `.heic` files with
-  the normal chooser. It is built as the first part of step 2, before the Google button.
+- **Config:** Terraform variable `google_client_id` (default `""`), passed to the API Lambda
+  as `GOOGLE_CLIENT_ID`; `/api/config` returns `googleClientId` only when set. The dev server
+  reads the same env var. With no client id, no Google button is shown.
+- **Sign-in:** Google Identity Services *token* client (`photospicker.mediaitems.readonly`),
+  loaded once on the admin page when `googleClientId` is set. Access token kept in memory
+  only (about 1 hour), never sent to our API, never stored.
+- **Two taps when not connected (my call):** the button reads "Connect Google Photos" until a
+  token exists, then "Choose from Google Photos". Reason: both the Google sign-in popup and the
+  picker window need their own user tap, and browsers block the second popup in one tap.
+- **Picking:** create a session (`maxItemCount` `"1"` for Replace, `"50"` for upload), open a
+  blank window inside the tap and point it at `pickerUri + "/autoclose"`; if the window is
+  blocked, show a plain "Open Google Photos" link instead. Poll `sessions.get` at
+  `pollingConfig.pollInterval` (wake early on `visibilitychange`), stop on `mediaItemsSet`, on
+  `timeoutIn` 0, or after 10 minutes. Then list all pages of `mediaItems`, download each
+  `baseUrl + "=d"` with the bearer token, and delete the session.
+- **Files:** only `type == "PHOTO"` items; each download becomes a `File` named after the
+  Google filename with its extension set from the response type (`IMG_4227.HEIC` → `IMG_4227.jpg`),
+  typed by the response `content-type`. Types outside the existing upload allowlist, videos and failed
+  downloads are skipped and reported by count.
+- **Upload box:** a "From Google Photos" button next to the drop zone; picked files go through the
+  existing `uploadFiles` path (pre-upload tags, collection, description and location apply).
+- **Replace dialog:** a "From Google Photos" button next to the file chooser; the one picked
+  file goes through `replacePhoto` exactly like a chosen file.
+- **Location:** unchanged rules. If Google's `=d` keeps the position, the processor picks it up
+  from EXIF as for any upload; otherwise Replace copies the old location and new uploads use the
+  pre-upload location picker.
 
 ## Left to the builder
 
