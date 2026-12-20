@@ -627,3 +627,222 @@ test("admin-undo-toast: the toast region is a polite live status and its CSS use
   const stack = /\.undo-toasts\s*\{([^}]*)\}/.exec(css);
   assert.match(stack[1], /width:\s*min\(92vw, 24rem\)/);
 });
+
+// ---- admin-phone-grid: static assertions on the 640px phone block of admin.css ----
+
+const collapse = (s) => s.replace(/\s+/g, " ").trim();
+
+// Splits `text` on commas at parenthesis depth 0 only, so `:is(a, b)` stays one piece.
+function splitTopLevel(text) {
+  const parts = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of text) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === "," && depth === 0) {
+      parts.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  parts.push(cur);
+  return parts.map(collapse).filter(Boolean);
+}
+
+// Parses CSS (comments stripped) into rules: { selectors, decls: [[prop, value]], media, offset }.
+// `media` is the enclosing @media prelude (collapsed) or null; `offset` is the rule's start in the stripped text.
+function parseCss(css) {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = [];
+  const medias = [];
+  const walk = (from, to, media) => {
+    let i = from;
+    while (i < to) {
+      const open = text.indexOf("{", i);
+      if (open === -1 || open >= to) break;
+      // Find the matching close brace.
+      let depth = 1;
+      let j = open + 1;
+      while (j < to && depth > 0) {
+        if (text[j] === "{") depth++;
+        else if (text[j] === "}") depth--;
+        j++;
+      }
+      const prelude = collapse(text.slice(i, open));
+      const bodyText = text.slice(open + 1, j - 1);
+      if (prelude.startsWith("@media")) {
+        medias.push({ prelude, offset: i + (text.slice(i, open).length - text.slice(i, open).trimStart().length) });
+        walk(open + 1, j - 1, prelude);
+      } else if (!prelude.startsWith("@")) {
+        const decls = bodyText
+          .split(";")
+          .map((d) => d.trim())
+          .filter(Boolean)
+          .map((d) => {
+            const k = d.indexOf(":");
+            return [d.slice(0, k).trim(), collapse(d.slice(k + 1))];
+          });
+        rules.push({ selectors: splitTopLevel(prelude), decls, media, offset: i });
+      }
+      i = j;
+    }
+  };
+  walk(0, text.length, null);
+  return { rules, medias };
+}
+
+const PHONE = "@media (max-width: 640px)";
+const declares = (rule, prop, value) => rule.decls.some(([p, v]) => p === prop && v === value);
+const phoneRules = (parsed) => parsed.rules.filter((r) => r.media === PHONE);
+const phoneRule = (parsed, selector) => phoneRules(parsed).find((r) => r.selectors.length === 1 && r.selectors[0] === selector);
+// Cascade-aware lookup: the value `prop` finally takes for `selector` among `rules` (source order, last wins).
+// A rule counts when one of its selectors is `selector` or a descendant form ending in it (`.x .photo-info`).
+const effective = (rules, selector, prop) => {
+  let value;
+  for (const r of rules) {
+    if (!r.selectors.some((s) => s === selector || s.endsWith(` ${selector}`))) continue;
+    for (const [p, v] of r.decls) if (p === prop) value = v;
+  }
+  return value;
+};
+const phoneIs = (parsed, selector, prop, value) => effective(phoneRules(parsed), selector, prop) === value;
+const desktopRules = (parsed) => parsed.rules.filter((r) => r.media === null);
+
+test("admin-phone-grid #1: the phone grid has auto-fill 130px tracks, a 0.6rem gap and no single column", () => {
+  // GIVEN the parsed admin stylesheet
+  const parsed = parseCss(read("admin.css"));
+  // WHEN the phone-block rules whose selector list contains .photo-admin-grid are collected
+  const grid = phoneRules(parsed).filter((r) => r.selectors.some((s) => s.includes("photo-admin-grid")));
+  // THEN a phone rule targets it, and the value the cascade ends on (last rule wins) is the two-column track list and the gap
+  assert.ok(grid.length > 0, "a phone rule targets .photo-admin-grid");
+  assert.equal(effective(grid, ".photo-admin-grid", "grid-template-columns"), "repeat(auto-fill, minmax(130px, 1fr))",
+    "final phone grid-template-columns is repeat(auto-fill, minmax(130px, 1fr))");
+  assert.equal(effective(grid, ".photo-admin-grid", "gap"), "0.6rem", "final phone gap is 0.6rem");
+  // AND no phone rule on it declares the single-column track at all
+  assert.ok(!grid.some((r) => declares(r, "grid-template-columns", "1fr")), "no phone rule declares grid-template-columns: 1fr");
+  // AND no phone selector wraps it in a more specific form that could override the shared rule
+  assert.deepEqual(grid.flatMap((r) => r.selectors).filter((s) => s !== ".photo-admin-grid"), []);
+});
+
+test("admin-phone-grid #2: the phone .photo-card may shrink below its content width", () => {
+  // GIVEN the parsed admin stylesheet
+  const parsed = parseCss(read("admin.css"));
+  // WHEN the phone block's rule for exactly .photo-card is located
+  const card = phoneRule(parsed, ".photo-card");
+  // THEN it exists and declares min-width: 0
+  assert.ok(card, "phone .photo-card rule exists");
+  assert.ok(phoneIs(parsed, ".photo-card", "min-width", "0"), "final phone .photo-card min-width is 0");
+});
+
+test("admin-phone-grid #3: the phone .photo-info and .photo-actions are compact and the actions wrap", () => {
+  // GIVEN the parsed admin stylesheet
+  const parsed = parseCss(read("admin.css"));
+  // WHEN the phone block's .photo-info and .photo-actions rules are located
+  const info = phoneRule(parsed, ".photo-info");
+  const actions = phoneRule(parsed, ".photo-actions");
+  // THEN .photo-info is compact
+  assert.ok(info, "phone .photo-info rule exists");
+  assert.ok(phoneIs(parsed, ".photo-info", "padding", "0.5rem"), "phone .photo-info padding is 0.5rem");
+  assert.ok(phoneIs(parsed, ".photo-info", "gap", "0.3rem"), "phone .photo-info gap is 0.3rem");
+  // AND .photo-actions is compact and wraps
+  assert.ok(actions, "phone .photo-actions rule exists");
+  assert.ok(phoneIs(parsed, ".photo-actions", "padding", "0.4rem 0.5rem"), "phone .photo-actions padding is 0.4rem 0.5rem");
+  assert.ok(phoneIs(parsed, ".photo-actions", "gap", "0.35rem"), "phone .photo-actions gap is 0.35rem");
+  assert.ok(phoneIs(parsed, ".photo-actions", "flex-wrap", "wrap"), "phone .photo-actions wraps");
+});
+
+test("admin-phone-grid #4: the phone image is 120px and the placeholder grows from a 120px minimum", () => {
+  // GIVEN the parsed admin stylesheet
+  const parsed = parseCss(read("admin.css"));
+  // WHEN the phone block's .photo-card img and .photo-status rules are located
+  const img = phoneRule(parsed, ".photo-card img");
+  const status = phoneRule(parsed, ".photo-status");
+  // THEN the image is 120px tall
+  assert.ok(img, "phone .photo-card img rule exists");
+  assert.ok(phoneIs(parsed, ".photo-card img", "height", "120px"), "phone .photo-card img height is 120px");
+  // AND the placeholder is auto-height with a 120px minimum
+  assert.ok(status, "phone .photo-status rule exists");
+  assert.ok(phoneIs(parsed, ".photo-status", "height", "auto"), "phone .photo-status height is auto");
+  assert.ok(phoneIs(parsed, ".photo-status", "min-height", "120px"), "phone .photo-status declares min-height: 120px");
+});
+
+test("admin-phone-grid #5: one card-scoped :is() rule wraps long words in the six card text classes", () => {
+  // GIVEN the parsed admin stylesheet
+  const parsed = parseCss(read("admin.css"));
+  // WHEN the phone block's selectors starting `.photo-card :is(` are collected (top-level comma split)
+  const hits = [];
+  for (const r of phoneRules(parsed)) {
+    for (const s of r.selectors) if (s.startsWith(".photo-card :is(")) hits.push({ rule: r, selector: s });
+  }
+  // THEN exactly one exists
+  assert.equal(hits.length, 1, "exactly one `.photo-card :is(` selector in the phone block");
+  const { rule, selector } = hits[0];
+  // AND its :is() argument lists exactly the six classes
+  const arg = /^\.photo-card :is\((.*)\)$/.exec(selector);
+  assert.ok(arg, "selector is exactly `.photo-card :is(...)`");
+  const classes = splitTopLevel(arg[1]).sort();
+  assert.deepEqual(classes, [".ig-muted", ".photo-desc", ".photo-status", ".tag-badge", ".tile-collection", ".tile-tag"]);
+  // AND the rule wraps anywhere and may shrink
+  assert.ok(declares(rule, "overflow-wrap", "anywhere"), "declares overflow-wrap: anywhere");
+  assert.ok(declares(rule, "min-width", "0"), "declares min-width: 0");
+  // AND no later phone rule for the same selector overrides either value
+  assert.equal(effective(phoneRules(parsed), selector, "overflow-wrap"), "anywhere", "final overflow-wrap is anywhere");
+  assert.equal(effective(phoneRules(parsed), selector, "min-width"), "0", "final min-width is 0");
+});
+
+test("admin-phone-grid #6: overflow-wrap never reaches .tag-badge, .ig-muted or the #ig-* counters outside .photo-card", () => {
+  // GIVEN the parsed admin stylesheet
+  const parsed = parseCss(read("admin.css"));
+  // WHEN every rule declaring overflow-wrap is collected
+  const wrapping = parsed.rules.filter((r) => r.decls.some(([p]) => p === "overflow-wrap"));
+  assert.ok(wrapping.length > 0, "some rule declares overflow-wrap");
+  const protectedRe = /(\.tag-badge|\.ig-muted|#ig-total|#ig-zip-count|#ig-selected-count|#ig-empty)(?![\w-])/;
+  // THEN each selector that targets one of those is scoped under .photo-card
+  const unscoped = [];
+  for (const r of wrapping) {
+    for (const s of r.selectors) if (protectedRe.test(s) && !/^\.photo-card[\s.:#\[]/.test(s)) unscoped.push(s);
+  }
+  assert.deepEqual(unscoped, []);
+});
+
+test("admin-phone-grid #7: #ig-grid inherits the phone grid because the single phone block follows .ig-grid and adds no .ig-grid rule", () => {
+  // GIVEN the stylesheet text, its parse and the markup
+  const css = read("admin.css");
+  const parsed = parseCss(css);
+  const html = read("index.html");
+  // WHEN the @media blocks, the .ig-grid rule and the #ig-grid tag are inspected
+  // THEN exactly one @media block exists, and it is the 640px one
+  assert.equal([...css.matchAll(/@media/g)].length, 1, "exactly one @media block");
+  assert.equal(parsed.medias.length, 1);
+  assert.equal(parsed.medias[0].prelude, PHONE);
+  // AND the top-level .ig-grid grid rule appears before the phone block
+  const igGrid = parsed.rules.find((r) => r.media === null && r.selectors.length === 1 && r.selectors[0] === ".ig-grid"
+    && r.decls.some(([p]) => p === "grid-template-columns"));
+  assert.ok(igGrid, "top-level .ig-grid rule with grid-template-columns exists");
+  assert.ok(igGrid.offset < parsed.medias[0].offset, ".ig-grid rule comes before the phone block");
+  // AND no phone rule on .ig-grid sets columns or gap
+  const igPhone = phoneRules(parsed).filter((r) => r.selectors.some((s) => s.includes("ig-grid"))
+    && r.decls.some(([p]) => p === "grid-template-columns" || p === "gap"));
+  assert.deepEqual(igPhone.map((r) => r.selectors), []);
+  // AND #ig-grid carries both classes
+  const cls = /\bclass="([^"]*)"/.exec(openingTag(html, "ig-grid").tag);
+  assert.ok(cls, "#ig-grid has a class attribute");
+  const names = cls[1].split(/\s+/);
+  assert.ok(names.includes("photo-admin-grid") && names.includes("ig-grid"), "#ig-grid has photo-admin-grid and ig-grid");
+});
+
+test("admin-phone-grid #8: the desktop grid, image, placeholder and info values are unchanged", () => {
+  // GIVEN the parsed admin stylesheet
+  const parsed = parseCss(read("admin.css"));
+  // WHEN the rules outside every @media block are looked up
+  // (cascade-aware: the last top-level rule for the selector decides, so a later override fails)
+  const has = (selector, prop, value) => effective(desktopRules(parsed), selector, prop) === value;
+  // THEN each desktop value is as before
+  assert.ok(has(".photo-admin-grid", "grid-template-columns", "repeat(auto-fill, minmax(260px, 1fr))"));
+  assert.ok(has(".photo-admin-grid", "gap", "1.25rem"));
+  assert.ok(has(".ig-grid", "grid-template-columns", "repeat(auto-fill, minmax(200px, 1fr))"));
+  assert.ok(has(".ig-grid", "gap", "0.9rem"));
+  assert.ok(has(".photo-card img", "height", "180px"));
+  assert.ok(has(".photo-status", "height", "180px"));
+  assert.ok(has(".photo-info", "padding", "0.85rem"));
+});

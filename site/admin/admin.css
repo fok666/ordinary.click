@@ -1125,7 +1125,37 @@ button:disabled {
   }
 
   .photo-admin-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 0.6rem;
+  }
+
+  .photo-card {
+    min-width: 0;
+  }
+
+  .photo-card img {
+    height: 120px;
+  }
+
+  .photo-status {
+    height: auto;
+    min-height: 120px;
+  }
+
+  .photo-info {
+    padding: 0.5rem;
+    gap: 0.3rem;
+  }
+
+  .photo-actions {
+    padding: 0.4rem 0.5rem;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+
+  .photo-card :is(.photo-status, .photo-desc, .tile-collection, .tile-tag, .tag-badge, .ig-muted) {
+    overflow-wrap: anywhere;
+    min-width: 0;
   }
 
   .upload-gps,
