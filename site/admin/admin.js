@@ -914,16 +914,15 @@ async function submitTagRename(e) {
       $("tag-rename-save"),
       "Saving\u2026",
       async () => {
-        for (const old of sources) {
-          await fetchAuthed(`/api/admin/tags/${encodeURIComponent(old)}`, jsonRequest("PUT", { newName: dest }));
-        }
+        const out = await fetchAuthed("/api/admin/tags/bulk", jsonRequest("POST", { op: "merge", names: sources, into: dest }));
+        if (out?.done === false) throw new Error("not finished, run the merge again");
       },
       (b) => tagRenameModal.setBusy(b),
     );
+    await loadAdminDashboard();
     if (r.ok) {
       tagSelection.clear();
       tagRenameModal.close();
-      await loadAdminDashboard();
     } else if (isUnauthorized(r.error)) expireSession();
     else showBanner($("tag-rename-error"), `Failed to merge tags: ${errorText(r.error)}`);
     return;
@@ -968,10 +967,12 @@ function deleteTags(names) {
     key,
     label: `${names.length} tags`,
     commit: async () => {
-      for (const name of names) {
-        await fetchAuthed(`/api/admin/tags/${encodeURIComponent(name)}`, { method: "DELETE" });
+      try {
+        const out = await fetchAuthed("/api/admin/tags/bulk", jsonRequest("POST", { op: "delete", names }));
+        if (out?.done === false) throw new Error("not finished, delete them again");
+      } finally {
+        await loadAdminDashboard();
       }
-      await loadAdminDashboard();
     },
     onError: (err) => {
       if (isUnauthorized(err)) expireSession();

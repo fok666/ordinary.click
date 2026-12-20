@@ -556,6 +556,141 @@ class BulkTagParityTest(DevServerTestCase):
         self.assertEqual(p1["tags"], ["ISS"])
 
 
+class BulkTagsRouteParityTest(DevServerTestCase):
+    """POST /api/admin/tags/bulk mirrors the Lambda's delete/merge route."""
+
+    BULK = "/api/admin/tags/bulk"
+
+    def _rejects(self, body, error):
+        self.set_photos([_photo("p1", ["alps"], "", ready=True)])
+        r = send("POST", self.BULK, body)
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": error})
+        self.assertEqual(_by_id("p1")["categories"], ["alps"])
+
+    def test_bulk_delete_removes_every_named_tag_and_keeps_hashtag_in_tags(self):
+        self.set_photos([_photo("p1", ["alps", "peaks"], "Hike #alps", ready=True)])
+        r = send("POST", self.BULK, {"op": "delete", "names": ["alps", "peaks"]})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(
+            r.json(),
+            {"op": "delete", "changed": 1, "names": ["alps", "peaks"], "done": True},
+        )
+        p1 = _by_id("p1")
+        self.assertEqual(p1["categories"], [])
+        self.assertEqual(p1["tags"], ["alps"])
+
+    def test_bulk_merge_replaces_named_tags_with_into_across_photos(self):
+        self.set_photos(
+            [
+                _photo("p1", ["alps", "snow"], "", ready=True),
+                _photo("p2", ["Peaks"], "", ready=True),
+            ]
+        )
+        r = send(
+            "POST", self.BULK, {"op": "merge", "names": ["alps", "peaks"], "into": "mountain"}
+        )
+        self.assertEqual(r.status, 200)
+        self.assertEqual(
+            r.json(),
+            {
+                "op": "merge",
+                "changed": 2,
+                "names": ["alps", "peaks"],
+                "into": "mountain",
+                "done": True,
+            },
+        )
+        self.assertEqual(sorted(_by_id("p1")["categories"]), ["mountain", "snow"])
+        self.assertEqual(_by_id("p2")["categories"], ["mountain"])
+        self.assertEqual(_by_id("p2")["tags"], ["mountain"])
+
+    def test_bulk_rejects_unknown_op_and_leaves_seeded_photos_untouched(self):
+        before = copy.deepcopy(dev_server.MOCK_PHOTOS)
+        r = send("POST", self.BULK, {"op": "rename", "names": ["alps"]})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": "invalid op"})
+        self.assertEqual(dev_server.MOCK_PHOTOS, before)
+
+    def test_bulk_merge_skips_photo_whose_stored_set_would_not_change(self):
+        self.set_photos(
+            [
+                _photo("p1", ["woods", "Nature"], "", ready=True),
+                _photo("p2", ["Nature", "lake"], "", ready=True),
+            ]
+        )
+        r = send("POST", self.BULK, {"op": "merge", "names": ["woods"], "into": "nature"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(
+            r.json(),
+            {"op": "merge", "changed": 1, "names": ["woods"], "into": "nature", "done": True},
+        )
+        self.assertEqual(_by_id("p1")["categories"], ["nature"])
+        self.assertEqual(_by_id("p2")["categories"], ["Nature", "lake"])
+
+    def test_bulk_merge_skips_hit_photo_already_holding_only_into_and_does_not_count_it(self):
+        self.set_photos(
+            [
+                _photo("p1", ["ISS"], "", ready=True),
+                _photo("p2", ["iss", "orbit"], "", ready=True),
+            ]
+        )
+        r = send("POST", self.BULK, {"op": "merge", "names": ["iss"], "into": "ISS"})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(
+            r.json(),
+            {"op": "merge", "changed": 1, "names": ["iss"], "into": "ISS", "done": True},
+        )
+        self.assertEqual(_by_id("p1")["categories"], ["ISS"])
+        self.assertEqual(sorted(_by_id("p2")["categories"]), ["ISS", "orbit"])
+
+    def test_bulk_delete_folds_names_and_first_spelling_wins(self):
+        self.set_photos([_photo("p1", ["Alps", "snow"], "", ready=True)])
+        r = send("POST", self.BULK, {"op": "delete", "names": ["Alps", "alps", "ALPS"]})
+        self.assertEqual(r.status, 200)
+        self.assertEqual(
+            r.json(), {"op": "delete", "changed": 1, "names": ["Alps"], "done": True}
+        )
+        self.assertEqual(_by_id("p1")["categories"], ["snow"])
+
+    def test_bulk_rejects_more_than_500_names(self):
+        self.set_photos([_photo("p1", ["t0"], "", ready=True)])
+        r = send("POST", self.BULK, {"op": "delete", "names": [f"t{i}" for i in range(501)]})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": "too many names (max 500)"})
+        self.assertEqual(_by_id("p1")["categories"], ["t0"])
+
+    def test_bulk_accepts_exactly_500_names(self):
+        self.set_photos([_photo("p1", ["t0"], "", ready=True)])
+        r = send("POST", self.BULK, {"op": "delete", "names": [f"t{i}" for i in range(500)]})
+        self.assertEqual(r.status, 200)
+        body = r.json()
+        self.assertEqual((body["op"], body["changed"], body["done"]), ("delete", 1, True))
+        self.assertEqual(len(body["names"]), 500)
+        self.assertEqual(_by_id("p1")["categories"], [])
+
+    def test_bulk_merge_without_into_is_rejected(self):
+        self.set_photos([_photo("p1", ["t0"], "", ready=True)])
+        r = send("POST", self.BULK, {"op": "merge", "names": ["t0"]})
+        self.assertEqual(r.status, 400)
+        self.assertEqual(r.json(), {"error": "invalid category name(s)"})
+        self.assertEqual(_by_id("p1")["categories"], ["t0"])
+
+    def test_bulk_rejects_names_that_is_not_a_list(self):
+        self._rejects({"op": "delete", "names": "alps"}, "invalid category name(s)")
+
+    def test_bulk_rejects_empty_names(self):
+        self._rejects({"op": "delete", "names": []}, "invalid category name(s)")
+
+    def test_bulk_rejects_one_invalid_name_among_valid_ones(self):
+        self._rejects({"op": "delete", "names": ["alps", "---"]}, "invalid category name(s)")
+
+    def test_bulk_merge_rejects_invalid_into(self):
+        self._rejects(
+            {"op": "merge", "names": ["alps"], "into": "---"}, "invalid category name(s)"
+        )
+
+
 _COVER_KEYS = ("count", "coverPhotoId", "cover", "coverFallback")
 _ABSENT = "<absent>"
 

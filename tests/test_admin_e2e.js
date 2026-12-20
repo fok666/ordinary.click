@@ -71,6 +71,7 @@ let caseNo = 0;
 let alerts;
 let nominatim; // requests the in-test Nominatim stub answered, as {url, init}
 let nominatimBody;
+let requests; // every '/'-relative request admin.js sent, as {method, path}
 const inflight = new Set(); // dev-server requests admin.js has not finished
 
 function setGlobal(name, value) {
@@ -173,11 +174,13 @@ function installEnvironment() {
   const winListeners = {};
   nominatim = [];
   nominatimBody = [];
+  requests = [];
   setGlobal("fetch", (url, init) => {
     if (typeof url === "string" && url.startsWith("https://nominatim.openstreetmap.org/")) {
       nominatim.push({ url, init });
       return Promise.resolve({ ok: true, status: 200, json: async () => nominatimBody });
     }
+    if (typeof url === "string" && url.startsWith("/")) requests.push({ method: init?.method ?? "GET", path: url });
     const target = typeof url === "string" && url.startsWith("/") ? origin + url : url;
     const req = saved.fetch.value(target, init);
     inflight.add(req);
@@ -1070,12 +1073,17 @@ test("admin-grid-list-e2e #1: photo cards show pending AI badge, collections sho
   assert.ok(els["photos-grid"].innerHTML.includes('data-id="mock_photo_3"'));
 });
 
+const tagRequests = () => requests.filter((r) => r.path.startsWith("/api/admin/tags/"));
+
 test("admin-tags-e2e #7: selecting multiple tags supports batch Merge and batch Delete with undo against dev server", async () => {
+  // GIVEN the real dev server and a signed-in admin.js with the tag list rendered
   await signIn();
   holdUndoWindows();
   await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "water")), "tags loaded");
+  assert.ok(hasTagButton(els["tags-list"].innerHTML, "rename-tag", "forest"), "forest listed");
+  requests.length = 0;
 
-  // Multi-tag merge: water + forest -> outdoor
+  // WHEN water and forest are selected, Merge is clicked and the merge is submitted with "outdoor"
   selectTag("water");
   selectTag("forest");
   clickTagsMenu("merge-selected-tags");
@@ -1088,18 +1096,35 @@ test("admin-tags-e2e #7: selecting multiple tags supports batch Merge and batch 
     "merged to outdoor",
   );
 
-  // Multi-tag delete: outdoor + minimal -> hidden at once under 1 undo toast, then removed on expiry
+  // THEN exactly one bulk POST was sent to /api/admin/tags/*, no PUT, and the server lists neither source
+  assert.deepEqual(tagRequests(), [{ method: "POST", path: "/api/admin/tags/bulk" }]);
+  assert.equal(tagRequests().filter((r) => r.method === "PUT").length, 0);
+  let names = (await catalogTags()).map((t) => t.name);
+  assert.ok(!names.includes("water") && !names.includes("forest"), "catalog dropped water and forest");
+  assert.ok(names.includes("outdoor"), "catalog lists outdoor");
+  assert.ok(hasTagButton(els["tags-list"].innerHTML, "rename-tag", "minimal"), "minimal listed");
+
+  // WHEN outdoor and minimal are selected, Delete is clicked and the held undo window fires
   selectTag("outdoor");
   selectTag("minimal");
   clickTagsMenu("delete-selected-tags");
   assert.ok(!els["tags-list"].innerHTML.includes('data-name="outdoor"'));
   assert.ok(!els["tags-list"].innerHTML.includes('data-name="minimal"'));
   assert.match(els["undo-toasts"].innerHTML, /Deleted 2 tags\./);
+  assert.equal(tagRequests().length, 1, "no request before the undo window closes");
   await fireUndoWindow();
   await tagsListEventually(
     (html) => assert.ok(!html.includes('data-name="outdoor"') && !html.includes('data-name="minimal"')),
     "deleted both tags",
   );
-  const tags = await catalogTags();
-  assert.ok(!tags.some((t) => t.name === "outdoor" || t.name === "minimal"));
+
+  // THEN exactly one further bulk POST was sent, no DELETE, and neither the server nor the list has the tags
+  assert.deepEqual(tagRequests(), [
+    { method: "POST", path: "/api/admin/tags/bulk" },
+    { method: "POST", path: "/api/admin/tags/bulk" },
+  ]);
+  assert.equal(tagRequests().filter((r) => r.method === "DELETE").length, 0);
+  names = (await catalogTags()).map((t) => t.name);
+  assert.ok(!names.includes("outdoor") && !names.includes("minimal"), "catalog dropped outdoor and minimal");
+  assert.deepEqual(alerts, []);
 });

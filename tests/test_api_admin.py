@@ -9,6 +9,7 @@ import re
 import sys
 import unittest
 from decimal import Decimal
+from unittest import mock
 from unittest.mock import MagicMock
 
 for _mod in ("boto3", "boto3.dynamodb", "boto3.dynamodb.conditions", "botocore", "botocore.config"):
@@ -276,8 +277,10 @@ class MultiItemFakeTable:
         self.items = {i["sk"]: {k: (set(v) if isinstance(v, set) else v) for k, v in i.items()}
                       for i in items}
         self.update_calls = []
+        self.query_calls = 0
 
     def query(self, **kw):
+        self.query_calls += 1
         return {"Items": [{k: (set(v) if isinstance(v, set) else v) for k, v in i.items()}
                           for i in self.items.values()]}
 
@@ -401,6 +404,282 @@ class AdminBulkTagsTest(unittest.TestCase):
         self.assertEqual(json.loads(resp["body"]), {"removed": 1, "category": "münchen"})
         self.assertEqual(self.table.items["p1"]["categories"], {"forest"})
         self.assertEqual(self.table.items["p2"]["categories"], {"urban"})
+
+
+class AdminBulkTagsRouteTest(unittest.TestCase):
+    """POST /api/admin/tags/bulk: delete or merge many stored tags in one scan."""
+
+    def setUp(self):
+        self._orig_ddb = handler._ddb
+        self.addCleanup(setattr, handler, "_ddb", self._orig_ddb)
+
+    def use(self, *items):
+        self.table = MultiItemFakeTable([{"pk": "PHOTO", **i} for i in items])
+        handler._ddb = self.table
+
+    def bulk(self, body, claims=CLAIMS):
+        return handler._route("POST", "/api/admin/tags/bulk", body, claims)
+
+    def assert_ok(self, resp, expected):
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(json.loads(resp["body"]), expected)
+
+    def assert_400(self, resp, message):
+        self.assertEqual(resp["statusCode"], 400, resp)
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(json.loads(resp["body"]), {"error": message})
+        self.assertEqual(self.table.update_calls, [])
+
+    def updated_ids(self):
+        return [c["Key"]["sk"] for c in self.table.update_calls]
+
+    # --- delete ---
+
+    def test_delete_removes_fold_matches_from_every_photo_in_one_query(self):
+        self.use(
+            {"sk": "p1", "categories": {"alps", "peaks", "water"}, "description": "Hike #alps", "ready": True},
+            {"sk": "p2", "categories": {"Alps"}, "ready": False},
+            {"sk": "p3", "categories": {"urban"}, "ready": True},
+        )
+        resp = self.bulk({"op": "delete", "names": ["alps", "peaks"]})
+        self.assert_ok(resp, {"op": "delete", "changed": 2, "names": ["alps", "peaks"], "done": True})
+        items = self.table.items
+        self.assertEqual(items["p1"]["categories"], {"water"})
+        self.assertEqual(items["p1"]["description"], "Hike #alps")
+        self.assertNotIn("categories", items["p2"])
+        self.assertEqual(sorted(self.updated_ids()), ["p1", "p2"])
+        self.assertNotIn("p3", self.updated_ids())
+        self.assertEqual({c["UpdateExpression"] for c in self.table.update_calls},
+                         {"DELETE categories :hits"})
+        self.assertEqual(self.table.query_calls, 1)
+
+    def test_delete_again_is_idempotent_and_writes_nothing(self):
+        self.use(
+            {"sk": "p1", "categories": {"water"}, "description": "Hike #alps", "ready": True},
+            {"sk": "p2", "ready": False},
+            {"sk": "p3", "categories": {"urban"}, "ready": True},
+        )
+        resp = self.bulk({"op": "delete", "names": ["alps", "peaks"]})
+        self.assert_ok(resp, {"op": "delete", "changed": 0, "names": ["alps", "peaks"], "done": True})
+        self.assertEqual(self.table.update_calls, [])
+
+    def test_delete_collapses_fold_duplicate_names_to_the_first_spelling(self):
+        self.use({"sk": "p1", "categories": {"Alps", "snow"}, "ready": True})
+        resp = self.bulk({"op": "delete", "names": ["Alps", "alps", "ALPS"]})
+        self.assert_ok(resp, {"op": "delete", "changed": 1, "names": ["Alps"], "done": True})
+        self.assertEqual(self.table.items["p1"]["categories"], {"snow"})
+
+    # --- merge ---
+
+    def test_merge_replaces_fold_matches_with_into_in_one_set_per_photo(self):
+        self.use(
+            {"sk": "p1", "categories": {"alps", "peaks", "snow"}, "ready": True},
+            {"sk": "p2", "categories": {"Peaks"}, "ready": False},
+            {"sk": "p3", "categories": {"mountain"}, "ready": True},
+        )
+        resp = self.bulk({"op": "merge", "names": ["alps", "peaks"], "into": "mountain"})
+        self.assert_ok(resp, {"op": "merge", "changed": 2, "names": ["alps", "peaks"],
+                              "into": "mountain", "done": True})
+        items = self.table.items
+        self.assertEqual(items["p1"]["categories"], {"mountain", "snow"})
+        self.assertEqual(items["p2"]["categories"], {"mountain"})
+        self.assertEqual(items["p3"]["categories"], {"mountain"})
+        self.assertEqual(sorted(self.updated_ids()), ["p1", "p2"])
+        self.assertEqual({c["UpdateExpression"] for c in self.table.update_calls},
+                         {"SET categories = :cats"})
+        self.assertEqual(self.table.query_calls, 1)
+
+    def test_merge_into_a_spelling_replaces_the_other_spellings_of_into(self):
+        self.use(
+            {"sk": "p1", "categories": {"ISS", "iss", "space"}},
+            {"sk": "p2", "categories": {"ISS"}},
+        )
+        resp = self.bulk({"op": "merge", "names": ["iss"], "into": "ISS"})
+        self.assert_ok(resp, {"op": "merge", "changed": 1, "names": ["iss"], "into": "ISS", "done": True})
+        self.assertEqual(self.table.items["p1"]["categories"], {"ISS", "space"})
+        self.assertEqual(self.updated_ids(), ["p1"])
+
+    def test_merge_adopts_the_into_spelling_given_in_the_request(self):
+        self.use(
+            {"sk": "p1", "categories": {"woods", "Nature"}},
+            {"sk": "p2", "categories": {"Nature", "lake"}},
+        )
+        resp = self.bulk({"op": "merge", "names": ["woods"], "into": "nature"})
+        self.assert_ok(resp, {"op": "merge", "changed": 1, "names": ["woods"], "into": "nature", "done": True})
+        self.assertEqual(self.table.items["p1"]["categories"], {"nature"})
+        self.assertEqual(self.updated_ids(), ["p1"])
+
+    def test_merge_again_is_idempotent_and_writes_nothing(self):
+        self.use(
+            {"sk": "p1", "categories": {"mountain", "snow"}, "ready": True},
+            {"sk": "p2", "categories": {"mountain"}, "ready": False},
+            {"sk": "p3", "categories": {"mountain"}, "ready": True},
+        )
+        resp = self.bulk({"op": "merge", "names": ["alps", "peaks"], "into": "mountain"})
+        self.assert_ok(resp, {"op": "merge", "changed": 0, "names": ["alps", "peaks"],
+                              "into": "mountain", "done": True})
+        self.assertEqual(self.table.update_calls, [])
+
+    def test_merge_trims_names_and_into_before_echoing_and_writing(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        resp = self.bulk({"op": "merge", "names": [" alps "], "into": "  Mountain "})
+        self.assert_ok(resp, {"op": "merge", "changed": 1, "names": ["alps"],
+                              "into": "Mountain", "done": True})
+        self.assertEqual(self.table.items["p1"]["categories"], {"Mountain"})
+
+    # --- validation ---
+
+    def test_unknown_op_is_400_invalid_op(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        self.assert_400(self.bulk({"op": "rename", "names": ["alps"]}), "invalid op")
+
+    def test_non_object_body_is_400_invalid_op(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        self.assert_400(self.bulk(["alps"]), "invalid op")
+
+    def test_names_that_is_not_a_list_is_400(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        self.assert_400(self.bulk({"op": "delete", "names": "alps"}), "invalid category name(s)")
+
+    def test_one_invalid_name_rejects_the_whole_request(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        self.assert_400(self.bulk({"op": "delete", "names": ["alps", "---"]}),
+                        "invalid category name(s)")
+        self.assertEqual(self.table.items["p1"]["categories"], {"alps"})
+
+    def test_empty_names_is_400(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        self.assert_400(self.bulk({"op": "delete", "names": []}), "invalid category name(s)")
+
+    def test_merge_without_into_is_400(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        self.assert_400(self.bulk({"op": "merge", "names": ["alps"]}), "invalid category name(s)")
+
+    def test_more_than_500_names_is_400_too_many(self):
+        self.use({"sk": "p1", "categories": {"t0"}})
+        names = [f"t{i}" for i in range(501)]
+        self.assert_400(self.bulk({"op": "delete", "names": names}), "too many names (max 500)")
+        self.assertEqual(self.table.items["p1"]["categories"], {"t0"})
+
+    def test_exactly_500_names_is_accepted(self):
+        self.use({"sk": "p1", "categories": {"t0", "t499", "keep"}})
+        names = [f"t{i}" for i in range(500)]
+        resp = self.bulk({"op": "delete", "names": names})
+        self.assert_ok(resp, {"op": "delete", "changed": 1, "names": names, "done": True})
+        self.assertEqual(self.table.items["p1"]["categories"], {"keep"})
+
+    def test_names_with_a_non_string_element_is_400(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        for names in ([1], [None], ["alps", 1], [["alps"]]):
+            with self.subTest(names=names):
+                self.assert_400(self.bulk({"op": "delete", "names": names}),
+                                "invalid category name(s)")
+        self.assertEqual(self.table.items["p1"]["categories"], {"alps"})
+
+    def test_merge_with_non_string_into_is_400(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        for into in (1, None, ["x"]):
+            with self.subTest(into=into):
+                self.assert_400(self.bulk({"op": "merge", "names": ["alps"], "into": into}),
+                                "invalid category name(s)")
+
+    # --- routing and auth ---
+
+    def test_bulk_without_claims_is_401_and_writes_nothing(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        resp = self.bulk({"op": "delete", "names": ["alps"]}, claims=None)
+        self.assertEqual(resp["statusCode"], 401, resp)
+        self.assertEqual(json.loads(resp["body"]), {"error": "unauthorized"})
+        self.assertEqual(resp["headers"]["cache-control"], "no-store")
+        self.assertEqual(self.table.update_calls, [])
+
+    def test_put_on_tags_bulk_still_renames_the_tag_named_bulk(self):
+        self.use({"sk": "p1", "categories": {"bulk"}})
+        resp = handler._route("PUT", "/api/admin/tags/bulk", {"newName": "batch"}, CLAIMS)
+        self.assertEqual(resp["statusCode"], 200, resp)
+        self.assertEqual(json.loads(resp["body"]), {"renamed": 1, "from": "bulk", "to": "batch"})
+        self.assertEqual(self.table.items["p1"]["categories"], {"batch"})
+
+    def test_categories_bulk_has_no_alias(self):
+        self.use({"sk": "p1", "categories": {"alps"}})
+        resp = handler._route("POST", "/api/admin/categories/bulk",
+                              {"op": "delete", "names": ["alps"]}, CLAIMS)
+        self.assertEqual(resp["statusCode"], 404, resp)
+        self.assertEqual(json.loads(resp["body"]), {"error": "not found"})
+        self.assertEqual(self.table.update_calls, [])
+
+    # --- time budget ---
+
+    def _stub_clock_after_first_update(self):
+        """monotonic reads 100.0 until the first update call returns, 120.0 after."""
+        state = {"late": False}
+        real_update = self.table.update_item
+
+        def update_item(**kw):
+            try:
+                return real_update(**kw)
+            finally:
+                state["late"] = True
+
+        self.table.update_item = update_item
+        patcher = mock.patch.object(handler.time, "monotonic",
+                                    side_effect=lambda: 120.0 if state["late"] else 100.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _stop_at_budget(self):
+        self.use(
+            {"sk": "p1", "categories": {"alps"}, "ready": True},
+            {"sk": "p2", "categories": {"alps"}, "ready": True},
+        )
+        self._stub_clock_after_first_update()
+        resp = self.bulk({"op": "delete", "names": ["alps"]})
+        self.assert_ok(resp, {"op": "delete", "changed": 1, "names": ["alps"], "done": False})
+        self.assertEqual(len(self.table.update_calls), 1)
+        remaining = [k for k in ("p1", "p2") if self.table.items[k].get("categories") == {"alps"}]
+        self.assertEqual(len(remaining), 1)
+
+    def test_writes_stop_after_20_seconds_and_report_done_false(self):
+        self._stop_at_budget()
+
+    def test_budget_crossed_with_nothing_left_to_change_is_done_true(self):
+        # p2 holds no named tag: reaching it past the budget must not report done false
+        self.use(
+            {"sk": "p1", "categories": {"alps"}, "ready": True},
+            {"sk": "p2", "categories": {"urban"}, "ready": True},
+        )
+        self._stub_clock_after_first_update()
+        resp = self.bulk({"op": "delete", "names": ["alps"]})
+        self.assert_ok(resp, {"op": "delete", "changed": 1, "names": ["alps"], "done": True})
+        self.assertEqual(self.updated_ids(), ["p1"])
+
+    def test_merge_budget_crossed_with_only_unchanged_photos_left_is_done_true(self):
+        # p2 already holds exactly the merged set: skipped, so nothing is left to write
+        self.use(
+            {"sk": "p1", "categories": {"iss", "space"}, "ready": True},
+            {"sk": "p2", "categories": {"ISS"}, "ready": True},
+        )
+        self._stub_clock_after_first_update()
+        resp = self.bulk({"op": "merge", "names": ["iss"], "into": "ISS"})
+        self.assert_ok(resp, {"op": "merge", "changed": 1, "names": ["iss"],
+                              "into": "ISS", "done": True})
+        self.assertEqual(self.updated_ids(), ["p1"])
+
+    def test_resend_after_budget_stop_finishes_the_remaining_photos(self):
+        # state left by a budget-stopped request: p1 already cleaned, p2 still tagged
+        self.use(
+            {"sk": "p1", "ready": True},
+            {"sk": "p2", "categories": {"alps"}, "ready": True},
+        )
+        patcher = mock.patch.object(handler.time, "monotonic", return_value=100.0)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        resp = self.bulk({"op": "delete", "names": ["alps"]})
+        self.assert_ok(resp, {"op": "delete", "changed": 1, "names": ["alps"], "done": True})
+        self.assertEqual(len(self.table.update_calls), 1)
+        self.assertNotIn("categories", self.table.items["p1"])
+        self.assertNotIn("categories", self.table.items["p2"])
 
 
 class CollectionCoverTest(unittest.TestCase):

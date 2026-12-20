@@ -4588,47 +4588,123 @@ test("admin-tags-menu #1: single menu adapts to 0, 1, and multiple selected tags
   assert.match(el("tags-menu").innerHTML, /Double-click or double-tap to rename/);
 });
 
-test("admin-tags-menu #2: merging multiple selected tags PUTs each non-target tag into the destination", async () => {
-  await bootTags(
-    [photo(ID_1, { categories: ["alps", "peaks"] }), photo(ID_2, { categories: ["mountain"] })],
-    [{ name: "alps", count: 1 }, { name: "peaks", count: 1 }, { name: "mountain", count: 1 }],
-    {
-      ...TAG_OK("/api/admin/tags/alps", "PUT"),
-      ...TAG_OK("/api/admin/tags/peaks", "PUT"),
-    },
-  );
-  selectTag("alps");
-  selectTag("peaks");
-  clickTagsMenu("merge-selected-tags");
+// Bulk tag routes: one POST /api/admin/tags/bulk replaces the per-tag PUT/DELETE loops.
+const BULK_URL = "/api/admin/tags/bulk";
+const bulkCalls = () => calls("POST", BULK_URL);
+const BULK_DONE = (body) => () => jsonResponse(body);
+const MERGE_BODY = (done) => ({ op: "merge", changed: 1, names: ["alps", "peaks"], into: "mountain", done });
+const DELETE_BODY = (done) => ({ op: "delete", changed: 1, names: ["alps", "peaks"], done });
+const MERGE_PHOTOS = [photo(ID_1, { categories: ["alps", "peaks"] }), photo(ID_2, { categories: ["mountain"] })];
+const MERGE_TAGS = [{ name: "alps", count: 1 }, { name: "peaks", count: 1 }, { name: "mountain", count: 1 }];
+const DELETE_PHOTOS = [photo(ID_1, { categories: ["alps", "peaks"] }), photo(ID_2, { categories: ["water"] })];
+const DELETE_TAGS = [{ name: "alps", count: 1 }, { name: "peaks", count: 1 }, { name: "water", count: 1 }];
 
+// Reads of the dashboard requested after `call`, by URL.
+const readsAfter = (call, url) => {
+  const idx = env.calls.indexOf(call);
+  return env.calls.filter((c, i) => i > idx && c.method === "GET" && c.url === url).length;
+};
+const assertReloadedOnceAfter = (call) => {
+  assert.equal(readsAfter(call, "/api/admin/photos"), 1, "photos re-fetched once");
+  assert.equal(readsAfter(call, CATALOG_URL), 1, "catalog re-fetched once");
+};
+
+// Boots with alps, peaks selected and the merge modal open on "Mountain".
+async function openMerge(routes, { order = ["alps", "peaks"], photos = MERGE_PHOTOS, tags = MERGE_TAGS } = {}) {
+  await bootTags(photos, tags, routes);
+  for (const name of order) selectTag(name);
+  clickTagsMenu("merge-selected-tags");
+  el("tag-rename-input").value = "Mountain";
+  el("tag-rename-input").dispatch("input");
+}
+
+async function deleteSelectedAndExpire(routes, names = ["alps", "peaks"]) {
+  await bootTags(DELETE_PHOTOS, DELETE_TAGS, routes);
+  for (const name of names) selectTag(name);
+  clickTagsMenu("delete-selected-tags");
+  await closeUndoWindows();
+}
+
+test("admin-tags-menu #2: merging multiple selected tags sends one bulk POST while Save and Cancel are busy, then reloads", async () => {
+  // GIVEN alps and peaks selected, the merge modal open on "Mountain" and the bulk POST held pending
+  const held = deferred();
+  await openMerge({ [`POST ${BULK_URL}`]: () => held.promise });
   assert.equal(el("tag-rename-modal").hidden, false);
   assert.equal(el("tag-rename-title").textContent, "Merge 2 tags");
   assert.equal(el("tag-rename-save").textContent, "Merge");
-
-  el("tag-rename-input").value = "Mountain";
-  el("tag-rename-input").dispatch("input");
   assert.match(el("tag-rename-merge-warning").textContent, /merged into "mountain"/);
 
-  await submitRename();
+  // WHEN the form is submitted
+  el("tag-rename-form").dispatch("submit");
+  await flush();
+
+  // THEN Save and Cancel are disabled while the one request is in flight
+  assert.equal(el("tag-rename-save").disabled, true);
+  assert.equal(el("tag-rename-save").textContent, "Saving\u2026");
+  assert.equal(el("tag-rename-cancel").disabled, true);
+  assert.equal(tagCalls().length, 1);
+
+  // WHEN the POST answers 200 done:true
+  held.resolve(jsonResponse(MERGE_BODY(true)));
+  await settle();
+
+  // THEN exactly one authorized bulk POST was sent, the modal closed and both lists reloaded after it
+  assert.equal(tagCalls().length, 1);
+  const posts = bulkCalls();
+  assert.equal(posts.length, 1);
+  assert.equal(header(posts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.equal(header(posts[0].init, "content-type"), "application/json");
+  assert.deepEqual(JSON.parse(posts[0].init.body), { op: "merge", names: ["alps", "peaks"], into: "mountain" });
   assert.equal(el("tag-rename-modal").hidden, true);
-  const puts = tagCalls("PUT");
-  assert.equal(puts.length, 2);
-  assert.deepEqual(puts.map((c) => [c.url, JSON.parse(c.init.body).newName]), [
-    ["/api/admin/tags/alps", "mountain"],
-    ["/api/admin/tags/peaks", "mountain"],
-  ]);
-  assertRefreshedAfter(puts[1]);
+  assertRefreshedAfter(posts[0]);
 });
 
-test("admin-tags-menu #3: deleting multiple selected tags uses one undo toast; Undo restores all and expiry deletes all", async () => {
-  await bootTags(
-    [photo(ID_1, { categories: ["alps", "peaks"] }), photo(ID_2, { categories: ["water"] })],
-    [{ name: "alps", count: 1 }, { name: "peaks", count: 1 }, { name: "water", count: 1 }],
-    {
-      ...TAG_OK("/api/admin/tags/alps", "DELETE"),
-      ...TAG_OK("/api/admin/tags/peaks", "DELETE"),
-    },
-  );
+test("admin-bulk-client #2: a failed bulk merge shows the error, keeps the modal open and still reloads", async () => {
+  // GIVEN the merge modal open and the bulk POST answering 500
+  await openMerge({ [`POST ${BULK_URL}`]: ISE });
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN the inline error names the failure, the modal stays open and both lists reloaded after the POST
+  assert.equal(el("tag-rename-error").hidden, false);
+  assert.equal(el("tag-rename-error").innerHTML, "Failed to merge tags: 500 Internal Server Error");
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(bulkCalls().length, 1);
+  assertRefreshedAfter(bulkCalls()[0]);
+});
+
+test("admin-bulk-client #3: a bulk merge answering done:false is a failure, keeps the modal open and reloads once", async () => {
+  // GIVEN the merge modal open and the bulk POST answering 200 done:false
+  await openMerge({ [`POST ${BULK_URL}`]: BULK_DONE(MERGE_BODY(false)) });
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN one POST was sent, the error asks to run the merge again, the modal stays open with Save enabled
+  assert.equal(bulkCalls().length, 1);
+  assert.equal(el("tag-rename-error").hidden, false);
+  assert.equal(el("tag-rename-error").innerHTML, "Failed to merge tags: not finished, run the merge again");
+  assert.equal(el("tag-rename-modal").hidden, false);
+  assert.equal(el("tag-rename-save").disabled, false);
+  assertReloadedOnceAfter(bulkCalls()[0]);
+});
+
+test("admin-bulk-client #4: merge sources follow #tags-list order, not selection order, and exclude the destination", async () => {
+  // GIVEN the catalog listing alps, peaks, mountain and the admin selecting peaks, mountain, then alps
+  await openMerge({ [`POST ${BULK_URL}`]: BULK_DONE(MERGE_BODY(true)) }, { order: ["peaks", "mountain", "alps"] });
+
+  // WHEN "Mountain" is submitted
+  await submitRename();
+
+  // THEN the only tag request is one bulk merge of alps, peaks into mountain
+  assert.equal(tagCalls().length, 1);
+  assert.equal(bulkCalls().length, 1);
+  assert.deepEqual(JSON.parse(bulkCalls()[0].init.body), { op: "merge", names: ["alps", "peaks"], into: "mountain" });
+});
+
+test("admin-tags-menu #3: deleting multiple selected tags uses one undo toast; Undo sends nothing and expiry sends one bulk POST", async () => {
+  await bootTags(DELETE_PHOTOS, DELETE_TAGS, { [`POST ${BULK_URL}`]: BULK_DONE(DELETE_BODY(true)) });
   selectTag("alps");
   selectTag("peaks");
   clickTagsMenu("delete-selected-tags");
@@ -4639,23 +4715,114 @@ test("admin-tags-menu #3: deleting multiple selected tags uses one undo toast; U
   assert.ok(hasTagBadge(el("tags-list").innerHTML, "water"));
   assert.equal(env.undoWindows.length, 1);
   assert.match(el("undo-toasts").innerHTML, /Deleted 2 tags\./);
-  assert.deepEqual(tagCalls("DELETE"), []);
+  assert.deepEqual(tagCalls(), []);
 
-  // Undo restores both tags and sends no DELETE
+  // Undo restores both tags and sends nothing
   clickUndo();
+  await closeUndoWindows();
   assert.ok(hasTagBadge(el("tags-list").innerHTML, "alps"));
   assert.ok(hasTagBadge(el("tags-list").innerHTML, "peaks"));
-  assert.deepEqual(tagCalls("DELETE"), []);
+  assert.deepEqual(tagCalls(), []);
 
   // Re-select and let the undo window expire
   selectTag("alps");
   selectTag("peaks");
   clickTagsMenu("delete-selected-tags");
   await closeUndoWindows();
-  assert.deepEqual(tagCalls("DELETE").map((c) => c.url), [
-    "/api/admin/tags/alps",
-    "/api/admin/tags/peaks",
-  ]);
+  assert.equal(tagCalls().length, 1);
+  assert.deepEqual(tagCalls("DELETE"), []);
+  const posts = bulkCalls();
+  assert.equal(posts.length, 1);
+  assert.equal(header(posts[0].init, "authorization"), `Bearer ${TOKEN}`);
+  assert.deepEqual(JSON.parse(posts[0].init.body), { op: "delete", names: ["alps", "peaks"] });
+  assertRefreshedAfter(posts[0]);
+});
+
+test("admin-bulk-client #6: a failed bulk delete shows the banner after the reload and lists the reloaded tags", async () => {
+  // GIVEN the bulk POST answering 500 and the reload's catalog listing peaks and water only
+  await deleteSelectedAndExpire({
+    [`POST ${BULK_URL}`]: ISE,
+    ...catalogSequence(DELETE_TAGS, [{ name: "peaks", count: 1 }, { name: "water", count: 1 }]),
+  });
+
+  // THEN the banner survives the reload, both lists were re-fetched after the POST and #tags-list shows the reloaded tags
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to delete tags: 500 Internal Server Error");
+  assert.equal(bulkCalls().length, 1);
+  assertRefreshedAfter(bulkCalls()[0]);
+  const html = el("tags-list").innerHTML;
+  assert.ok(hasTagBadge(html, "peaks"), html);
+  assert.ok(hasTagBadge(html, "water"), html);
+  assert.ok(!hasTagBadge(html, "alps"), html);
+});
+
+test("admin-bulk-client #7: a bulk delete answering done:false is a failure and reloads once", async () => {
+  // GIVEN the bulk POST answering 200 done:false
+  await deleteSelectedAndExpire({ [`POST ${BULK_URL}`]: BULK_DONE(DELETE_BODY(false)) });
+
+  // THEN one POST with both names went out, both lists reloaded once after it and the banner asks to delete again
+  assert.equal(bulkCalls().length, 1);
+  assert.deepEqual(JSON.parse(bulkCalls()[0].init.body), { op: "delete", names: ["alps", "peaks"] });
+  assertReloadedOnceAfter(bulkCalls()[0]);
+  assert.equal(el("dashboard-error").hidden, false);
+  assert.equal(el("dashboard-error").innerHTML, "Failed to delete tags: not finished, delete them again");
+});
+
+test("admin-bulk-client #8: Undo on a multi-tag delete sends no bulk POST and no DELETE and restores the tags", async () => {
+  // GIVEN alps and peaks selected and deleted
+  await bootTags(DELETE_PHOTOS, DELETE_TAGS);
+  selectTag("alps");
+  selectTag("peaks");
+  clickTagsMenu("delete-selected-tags");
+
+  // WHEN Undo is clicked before the window closes
+  clickUndo();
+  await settle();
+  await closeUndoWindows();
+
+  // THEN no request went out and both tags are listed again
+  assert.deepEqual(bulkCalls(), []);
+  assert.deepEqual(tagCalls("DELETE"), []);
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "alps"));
+  assert.ok(hasTagBadge(el("tags-list").innerHTML, "peaks"));
+});
+
+test("admin-bulk-client #9: deleting one selected tag still sends one DELETE and no bulk POST", async () => {
+  // GIVEN only alps selected out of alps and water
+  await bootTags(
+    [photo(ID_1, { categories: ["alps"] }), photo(ID_2, { categories: ["water"] })],
+    [{ name: "alps", count: 1 }, { name: "water", count: 1 }],
+    TAG_OK("/api/admin/tags/alps", "DELETE"),
+  );
+  selectTag("alps");
+
+  // WHEN Delete is clicked and the undo window closes
+  clickTagsMenu("delete-selected-tags");
+  await closeUndoWindows();
+
+  // THEN exactly one DELETE /api/admin/tags/alps and no bulk POST were sent
+  assert.equal(calls("DELETE", "/api/admin/tags/alps").length, 1);
+  assert.equal(tagCalls().length, 1);
+  assert.deepEqual(bulkCalls(), []);
+});
+
+test("admin-bulk-client #10: renaming one tag still sends one PUT and no bulk POST", async () => {
+  // GIVEN the rename modal open for the single tag alps with "hills" typed
+  await openRename(
+    [photo(ID_1, { categories: ["alps"] })],
+    [{ name: "alps", count: 1 }],
+    "alps",
+    TAG_OK("/api/admin/tags/alps", "PUT"),
+  );
+  el("tag-rename-input").value = "hills";
+
+  // WHEN the form is submitted
+  await submitRename();
+
+  // THEN exactly one PUT /api/admin/tags/alps carries the new name and no bulk POST was sent
+  assertOnePut("/api/admin/tags/alps", "hills");
+  assert.equal(tagCalls().length, 1);
+  assert.deepEqual(bulkCalls(), []);
 });
 
 test("admin-tags-menu #4: mobile double-tap on a tag opens the rename modal and reverts tap-1 selection", async () => {
