@@ -109,7 +109,7 @@ Local testing: `scripts/dev-server.py` already marks uploads `ready` (processor 
 so the replace route is testable locally; EXIF date/location carry-over is tested in the
 unit tests, not the dev server.
 
-Not carried over (my calls): `source` and `filename` (the new file's own values), `ai_tags`
+Not carried over (my calls): `edits` and `editVersion` (crop, rotation and preset from the photo editor refer to the old image; re-apply them in the editor), `source` and `filename` (the new file's own values), `ai_tags`
 (the new photo gets its own), favourites and old permalinks (non-goal).
 
 ## Step 2 — From Google Photos

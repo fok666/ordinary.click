@@ -16,7 +16,7 @@
 - Ids validated with `_HASH_RE` after `strip().lower()`; invalid → 400.
 - Gap-fill only: a value already on the new item is never overwritten; an empty/absent old value never removes one.
 - Carried: `description`, `collectionId`+`collectionOrder` (as a pair), `igMediaId`, `latitude`+`longitude` (as a pair), `takenAt`; `categories` = union; `createdAt` = the smaller of the two.
-- Not carried: `source`, `filename`, `ai_tags`, `ext`, `contentType`, `width`, `height`, `ready`.
+- Not carried: `edits`, `editVersion`, `source`, `filename`, `ai_tags`, `ext`, `contentType`, `width`, `height`, `ready`.
 - Different non-empty `igMediaId` on both → 409, nothing written.
 - Old photo is deleted only after every other write succeeded.
 - Responses use `_response`; success returns `_photo_public(new item)` with 200.

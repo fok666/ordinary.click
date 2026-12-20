@@ -26,7 +26,8 @@ export function createUploadBatch({ list, upload }) {
     try {
       await upload(entry.file, (hash) => {
         entry.known = entry.existing.has(hash);
-        return entry.known ? {} : entry.meta;
+        if (entry.known) return {};
+        return entry.edits ? { ...entry.meta, edits: entry.edits } : entry.meta;
       });
       entry.state = "ok";
     } catch (err) {
@@ -41,10 +42,12 @@ export function createUploadBatch({ list, upload }) {
   }
 
   return {
-    async run(files, meta, existing) {
+    async run(files, meta, existing, editsList = null) {
       entries = [];
-      for (const file of files) {
-        const entry = { file, meta, existing, state: "pending", known: false, message: "" };
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const edits = Array.isArray(editsList) ? editsList[i] || null : null;
+        const entry = { file, meta, existing, edits, state: "pending", known: false, message: "" };
         entries.push(entry);
         if ((await attempt(entry)) === "expired") return { expired: true };
       }

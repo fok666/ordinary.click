@@ -1129,7 +1129,8 @@ class ReplaceRouteTest(unittest.TestCase):
         self.assert_ledger_call(ledger_call)
 
         keys = [o["Key"] for o in self.s3.delete_objects.call_args.kwargs["Delete"]["Objects"]]
-        self.assertEqual(keys, [f"originals/{ID1}.jpg", f"display/{ID1}.jpg", f"thumbs/{ID1}.jpg"])
+        # _delete_photo dedups its keys through a set (versioned derivatives), so order is not fixed.
+        self.assertEqual(sorted(keys), sorted([f"originals/{ID1}.jpg", f"display/{ID1}.jpg", f"thumbs/{ID1}.jpg"]))
         self.assertEqual(self.ddb.delete_item.call_args.kwargs["Key"], {"pk": "PHOTO", "sk": ID1})
         self.assertEqual(new_call["ConditionExpression"], "attribute_exists(sk)")
         writes = [(c[0], c.kwargs.get("Key", {}).get("pk")) for c in self.parent.mock_calls

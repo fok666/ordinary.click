@@ -160,6 +160,7 @@ resource "aws_lambda_function" "api" {
 resource "null_resource" "processor_build" {
   triggers = {
     handler      = filemd5("${path.module}/../lambda/processor/handler.py")
+    edits        = filemd5("${path.module}/../lambda/processor/edits.py")
     requirements = filemd5("${path.module}/../lambda/processor/requirements.txt")
     # Without this, changing the interpreter or platform below leaves the
     # previous run's build dir in place and archive_file re-zips wheels built
@@ -174,7 +175,7 @@ resource "null_resource" "processor_build" {
       build_dir="${path.module}/build/processor"
       rm -rf "$build_dir" "${path.module}/build/processor.zip"
       mkdir -p "$build_dir"
-      cp ${path.module}/../lambda/processor/handler.py "$build_dir/"
+      cp ${path.module}/../lambda/processor/*.py "$build_dir/"
       python3 -m pip install \
         --target "$build_dir" \
         --platform ${local.processor_platform} \
@@ -240,6 +241,7 @@ data "aws_iam_policy_document" "processor_inline" {
     sid    = "WriteCatalogMetadata"
     effect = "Allow"
     actions = [
+      "dynamodb:GetItem",
       "dynamodb:PutItem",
       "dynamodb:UpdateItem",
     ]
