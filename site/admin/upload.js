@@ -23,4 +23,5 @@ export async function uploadFile(file, metaFor = () => ({})) {
   form.append("file", file);
   const res = await fetch(presign.url, { method: "POST", body: form });
   if (!res.ok) throw new Error(`Upload failed: ${res.status} ${res.statusText}`);
+  return hash;
 }

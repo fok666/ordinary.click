@@ -90,7 +90,7 @@ test("uploadFile: presigns with hash then POSTs the ordered FormData to the S3 u
   installFakes(204);
   const file = new File(["x"], "sunset.jpg", { type: "image/jpeg" });
 
-  await uploadFile(file);
+  assert.equal(await uploadFile(file), HASH_OF_X);
 
   assert.equal(env.fetchCalls.length, 2);
   const [api, s3] = env.fetchCalls;
