@@ -370,6 +370,10 @@ main.admin-main {
   color: #fff;
 }
 
+.photo-replace {
+  right: 2.75rem;
+}
+
 .photo-stamp {
   position: absolute;
   top: 0.5rem;
@@ -1327,6 +1331,19 @@ button:disabled {
   height: auto;
   object-fit: contain;
   cursor: zoom-in;
+}
+
+.replace-thumb {
+  cursor: default;
+}
+
+.replace-note,
+.replace-status {
+  margin: 0.5rem 0;
+}
+
+.replace-status {
+  min-height: 1.25em;
 }
 
 .photo-admin-grid:not(.stamp-mode) .photo-card img {

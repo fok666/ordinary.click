@@ -66,6 +66,7 @@ const IDS = [
   "bulk-location-search", "bulk-location-search-btn", "bulk-location-attribution", "bulk-location-results",
   "bulk-lat", "bulk-lng", "bulk-location-map-btn", "bulk-location-map", "bulk-location-recent",
   "bulk-location-cancel", "bulk-location-save",
+  "replace-modal", "replace-modal-title", "replace-thumb", "replace-file-input", "replace-status", "replace-cancel", "dashboard-notice",
 ];
 
 let saved;

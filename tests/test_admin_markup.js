@@ -1112,3 +1112,38 @@ test("admin-tweaks-markup: edit modal has thumbnail & resolved place, and .chips
   assert.ok(chipRule, ".chips-input .chip rule exists");
   assert.match(chipRule[1], /display:\s*inline-flex\s*;/);
 });
+
+test("admin markup has a hidden replace dialog with a single image file input and a polite status line", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the dialog is located
+  const modal = openingTag(html, "replace-modal");
+  // THEN it is a hidden modal dialog like #upload-modal
+  assert.equal(modal?.name, "div");
+  assert.match(modal.tag, /\shidden(?=[\s>=])/);
+  assert.match(modal.tag, /class="modal"/);
+  assert.match(modal.tag, /role="dialog"/);
+  assert.match(modal.tag, /aria-modal="true"/);
+  const body = divBody(html, "replace-modal");
+  assert.ok(body, "#replace-modal is closed");
+  // AND it holds the title, the thumbnail with an empty alt, the explanation and Cancel
+  assert.match(body, />Replace photo</);
+  assert.match(openingTag(body, "replace-thumb")?.tag ?? "", /alt=""/);
+  assert.ok(body.includes("Tags, description, collection, cover, date, place and Instagram link move to the new file. The current file is deleted."));
+  assert.equal(openingTag(body, "replace-cancel")?.name, "button");
+  // AND the file input accepts one image
+  const input = openingTag(body, "replace-file-input");
+  assert.equal(input?.name, "input");
+  assert.match(input.tag, /type="file"/);
+  assert.match(input.tag, /accept="image\/\*"/);
+  assert.doesNotMatch(input.tag, /\bmultiple\b/);
+  // AND the status line is a polite live region
+  const status = openingTag(body, "replace-status");
+  assert.ok(status, "#replace-status exists");
+  assert.match(status.tag, /aria-live="polite"/);
+  // AND the confirmation notice is a hidden status region on the page
+  const notice = openingTag(html, "dashboard-notice");
+  assert.ok(notice, "#dashboard-notice exists");
+  assert.match(notice.tag, /\shidden(?=[\s>=])/);
+  assert.match(notice.tag, /role="status"/);
+});

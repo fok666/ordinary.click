@@ -91,3 +91,18 @@ test("replacePhoto: non-retryable 409 surfaces the server reason", async () => {
   assert.equal(env.posts.length, 1);
   assert.deepEqual(env.sleeps, []);
 });
+
+test("replacePhoto: a route error keeps the original as .cause so callers can see its status", async () => {
+  // GIVEN a route that answers 401
+  const original = Object.assign(new Error("401"), { status: 401, body: { error: "unauthorized" } });
+  const env = fakes({ post: async () => { throw original; } });
+  // WHEN replacing
+  // THEN the rejection's cause is that very error
+  await assert.rejects(replacePhoto(OLD, FILE, env.opts), (err) => err.cause === original);
+});
+
+test("replacePhoto: an upload error keeps the original as .cause", async () => {
+  const original = Object.assign(new Error("401"), { status: 401 });
+  const env = fakes({ upload: async () => { throw original; } });
+  await assert.rejects(replacePhoto(OLD, FILE, env.opts), (err) => err.cause === original);
+});

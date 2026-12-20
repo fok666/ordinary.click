@@ -15,6 +15,7 @@ import {
   setTokens,
 } from "./auth.js";
 import { uploadFile, uploadContentType } from "./upload.js";
+import { replacePhoto } from "./replace.js";
 import { createLocationPicker } from "./location-picker.js";
 import { createTagBar } from "./tag-bar.js";
 import { createBulkLocationForm } from "./bulk-location.js";
@@ -124,6 +125,18 @@ const uploadModal = createModal({
   },
   focusAfterClose,
 });
+const replaceModal = createModal({
+  el: $("replace-modal"),
+  cancel: $("replace-cancel"),
+  initialFocus: $("replace-file-input"),
+  onClose: () => {
+    replacingId = null;
+    $("replace-status").textContent = "";
+    $("replace-file-input").value = "";
+    $("replace-thumb").src = "";
+  },
+  focusAfterClose,
+});
 const metaModal = createModal({
   el: $("meta-modal"),
   cancel: $("meta-cancel"),
@@ -192,6 +205,7 @@ const bulkForm = createBulkLocationForm({
 });
 const allModals = [
   uploadModal,
+  replaceModal,
   metaModal,
   collectionModal,
   tagRenameModal,
@@ -258,6 +272,7 @@ let coverChoices = []; // ready member photos of the collection being edited
 let coverChoice = ""; // selected cover photo id; "" = Auto
 let uploadTags = new Set(); // pre-upload tags; page memory only
 let editingPhoto = null;
+let replacingId = null; // id of the photo the Replace dialog is open on
 let editingTags = new Set();
 let pendingAiTags = []; // staged Rekognition suggestions not yet approved or dismissed
 let metaSession = 0; // bumped per openMetaModal, so a late Enhance reply never lands in a reopened modal
@@ -294,6 +309,7 @@ function photoCardHtml(p) {
   if (!p.ready) {
     const actions = `<div class="photo-actions">
         <button type="button" class="ghost sm" data-action="edit-photo" data-id="${esc(p.id)}">Edit</button>
+        <button type="button" class="ghost sm" data-action="replace-photo" data-id="${esc(p.id)}">Replace</button>
         <button type="button" class="danger sm" data-action="delete-photo" data-id="${esc(p.id)}">Delete</button>
       </div>`;
     return `<div class="photo-card" data-id="${esc(p.id)}" data-status="${p.processingError ? "error" : "pending"}">
@@ -312,7 +328,8 @@ function photoCardHtml(p) {
   const stamping = Boolean(tagBar.isStamping?.(p.id));
   const stampBtn = armed
     ? `<button type="button" class="photo-stamp${stamped ? " is-stamped" : ""}" aria-pressed="${stamped}">${stamping ? "Saving\u2026" : stamped ? "\u2713 Stamped" : "+ Stamp"}</button>`
-    : `<button type="button" class="photo-edit" data-action="edit-photo" data-id="${esc(p.id)}" title="Edit photo" aria-label="Edit photo"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg></button>`;
+    : `<button type="button" class="photo-edit photo-replace" data-action="replace-photo" data-id="${esc(p.id)}" title="Replace photo" aria-label="Replace photo"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6h10l-3-3M13.5 10h-10l3 3"/></svg></button>
+      <button type="button" class="photo-edit" data-action="edit-photo" data-id="${esc(p.id)}" title="Edit photo" aria-label="Edit photo"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg></button>`;
   return `<div class="photo-card${sel ? " selected" : ""}${stamped ? " stamped" : ""}${stamping ? " stamping" : ""}" data-id="${esc(p.id)}">
       <button type="button" class="photo-select" title="Select (shift-click for a range)" aria-pressed="${sel}">\u2713</button>
       ${stampBtn}
@@ -652,6 +669,7 @@ export async function loadAdminDashboard() {
     tagDoubleTap.reset();
     undo.cancelPending(); // sign-out or expiry: a pending DELETE must not fire without a session
     pendingPoller.stop();
+    clearBanner($("dashboard-notice"));
     if (helpModal.isOpen) helpModal.close();
     if (bulkForm.modal.isOpen) bulkForm.modal.close();
     if (photoPreviewModal?.isOpen) photoPreviewModal.close();
@@ -906,6 +924,49 @@ function scheduleDelete(key, label, what, path) {
       else showBanner($("dashboard-error"), `Failed to delete ${what}: ${errorText(err)}`);
     },
   });
+}
+
+function openReplaceModal(id, opener) {
+  const photo = photos.find((p) => p.id === id);
+  if (!photo || !requireSession()) return;
+  replacingId = id;
+  clearBanner($("dashboard-notice"));
+  $("replace-thumb").src = photo.thumb || photo.url || "";
+  $("replace-status").textContent = "";
+  $("replace-file-input").value = "";
+  $("replace-file-input").disabled = false;
+  replaceModal.open(opener);
+}
+
+// Choosing a file starts the replace at once. The dialog stays open (and cannot be closed) until it ends.
+async function runReplace() {
+  const input = $("replace-file-input");
+  const file = input.files?.[0];
+  const oldId = replacingId;
+  if (!file || !oldId || replaceModal.busy) return;
+  const status = $("replace-status");
+  const stages = { uploading: "Uploading\u2026", processing: "Processing\u2026" };
+  input.disabled = true;
+  replaceModal.setBusy(true);
+  let failure = null;
+  try {
+    await replacePhoto(oldId, file, { onStage: (stage) => (status.textContent = stages[stage] ?? "") });
+  } catch (err) {
+    failure = err;
+  }
+  replaceModal.setBusy(false);
+  input.disabled = false;
+  input.value = "";
+  if (!failure) {
+    replaceModal.close();
+    await loadAdminDashboard();
+    showBanner($("dashboard-notice"), "Photo replaced");
+  } else if (isUnauthorized(failure.cause ?? failure)) {
+    replaceModal.close();
+    expireSession();
+  } else {
+    status.textContent = errorText(failure) || "Replace failed.";
+  }
 }
 
 function deletePhoto(id) {
@@ -1797,8 +1858,10 @@ delegate("auth-nav", {
 delegate("photos-grid", {
   "preview-photo": (d, c) => openPhotoPreview(d.id, c),
   "edit-photo": (d, c) => openMetaModal(d.id, c),
+  "replace-photo": (d, c) => openReplaceModal(d.id, c),
   "delete-photo": (d) => deletePhoto(d.id),
 });
+$("replace-file-input").addEventListener("change", runReplace);
 $("photos-grid").addEventListener("click", (e) => {
   if (tagBar.hasArmed?.()) return;
   const img = e.target.closest?.(".photo-card img");

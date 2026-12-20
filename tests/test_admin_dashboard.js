@@ -313,6 +313,13 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("upload-modal", { hidden: true });
   add("upload-list");
   add("upload-close");
+  add("replace-modal", { hidden: true });
+  add("replace-modal-title");
+  add("replace-thumb", { src: "" });
+  add("replace-file-input");
+  add("replace-status");
+  add("replace-cancel");
+  add("dashboard-notice", { hidden: true });
   add("meta-modal", { hidden: true });
   add("meta-form");
   add("meta-id");
@@ -6732,4 +6739,129 @@ test("admin-tweaks #2: #meta-modal shows photo thumbnail (clicking opens preview
   assert.equal(el("meta-location-place").hidden, true);
   el("meta-cancel").dispatch("click");
   await flush();
+});
+
+// ---------------------------------------------------------------------------
+// Replace photo: card button and dialog
+// ---------------------------------------------------------------------------
+const NEW_ID = "c".repeat(64);
+const replaceRoutes = (replace) => ({ ...uploadRoutes(), [`POST /api/admin/photos/${ID_A}/replace`]: replace });
+const clickReplace = (id = ID_A) =>
+  clickGrid(controlFromTag("button", { "data-action": "replace-photo", "data-id": id }));
+// Picks `file` in the dialog's input and lets the upload and replace calls settle.
+async function pickReplacement(file) {
+  const input = el("replace-file-input");
+  input.files = [file];
+  input.value = `C:\\fakepath\\${file.name}`;
+  input.dispatch("change");
+  await settle();
+}
+
+test("admin-replace #1: every card carries a replace-photo button with its photo id", async () => {
+  // GIVEN a ready photo and a failed one
+  await bootSignedIn(makeServer({ photos: [photo(ID_A), photo(ID_B, { ready: false, processingError: "cannot identify image file" })] }));
+  // WHEN the grid is rendered
+  const [ready, failed] = photoCards(el("photos-grid").innerHTML);
+  // THEN both cards have a Replace button carrying the id
+  assert.equal(mustFind(ready.html, "replace-photo", ID_A).tagName, "BUTTON");
+  assert.equal(mustFind(failed.html, "replace-photo", ID_B).tagName, "BUTTON");
+  // AND on the failed card it sits between Edit and Delete with the text "Replace"
+  assert.match(failed.html, /data-action="edit-photo"[\s\S]*>Edit<[\s\S]*data-action="replace-photo"[^>]*>Replace<[\s\S]*data-action="delete-photo"/);
+});
+
+test("admin-replace #2: the button opens the dialog with the card's thumbnail and a clean status", async () => {
+  // GIVEN a signed-in grid
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)] }));
+  // WHEN Replace is clicked
+  clickReplace();
+  // THEN the dialog is open, shows the thumbnail through the DOM property and has an empty status
+  assert.equal(el("replace-modal").hidden, false);
+  assert.equal(el("replace-thumb").src, "/thumbs/a.jpg");
+  assert.equal(el("replace-status").textContent, "");
+  assert.equal(el("replace-file-input").disabled, false);
+});
+
+test("admin-replace #3: choosing a file replaces the photo, closes the dialog, reloads and confirms", async () => {
+  // GIVEN the dialog open on photo A, and a route that answers with the new photo
+  const server = makeServer({ photos: [photo(ID_A)] });
+  await bootSignedIn(server, replaceRoutes(() => jsonResponse(photo(NEW_ID))));
+  clickReplace();
+  const getsBefore = calls("GET", "/api/admin/photos").length;
+  // WHEN a file is chosen
+  await pickReplacement(new File(["n"], "new.jpg", { type: "image/jpeg" }));
+  // THEN the new file was uploaded and the route called with its hash
+  assert.equal(calls("POST", "/api/admin/uploads").length, 1);
+  const post = calls("POST", `/api/admin/photos/${ID_A}/replace`);
+  assert.equal(post.length, 1);
+  assert.deepEqual(JSON.parse(post[0].init.body), { newId: sha256Hex("n") });
+  // AND the dialog closed, the dashboard reloaded and "Photo replaced" is shown
+  assert.equal(el("replace-modal").hidden, true);
+  assert.ok(calls("GET", "/api/admin/photos").length > getsBefore);
+  assert.equal(el("dashboard-notice").hidden, false);
+  assert.equal(el("dashboard-notice").innerHTML, "Photo replaced");
+  assert.equal(el("replace-file-input").value, "");
+});
+
+test("admin-replace #4: choosing the same file shows the message and re-enables the input", async () => {
+  // GIVEN the dialog open on the photo whose id is the hash of "same"
+  const sameId = sha256Hex("same");
+  const server = makeServer({ photos: [photo(sameId)] });
+  await bootSignedIn(server, uploadRoutes());
+  clickGrid(controlFromTag("button", { "data-action": "replace-photo", "data-id": sameId }));
+  // WHEN the same bytes are chosen
+  await pickReplacement(new File(["same"], "same.jpg", { type: "image/jpeg" }));
+  // THEN the status says so, the dialog stays open, the route was not called and the input is usable again
+  assert.equal(el("replace-status").textContent, "That is the same file.");
+  assert.equal(el("replace-modal").hidden, false);
+  assert.equal(calls("POST", `/api/admin/photos/${sameId}/replace`).length, 0);
+  assert.equal(el("replace-file-input").disabled, false);
+  assert.equal(el("replace-file-input").value, "");
+  assert.equal(el("replace-cancel").disabled, false);
+});
+
+test("admin-replace #5: a server refusal shows its reason in the dialog", async () => {
+  // GIVEN a route that refuses with a reason
+  const refuse = () => jsonResponse({ error: "These photos link to different Instagram posts." }, 409, "Conflict");
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)] }), replaceRoutes(refuse));
+  clickReplace();
+  // WHEN a file is chosen
+  await pickReplacement(new File(["n"], "new.jpg", { type: "image/jpeg" }));
+  // THEN the reason is the status and the dialog stays open
+  assert.equal(el("replace-status").textContent, "These photos link to different Instagram posts.");
+  assert.equal(el("replace-modal").hidden, false);
+  assert.equal(el("dashboard-notice").hidden, true);
+});
+
+test("admin-replace #6: a 401 expires the session and closes the dialog without showing the message", async () => {
+  // GIVEN a route that answers 401
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)] }), replaceRoutes(UNAUTH));
+  clickReplace();
+  // WHEN a file is chosen
+  await pickReplacement(new File(["n"], "new.jpg", { type: "image/jpeg" }));
+  // THEN the session is expired, the dialog is closed and no error text is left in it
+  assertSessionExpired();
+  assert.equal(el("replace-modal").hidden, true);
+  assert.equal(el("replace-status").textContent, "");
+});
+
+test("admin-replace #7: the dialog cannot be closed while the replace runs", async () => {
+  // GIVEN a replace route held open
+  let release;
+  const gate = new Promise((r) => (release = r));
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)] }), replaceRoutes(async () => (await gate, jsonResponse(photo(NEW_ID)))));
+  clickReplace();
+  // WHEN a file is chosen and the route has not answered
+  const input = el("replace-file-input");
+  input.files = [new File(["n"], "new.jpg", { type: "image/jpeg" })];
+  input.dispatch("change");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN Cancel is disabled, the input is disabled and the status says Processing
+  assert.equal(el("replace-cancel").disabled, true);
+  assert.equal(el("replace-file-input").disabled, true);
+  assert.equal(el("replace-status").textContent, "Processing\u2026");
+  // AND once the route answers the dialog closes
+  release();
+  await settle();
+  assert.equal(el("replace-modal").hidden, true);
+  assert.equal(el("replace-cancel").disabled, false);
 });
