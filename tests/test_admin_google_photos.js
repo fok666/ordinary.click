@@ -291,3 +291,70 @@ test("wakes early when the page becomes visible again", async () => {
   assert.equal(res.files.length, 1);
   assert.equal(e.listeners.size, 0);
 });
+
+test("abort during waiting rejects AbortError, closes the window, deletes the session and stops polling", async () => {
+  const e = env({
+    session: [resp(200, { json: { id: SID, mediaItemsSet: false, pollingConfig: { pollInterval: "3s" } } })],
+  });
+  const win = { closed: false, close() { this.closed = true; } };
+  let sleeping = false;
+  const gp = createGooglePhotos({
+    clientId: "cid", gis: e.gis, fetch: e.fetch, openWindow: () => win,
+    sleep: () => ((sleeping = true), new Promise(() => {})), // never resolves on its own
+    now: () => e.t, doc: e.doc,
+  });
+  await gp.connect();
+  const ctrl = new AbortController();
+  const p = gp.pick({ max: 1, signal: ctrl.signal });
+  while (!sleeping) await new Promise((r) => setTimeout(r, 0));
+  ctrl.abort();
+  await assert.rejects(p, { name: "AbortError" });
+  const polls = e.calls.filter((c) => c.method === "GET" && c.url === `${API}/sessions/${SID}`);
+  assert.equal(polls.length, 1);
+  assert.equal(e.calls.filter((c) => c.method === "DELETE" && c.url === `${API}/sessions/${SID}`).length, 1);
+  assert.equal(win.closed, true);
+  assert.equal(e.calls.filter((c) => c.url.includes("/mediaItems")).length, 0);
+  assert.equal(e.listeners.size, 0);
+});
+
+test("abort before the session request answers rejects AbortError, deletes the session and downloads nothing", async () => {
+  const e = env();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const fetch = async (url, init = {}) => {
+    if ((init.method || "GET") === "POST") await gate;
+    return e.fetch(url, init);
+  };
+  const win = { closed: false, close() { this.closed = true; } };
+  const gp = createGooglePhotos({
+    clientId: "cid", gis: e.gis, fetch, openWindow: () => win,
+    sleep: async () => {}, now: () => e.t, doc: e.doc,
+  });
+  await gp.connect();
+  const ctrl = new AbortController();
+  const p = gp.pick({ max: 1, signal: ctrl.signal });
+  ctrl.abort();
+  release();
+  await assert.rejects(p, { name: "AbortError" });
+  assert.equal(e.calls.filter((c) => c.method === "GET" && c.url === `${API}/sessions/${SID}`).length, 0);
+  assert.equal(e.calls.filter((c) => c.method === "DELETE" && c.url === `${API}/sessions/${SID}`).length, 1);
+  assert.equal(e.calls.filter((c) => c.url.startsWith(BASE)).length, 0);
+  assert.equal(win.closed, true);
+});
+
+test("abort during downloading stops before the next download", async () => {
+  const ctrl = new AbortController();
+  const e = env({ pages: [resp(200, { json: { mediaItems: [photo(1), photo(2)] } })] });
+  const fetch = async (url, init = {}) => {
+    const r = await e.fetch(url, init);
+    if (url === `${BASE}1=d`) ctrl.abort();
+    return r;
+  };
+  const gp = createGooglePhotos({
+    clientId: "cid", gis: e.gis, fetch, openWindow: () => ({}), sleep: async () => {}, now: () => e.t, doc: e.doc,
+  });
+  await gp.connect();
+  await assert.rejects(gp.pick({ max: 2, signal: ctrl.signal }), { name: "AbortError" });
+  assert.equal(e.calls.filter((c) => c.url === `${BASE}2=d`).length, 0);
+  assert.equal(e.calls.filter((c) => c.method === "DELETE").length, 1);
+});

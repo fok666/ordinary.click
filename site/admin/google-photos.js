@@ -112,7 +112,9 @@ export function createGooglePhotos({
     }
   }
 
-  async function pick({ max, onStage = () => {}, onBlocked = () => {} }) {
+  // `signal` (optional AbortSignal) stops the pick at its next await: the window is closed, the session
+  // still deleted, and the promise rejects with an error named "AbortError".
+  async function pick({ max, onStage = () => {}, onBlocked = () => {}, signal }) {
     const win = openWindow("about:blank"); // synchronous, inside the tap
     const bearer = token; // for the final DELETE, even after a 401 cleared the token
     let session = null;
@@ -120,7 +122,15 @@ export function createGooglePhotos({
     const onVisible = () => {
       if (!doc.hidden && wake) wake();
     };
+    const onAbort = () => wake?.();
+    const checkAbort = () => {
+      if (!signal?.aborted) return;
+      const err = new Error("Google Photos pick stopped.");
+      err.name = "AbortError";
+      throw err;
+    };
     doc?.addEventListener?.("visibilitychange", onVisible);
+    signal?.addEventListener?.("abort", onAbort);
     try {
       try {
         session = await api("POST", "/sessions", { pickingConfig: { maxItemCount: String(max) } });
@@ -128,6 +138,7 @@ export function createGooglePhotos({
         win?.close?.();
         throw err;
       }
+      checkAbort();
       const url = `${session.pickerUri}/autoclose`;
       if (win) win.location = url;
       else onBlocked(url);
@@ -136,12 +147,14 @@ export function createGooglePhotos({
       const started = now();
       for (;;) {
         const s = await api("GET", `/sessions/${encodeURIComponent(session.id)}`);
+        checkAbort();
         if (s.mediaItemsSet) break;
         const cfg = s.pollingConfig || {};
         if (seconds(cfg.timeoutIn, 1) === 0 || now() - started >= LIMIT_MS) throw new Error(NOT_CHOSEN);
         const woke = new Promise((r) => (wake = r));
         await Promise.race([sleep(seconds(cfg.pollInterval, 3000)), woke]);
         wake = null;
+        checkAbort();
       }
 
       onStage("downloading");
@@ -151,6 +164,7 @@ export function createGooglePhotos({
         const q = new URLSearchParams({ sessionId: session.id, pageSize: "100" });
         if (pageToken) q.set("pageToken", pageToken);
         const page = await api("GET", `/mediaItems?${q}`);
+        checkAbort();
         items.push(...(page.mediaItems || []));
         pageToken = page.nextPageToken || "";
       } while (pageToken);
@@ -159,12 +173,17 @@ export function createGooglePhotos({
       let skipped = 0;
       for (const item of items) {
         const file = await download(item);
+        checkAbort();
         if (file) files.push(file);
         else skipped++;
       }
       return { files, skipped };
+    } catch (err) {
+      if (err?.name === "AbortError") win?.close?.();
+      throw err;
     } finally {
       doc?.removeEventListener?.("visibilitychange", onVisible);
+      signal?.removeEventListener?.("abort", onAbort);
       if (session?.id) {
         try {
           await authed(`${API}/sessions/${encodeURIComponent(session.id)}`, { method: "DELETE" }, bearer);
