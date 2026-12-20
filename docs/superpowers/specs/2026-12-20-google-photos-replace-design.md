@@ -1,6 +1,6 @@
 # Replace a photo, and pick from Google Photos — design
 
-Date: 2026-12-20 · Status: open questions answered, awaiting approval
+Date: 2026-12-20 · Status: step 1 (Replace photo) implemented; step 2 (Google Photos picker) not started
 
 ## Intent
 
