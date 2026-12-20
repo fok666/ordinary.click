@@ -315,7 +315,7 @@ def _apply_upload_meta(photo: dict[str, Any], meta: dict[str, Any]) -> None:
         if _fold(c) not in keys:
             keys.add(_fold(c))
             cats.append(c)
-    for k in ("description", "collectionId", "latitude", "longitude"):
+    for k in ("description", "collectionId", "latitude", "longitude", "edits"):
         if k in meta:
             photo[k] = meta[k]
     photo["tags"] = _effective_tags(photo)
@@ -728,6 +728,21 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/collections":
             return self._send_json({"collections": [_collection_view(c) for c in MOCK_COLLECTIONS]})
 
+        # Admin: original photo URL for non-destructive editor
+        m_orig = re.match(r"^/api/admin/photos/([^/]+)/original$", path)
+        if m_orig:
+            photo_id = urllib.parse.unquote(m_orig.group(1))
+            photo = next((p for p in MOCK_PHOTOS if p["id"] == photo_id), None)
+            if not photo:
+                return self._send_json({"error": "photo not found"}, 404)
+            return self._send_json({
+                "id": photo["id"],
+                "url": f"/images/{photo['id']}.jpg",
+                "edits": photo.get("edits"),
+                "width": photo.get("width"),
+                "height": photo.get("height"),
+            })
+
         # 8. API: Single collection photos
         m_coll = re.match(r"^/api/collections/([^/]+)$", path)
         if m_coll:
@@ -831,10 +846,13 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
             if content_type not in CONTENT_TYPE_EXT:
                 return self._send_json({"error": "unsupported content type"}, 400)
             ext = CONTENT_TYPE_EXT[content_type]
+            meta = _upload_meta(body)
+            if isinstance(body.get("edits"), dict) and body["edits"]:
+                meta["edits"] = body["edits"]
             PENDING_UPLOADS[photo_hash] = {
                 "ext": ext,
                 "filename": str(body.get("filename") or f"{photo_hash}.{ext}"),
-                "meta": _upload_meta(body),
+                "meta": meta,
             }
             return self._send_json({
                 "id": photo_hash,
@@ -982,6 +1000,25 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
         if self._archives(parsed):
             return
         body = self._json_body()
+
+        # Admin: Update photo non-destructive edits
+        m_edits = re.match(r"^/api/admin/photos/([^/]+)/edits$", path)
+        if m_edits:
+            photo_id = urllib.parse.unquote(m_edits.group(1))
+            photo = next((p for p in MOCK_PHOTOS if p["id"] == photo_id), None)
+            if not photo:
+                return self._send_json({"error": "photo not found"}, 404)
+            raw_edits = body.get("edits") if isinstance(body, dict) else None
+            if isinstance(raw_edits, dict) and raw_edits:
+                photo["edits"] = raw_edits
+            else:
+                photo.pop("edits", None)
+            ver = int(photo.get("editVersion") or 0) + 1
+            photo["editVersion"] = ver
+            photo["url"] = f"/images/{photo_id}-v{ver}.jpg"
+            photo["thumb"] = f"/thumbs/{photo_id}-v{ver}.jpg"
+            photo["updatedAt"] = int(time.time())
+            return self._send_json(photo)
 
         # Admin: Bulk rename/merge a stored tag
         m_tag = _TAG_ROUTE_RE.match(path)

@@ -57,6 +57,10 @@
             <div id="upload-location-recent" class="recent-locations"></div>
           </div>
         </div>
+        <div class="upload-edit-options">
+          <label class="upload-check"><input type="checkbox" id="upload-preset-ifok" checked /> Apply <strong>iFok</strong> preset</label>
+          <label class="upload-check"><input type="checkbox" id="upload-review-edits" checked /> Review crop &amp; look before upload</label>
+        </div>
         <button type="button" id="upload-meta-clear" class="ghost sm">Clear</button>
       </div>
       <div class="dropzone" id="admin-dropzone" role="button" tabindex="0" aria-label="Upload photos">
@@ -188,7 +192,10 @@
     <div class="modal-card">
       <div class="meta-modal-head">
         <h3 id="meta-modal-title">Edit Photo Metadata</h3>
-        <button type="button" id="meta-preview" class="ghost sm" hidden>Preview</button>
+        <div class="meta-modal-head-actions">
+          <button type="button" id="meta-edit-look" class="ghost sm" hidden>Edit look / Crop</button>
+          <button type="button" id="meta-preview" class="ghost sm" hidden>Preview</button>
+        </div>
       </div>
       <form id="meta-form">
         <div id="meta-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
@@ -244,6 +251,71 @@
           <button type="submit" id="meta-save" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter" title="Save (Ctrl+Enter or ⌘+Enter)">Save Changes</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Photo Look & Framing Editor Modal -->
+  <div id="photo-edit-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="photo-edit-title" hidden>
+    <div class="modal-card photo-edit-card">
+      <div class="photo-edit-head">
+        <h3 id="photo-edit-title" tabindex="-1">Edit Photo</h3>
+        <div class="photo-edit-head-actions">
+          <button type="button" id="photo-edit-before" class="ghost sm" aria-pressed="false">Before / After</button>
+          <button type="button" id="photo-edit-reset" class="ghost sm">Reset</button>
+        </div>
+      </div>
+      <div id="photo-edit-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
+      <div class="photo-edit-body">
+        <div class="photo-edit-stage">
+          <canvas id="photo-edit-canvas" class="photo-edit-canvas"></canvas>
+        </div>
+        <div class="photo-edit-controls">
+          <div class="photo-edit-group">
+            <span class="field-label">Preset</span>
+            <label class="upload-check">
+              <input type="checkbox" id="photo-edit-preset-ifok" checked />
+              <span><strong>iFok</strong> (Contrast, Clarity, Dehaze, Vignette)</span>
+            </label>
+          </div>
+          <div class="photo-edit-group">
+            <span class="field-label">Aspect ratio</span>
+            <div id="photo-edit-aspects" class="photo-edit-aspects" role="group" aria-label="Crop aspect ratio">
+              <button type="button" class="ghost sm" data-aspect="free" aria-pressed="true">Free</button>
+              <button type="button" class="ghost sm" data-aspect="original" aria-pressed="false">Original</button>
+              <button type="button" class="ghost sm" data-aspect="4:5" aria-pressed="false">4:5</button>
+              <button type="button" class="ghost sm" data-aspect="1:1" aria-pressed="false">1:1</button>
+              <button type="button" class="ghost sm" data-aspect="3:2" aria-pressed="false">3:2</button>
+              <button type="button" class="ghost sm" data-aspect="16:9" aria-pressed="false">16:9</button>
+            </div>
+          </div>
+          <div class="photo-edit-group">
+            <span class="field-label">Rotate</span>
+            <div class="photo-edit-rotate-row">
+              <button type="button" id="photo-edit-rot-left" class="ghost sm" title="Rotate 90° counter-clockwise">↺ 90°</button>
+              <button type="button" id="photo-edit-rot-right" class="ghost sm" title="Rotate 90° clockwise">↻ 90°</button>
+            </div>
+          </div>
+          <label class="photo-edit-group">
+            <span class="photo-edit-slider-head">
+              <span class="field-label">Straighten</span>
+              <span id="photo-edit-straighten-val" class="photo-edit-val">0.0°</span>
+            </span>
+            <input type="range" id="photo-edit-straighten" min="-45" max="45" step="0.5" value="0" />
+          </label>
+          <label class="photo-edit-group">
+            <span class="photo-edit-slider-head">
+              <span class="field-label">Zoom</span>
+              <span id="photo-edit-zoom-val" class="photo-edit-val">1.00×</span>
+            </span>
+            <input type="range" id="photo-edit-zoom" min="1" max="3" step="0.02" value="1" />
+          </label>
+        </div>
+      </div>
+      <div id="photo-edit-filmstrip" class="photo-edit-filmstrip" hidden></div>
+      <div class="modal-actions">
+        <button type="button" id="photo-edit-cancel" class="ghost">Cancel</button>
+        <button type="button" id="photo-edit-apply" class="primary">Upload photo</button>
+      </div>
     </div>
   </div>
 

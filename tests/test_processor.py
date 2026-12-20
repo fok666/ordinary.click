@@ -297,6 +297,7 @@ class TestProcessOneAndHandler(unittest.TestCase):
         img.save(out, format="JPEG")
         return out.getvalue()
 
+    @patch.object(handler, "_ddb", None)
     @patch.object(handler, "_mark_ready")
     @patch.object(handler, "_s3")
     def test_process_one_success(self, mock_s3, mock_mark_ready):
@@ -440,6 +441,7 @@ class TestMarkReadyTakenAt(unittest.TestCase):
         self.assertIs(table.item["ready"], True)
         self.assertEqual(table.item["takenAt"], "2020-01-02T03:04")
 
+    @patch.object(handler, "_ddb", None)
     @patch.object(handler, "_mark_ready")
     @patch.object(handler, "_s3")
     def test_process_one_passes_exif_taken_at(self, mock_s3, mock_mark_ready):
@@ -466,6 +468,7 @@ class TestRekognitionThumbnailPayload(unittest.TestCase):
         photo_id = "d" * 64
         with (
             patch.object(handler, "REKOGNITION_ENABLED", enabled),
+            patch.object(handler, "_ddb", None),
             patch.object(handler, "_s3") as mock_s3,
             patch.object(handler, "_rekognition") as mock_rek,
             patch.object(handler, "_mark_ready") as mock_ready,
@@ -575,6 +578,81 @@ class TestLabelsOnDemand(unittest.TestCase):
             mock_rek.detect_labels.side_effect = RuntimeError("throttled")
             with self.assertRaises(RuntimeError):
                 handler.handler({"detectLabels": f"thumbs/{'e' * 64}.png"}, None)
+
+
+    def test_accepts_versioned_thumb_key(self):
+        out, _, _ = self._invoke(f"thumbs/{'e' * 64}-v3.jpg", self._img("JPEG"))
+        self.assertEqual(out, {"labels": ["mountain-range"]})
+
+
+class TestPhotoEditsProcessing(unittest.TestCase):
+    """Processor applies stored edits on upload and on synchronous reprocess."""
+
+    PID = "f" * 64
+
+    def _jpeg(self, size=(200, 100), color=(140, 140, 140)):
+        buf = io.BytesIO()
+        Image.new("RGB", size, color).save(buf, format="JPEG")
+        return buf.getvalue()
+
+    def test_upload_applies_stored_edits_and_records_cropped_size(self):
+        raw = self._jpeg((200, 100))
+        puts = {}
+        fake_ddb = MagicMock()
+        fake_ddb.get_item.return_value = {
+            "Item": {
+                "pk": "PHOTO",
+                "sk": self.PID,
+                "edits": {"preset": "ifok", "rotate90": 90, "crop": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.5}},
+            }
+        }
+        with (
+            patch.object(handler, "_ddb", fake_ddb),
+            patch.object(handler, "_s3") as mock_s3,
+            patch.object(handler, "_mark_ready") as mock_ready,
+            patch.object(handler, "REKOGNITION_ENABLED", False),
+        ):
+            mock_s3.get_object.return_value = {"Body": io.BytesIO(raw)}
+            mock_s3.put_object.side_effect = lambda **kw: puts.__setitem__(kw["Key"], kw["Body"])
+            handler._process_one(f"originals/{self.PID}.jpg")
+
+        self.assertIn(f"display/{self.PID}.jpg", puts)
+        self.assertIn(f"thumbs/{self.PID}.jpg", puts)
+        # 200x100 rotated 90 -> 100x200, then crop h=0.5 -> 100x100
+        self.assertEqual(mock_ready.call_args.args[2:4], (100, 100))
+
+    def test_reprocess_writes_versioned_derivatives_and_skips_rekognition(self):
+        raw = self._jpeg((300, 200))
+        puts = {}
+        with (
+            patch.object(handler, "_s3") as mock_s3,
+            patch.object(handler, "_mark_ready") as mock_ready,
+            patch.object(handler, "_rekognition") as mock_rek,
+            patch.object(handler, "REKOGNITION_ENABLED", True),
+        ):
+            mock_s3.get_object.return_value = {"Body": io.BytesIO(raw)}
+            mock_s3.put_object.side_effect = lambda **kw: puts.__setitem__(kw["Key"], kw["Body"])
+            out = handler.handler({
+                "reprocess": {
+                    "photoId": self.PID,
+                    "ext": "jpg",
+                    "editVersion": 2,
+                    "edits": {"preset": "ifok", "crop": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.5}},
+                }
+            }, None)
+
+        self.assertEqual(out["width"], 150)
+        self.assertEqual(out["height"], 100)
+        self.assertEqual(out["editVersion"], 2)
+        self.assertIn(f"display/{self.PID}-v2.jpg", puts)
+        self.assertIn(f"thumbs/{self.PID}-v2.jpg", puts)
+        mock_rek.detect_labels.assert_not_called()
+        mock_ready.assert_called_once()
+
+    def test_reprocess_rejects_invalid_payload(self):
+        for spec in (None, {}, {"photoId": "bad", "ext": "jpg"}, {"photoId": self.PID, "ext": "../x"}):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                handler.handler({"reprocess": spec}, None)
 
 
 if __name__ == "__main__":

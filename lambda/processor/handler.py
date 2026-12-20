@@ -29,6 +29,8 @@ import boto3
 from PIL import Image, ImageOps
 from PIL.ExifTags import GPSTAGS, TAGS
 
+import edits as photo_edits
+
 LOG = logging.getLogger()
 LOG.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
@@ -284,67 +286,136 @@ def _encode(img: Image.Image, fmt: str) -> tuple[bytes, str]:
     return out.getvalue(), content_type
 
 
-def _process_one(key: str) -> None:
+def _derivative_rel(photo_id: str, ext: str, edit_version: int = 0) -> str:
+    if edit_version > 0:
+        return f"{photo_id}-v{edit_version}.{ext}"
+    return f"{photo_id}.{ext}"
+
+
+def _read_photo_edits(photo_id: str) -> tuple[dict | None, int]:
+    """Fetch stored edits and editVersion from DynamoDB (best-effort for S3 triggers)."""
+    if not _ddb:
+        return None, 0
+    try:
+        item = _ddb.get_item(Key={"pk": PHOTO_PK, "sk": photo_id}).get("Item") or {}
+    except Exception:
+        LOG.warning("failed to read edits for %s (continuing unedited)", photo_id, exc_info=True)
+        return None, 0
+    raw_edits = item.get("edits")
+    try:
+        ver = max(0, int(item.get("editVersion") or 0))
+    except (TypeError, ValueError):
+        ver = 0
+    return photo_edits.normalize_edits(raw_edits), ver
+
+
+def _process_one(
+    key: str,
+    *,
+    edits_override: dict | None = None,
+    has_edits_override: bool = False,
+    edit_version_override: int | None = None,
+    is_reprocess: bool = False,
+) -> dict[str, Any]:
     if not key.startswith(ORIGINALS_PREFIX):
         LOG.info("ignoring %s (not under %s)", key, ORIGINALS_PREFIX)
-        return
+        return {}
 
     rel = key[len(ORIGINALS_PREFIX):]
     if "/" in rel or "." not in rel:
         LOG.warning("skipping %s: expected originals/<id>.<ext>", key)
-        return
+        return {}
     photo_id, _, ext = rel.rpartition(".")
     if not photo_id or not ext:
         LOG.warning("skipping %s: invalid layout", key)
-        return
+        return {}
 
-    LOG.info("processing s3://%s/%s", BUCKET, key)
+    LOG.info("processing s3://%s/%s%s", BUCKET, key, " (reprocess)" if is_reprocess else "")
 
     try:
+        if has_edits_override:
+            active_edits = photo_edits.normalize_edits(edits_override)
+            edit_version = max(0, int(edit_version_override or 0))
+        else:
+            active_edits, edit_version = _read_photo_edits(photo_id)
+            if edit_version_override is not None:
+                edit_version = max(0, int(edit_version_override))
+
         obj = _s3.get_object(Bucket=BUCKET, Key=key)
         raw = obj["Body"].read()
 
         with Image.open(io.BytesIO(raw)) as src:
             src.load()
-            gps = _extract_gps(src)
-            taken_at = _extract_taken_at(src)
+            gps = None if is_reprocess else _extract_gps(src)
+            taken_at = None if is_reprocess else _extract_taken_at(src)
             oriented = ImageOps.exif_transpose(src)
-            width, height = oriented.size
+            framed = photo_edits.apply_geometry(oriented, active_edits)
+            width, height = framed.size
             fmt = (src.format or "JPEG").upper()
             if fmt not in _FORMAT_MAP:
                 fmt = "JPEG"
 
-            display_img = _resize(oriented, DISPLAY_MAX)
+            display_img = photo_edits.apply_preset(_resize(framed, DISPLAY_MAX), active_edits, is_thumb=False)
             display_bytes, display_ct = _encode(display_img, fmt)
 
-            thumb_img = _resize(oriented, THUMB_MAX)
+            thumb_img = photo_edits.apply_preset(_resize(framed, THUMB_MAX), active_edits, is_thumb=True)
             thumb_bytes, thumb_ct = _encode(thumb_img, fmt)
 
+        deriv_rel = _derivative_rel(photo_id, ext, edit_version)
         _s3.put_object(
             Bucket=BUCKET,
-            Key=f"{DISPLAY_PREFIX}{rel}",
+            Key=f"{DISPLAY_PREFIX}{deriv_rel}",
             Body=display_bytes,
             ContentType=display_ct,
             CacheControl="public, max-age=31536000, immutable",
         )
         _s3.put_object(
             Bucket=BUCKET,
-            Key=f"{THUMBS_PREFIX}{rel}",
+            Key=f"{THUMBS_PREFIX}{deriv_rel}",
             Body=thumb_bytes,
             ContentType=thumb_ct,
             CacheControl="public, max-age=31536000, immutable",
         )
 
-        LOG.info("done %s display=%dB thumb=%dB", rel, len(display_bytes), len(thumb_bytes))
+        LOG.info("done %s display=%dB thumb=%dB", deriv_rel, len(display_bytes), len(thumb_bytes))
 
-        ai_tags = _detect_labels(_rekognition_bytes(thumb_img, thumb_bytes, fmt)) if REKOGNITION_ENABLED else []
+        ai_tags = (
+            []
+            if is_reprocess or not REKOGNITION_ENABLED
+            else _detect_labels(_rekognition_bytes(thumb_img, thumb_bytes, fmt))
+        )
         _mark_ready(photo_id, ext, width, height, gps, ai_tags=ai_tags, taken_at=taken_at)
+        return {"width": width, "height": height, "editVersion": edit_version, "derivative": deriv_rel}
     except Exception as err:
-        _mark_failed(photo_id, str(err))
+        if not is_reprocess:
+            _mark_failed(photo_id, str(err))
         raise
 
 
-_THUMB_KEY_RE = re.compile(r"^thumbs/[a-f0-9]{64}\.[a-z0-9]{1,5}$")
+_THUMB_KEY_RE = re.compile(r"^thumbs/[a-f0-9]{64}(?:-v\d+)?\.[a-z0-9]{1,5}$")
+_PHOTO_ID_RE = re.compile(r"^[a-f0-9]{64}$")
+_EXT_RE = re.compile(r"^[a-z0-9]{1,5}$")
+
+
+def _reprocess_photo(spec: Any) -> dict:
+    """Synchronous re-render of an existing photo's derivatives after an admin edit."""
+    if not isinstance(spec, dict):
+        raise ValueError("invalid reprocess payload")
+    photo_id = str(spec.get("photoId") or "").strip().lower()
+    ext = str(spec.get("ext") or "").strip().lower()
+    if not _PHOTO_ID_RE.match(photo_id) or not _EXT_RE.match(ext):
+        raise ValueError("invalid photoId or ext")
+    try:
+        edit_version = max(0, int(spec.get("editVersion") or 0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid editVersion") from exc
+    return _process_one(
+        f"{ORIGINALS_PREFIX}{photo_id}.{ext}",
+        edits_override=spec.get("edits"),
+        has_edits_override=True,
+        edit_version_override=edit_version,
+        is_reprocess=True,
+    )
 
 
 def _labels_for_thumb(key: str) -> dict:
@@ -367,6 +438,8 @@ def _labels_for_thumb(key: str) -> dict:
 def handler(event: dict, _context) -> dict:
     if "detectLabels" in event:
         return _labels_for_thumb(event["detectLabels"])
+    if "reprocess" in event:
+        return _reprocess_photo(event["reprocess"])
     records = event.get("Records") or []
     processed = 0
     failures: list[str] = []
