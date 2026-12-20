@@ -57,7 +57,7 @@ Terraform; the site and API deploy from this repo.
 | `lambda/processor/` | Python 3.14 Lambda (Pillow, AWS Rekognition) that resizes uploads, extracts EXIF GPS, suggests AI tags, and marks photos ready. |
 | `site/` | Static front-end deployed to the site bucket. |
 | `docs/` | Comprehensive setup guides, including [DEPLOYMENT_GUIDE.md](docs/DEPLOYMENT_GUIDE.md). |
-| `.github/workflows/` | OIDC-based deployment (`deploy.yml`), Terraform plan/apply (`terraform.yml`), and unified CI (`ci.yml`). |
+| `.github/workflows/` | OIDC-based deployment (`deploy.yml`) and unified CI (`ci.yml`). |
 
 
 ## Data model
@@ -100,9 +100,10 @@ Ways to add photos:
 
 ### From the website (recommended)
 
-1. Click **Sign in** in the top-right and authenticate via the Cognito hosted
-   UI. Sign-up is disabled — accounts are created by an administrator (you).
-   Create the first user once, after `terraform apply`:
+1. Open `/admin/` (linked as **Admin Portal** in the menu and footer), click
+   **Sign in**, and authenticate via the Cognito hosted UI. Sign-up is disabled
+   — accounts are created by an administrator (you). Create the first user
+   once, after `terraform apply`:
 
    ```bash
    POOL_ID=$(terraform -chdir=terraform output -raw cognito_user_pool_id)
@@ -115,16 +116,17 @@ Ways to add photos:
    Cognito emails a temporary password; you'll be asked to change it on first
    login.
 
-2. On the **Tags** page (or any tag / collection page), click **＋ Upload
-   photos**. Pick image files, add tags via the chips input, optionally assign
-   a collection, a description (`#hashtags` in it become searchable tags) and
-   a location. The browser hashes each file (SHA-256) and sends it directly to
-   S3 via a presigned POST; the processor Lambda then produces a max-2048px
-   display image and a max-400px thumbnail. The original is kept untouched.
+2. In the **Upload Photos** section of `/admin/`, optionally set shared tags, a
+   collection, a description (`#hashtags` in it become searchable tags), and a
+   location, then drop image files onto the dropzone or pick them from disk.
+   The browser hashes each file (SHA-256) and sends it directly to S3 via a
+   presigned POST; the processor Lambda then produces a max-2048px display
+   image and a max-400px thumbnail. The original is kept untouched.
 
-3. On any photo grid, admins can select photos and paint tags on/off with the
-   tag bar, edit metadata per photo (✏️), or delete a photo (🗑 — original +
-   display + thumb + catalog item together).
+3. In the `/admin/` photo grid, select photos to paint tags on/off, assign a
+   collection, or set a shared location from the sticky tag bar; edit metadata
+   per photo (including AI tag suggestions and on-demand **Tag with AI**); or
+   delete a photo (original + display + thumb + catalog item together).
 
 ### From an Instagram export
 
@@ -152,9 +154,9 @@ Ways to add photos:
 Only the post HTML and post media inside the zips are ever opened (the zip's
 file list is read to find them); messages,
 likes, saved items, stories, reels and profile files are ignored. Photos added
-by the old local `ig-upload.js` hack are not linked to media ids, so a first
-import of the same post creates a second photo; delete the old ones first if
-that matters.
+by the old local `ig-upload.js` hack can be linked to their Instagram media ids
+before importing by running `scripts/link-ig-media.py` (unambiguous filename
+matches only), preventing duplicate imports.
 
 There is no supported CLI upload path: photos are keyed by content hash and
 their metadata lives in DynamoDB, so objects dropped straight into the bucket
