@@ -111,10 +111,13 @@ Run: `python3 tests/test_api_admin.py ReplaceMergeTest -v` → `OK`
   - 200 → `_photo_public(new)`
   - 400 `{"error": "invalid photo id"}` / `{"error": "same photo"}`
   - 404 `{"error": "photo not found"}`
-  - 409 `{"error": "not ready", "retry": true}` when the new item exists with `ready` false, or does not exist yet
+  - 409 `{"error": "not ready", "retry": true}` when the new item exists with `ready` false, or does not exist yet (also when it vanishes before the merge write)
+  - 409 `{"error": "processing failed: <processingError>"}` (no `retry`) when the new item carries `processingError`; nothing written
   - 409 `{"error": "instagram link conflict"}` / `{"error": "instagram ledger changed"}`
 
-Order of writes: (1) `update_item` on the new item with the merge result (skip when empty); (2) for each COLLECTION with `coverPhotoId == oldId`, `update_item SET coverPhotoId = :new`; (3) if old has `igMediaId`, `update_item` on `IGMEDIA/<igMediaId>` `SET photoId = :new` with `ConditionExpression="attribute_not_exists(photoId) OR photoId IN (:old, :new)"` — on `_conditional_failed` return 409 "instagram ledger changed" without deleting; (4) `_delete_photo(oldId)`; (5) return the new item (re-read).
+Pre-check before any write: when old has `igMediaId`, read `IGMEDIA/<igMediaId>`; refuse with 409 "instagram ledger changed" unless the row is absent or (`state == "imported"` and `photoId` in (old, new)) — the dev server's rule. The conditional ledger update in step (3) stays as the race guard.
+
+Order of writes: (1) `update_item` on the new item with the merge result (skip when empty), `ConditionExpression="attribute_exists(sk)"` — on `_conditional_failed` return 409 `{"error": "not ready", "retry": true}`; (2) for each COLLECTION with `coverPhotoId == oldId`, `update_item SET coverPhotoId = :new`; (3) if old has `igMediaId`, `update_item` on `IGMEDIA/<igMediaId>` `SET #s = :imported, photoId = :new, updatedAt = :now` with `ConditionExpression="attribute_not_exists(sk) OR (#s = :imported AND photoId IN (:old, :new))"` — on `_conditional_failed` return 409 "instagram ledger changed" without deleting; (4) `_delete_photo(oldId)`; (5) return the new item (re-read).
 
 - [ ] **Step 1: Write the failing tests**
 
