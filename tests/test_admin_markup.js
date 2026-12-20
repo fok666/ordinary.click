@@ -1055,3 +1055,38 @@ test("bulk-location-markup #4: the dialog holds no pictographic characters beyon
   // THEN they are exactly the search and map-pin buttons
   assert.deepEqual(found.sort(), ["🔍", "📍"].sort());
 });
+
+test("photo-preview-markup: index.html has #meta-preview and #photo-preview-modal stacked after #meta-modal, and admin.css preserves image aspect ratio", () => {
+  const html = read("index.html");
+  const css = read("admin.css");
+
+  const metaBody = divBody(html, "meta-modal");
+  assert.ok(metaBody, "#meta-modal exists");
+  const metaPreview = openingTag(metaBody, "meta-preview");
+  assert.equal(metaPreview?.name, "button");
+  assert.match(metaPreview.tag, /\shidden(?=[\s>=])/);
+  assert.equal(enclosed(metaBody, "meta-preview", "</button>"), "Preview");
+
+  const previewModal = openingTag(html, "photo-preview-modal");
+  assert.ok(previewModal, "#photo-preview-modal exists");
+  assert.match(previewModal.tag, /\bclass="modal photo-preview-modal"/);
+  assert.match(previewModal.tag, /\brole="dialog"/);
+  assert.match(previewModal.tag, /\baria-modal="true"/);
+  assert.match(previewModal.tag, /\shidden(?=[\s>=])/);
+  assert.ok(
+    openingTag(html, "meta-modal").start < previewModal.start,
+    "#photo-preview-modal comes after #meta-modal so it stacks above the editor",
+  );
+
+  const previewBody = divBody(html, "photo-preview-modal");
+  assert.ok(previewBody, "#photo-preview-modal is closed by a balanced </div>");
+  assert.equal(openingTag(previewBody, "photo-preview-close")?.name, "button");
+  assert.equal(openingTag(previewBody, "photo-preview-img")?.name, "img");
+  const caption = openingTag(previewBody, "photo-preview-caption");
+  assert.equal(caption?.name, "p");
+  assert.match(caption.tag, /\shidden(?=[\s>=])/);
+
+  const imgRule = /(^|[\s,}])\.photo-preview-img\s*\{([^}]*)\}/.exec(css);
+  assert.ok(imgRule, ".photo-preview-img rule exists");
+  assert.match(imgRule[2], /object-fit:\s*contain\s*;/);
+});

@@ -186,7 +186,10 @@
   <!-- Edit Photo Metadata Modal -->
   <div id="meta-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="meta-modal-title" hidden>
     <div class="modal-card">
-      <h3 id="meta-modal-title">Edit Photo Metadata</h3>
+      <div class="meta-modal-head">
+        <h3 id="meta-modal-title">Edit Photo Metadata</h3>
+        <button type="button" id="meta-preview" class="ghost sm" hidden>Preview</button>
+      </div>
       <form id="meta-form">
         <div id="meta-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
         <input type="hidden" id="meta-id" />
@@ -237,6 +240,15 @@
           <button type="submit" id="meta-save" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter" title="Save (Ctrl+Enter or ⌘+Enter)">Save Changes</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Photo Preview Modal -->
+  <div id="photo-preview-modal" class="modal photo-preview-modal" role="dialog" aria-modal="true" aria-label="Photo preview" hidden>
+    <div class="photo-preview-shell">
+      <button type="button" id="photo-preview-close" class="photo-preview-close" aria-label="Close preview">×</button>
+      <img id="photo-preview-img" class="photo-preview-img" src="" alt="" />
+      <p id="photo-preview-caption" class="photo-preview-caption" hidden></p>
     </div>
   </div>
 

@@ -92,6 +92,27 @@ const uploadLocationPicker = createLocationPicker({
 const signInButton = () => $("auth-nav").querySelector?.('[data-action="login"]') ?? null;
 const focusAfterClose = (opener) => (isLoggedIn() ? opener : signInButton() ?? opener);
 
+const photoPreviewEl = $("photo-preview-modal");
+const photoPreviewModal = photoPreviewEl
+  ? createModal({
+      el: photoPreviewEl,
+      cancel: $("photo-preview-close"),
+      initialFocus: $("photo-preview-close"),
+      onClose: () => {
+        const img = $("photo-preview-img");
+        if (img) {
+          img.src = "";
+          img.alt = "";
+        }
+        const caption = $("photo-preview-caption");
+        if (caption) {
+          caption.textContent = "";
+          caption.hidden = true;
+        }
+      },
+      focusAfterClose,
+    })
+  : null;
 const uploadModal = createModal({
   el: $("upload-modal"),
   cancel: $("upload-close"),
@@ -156,7 +177,15 @@ const bulkForm = createBulkLocationForm({
   run: (lat, lng) => tagBar.setLocation(lat, lng),
   focusAfterClose,
 });
-const allModals = [uploadModal, metaModal, collectionModal, tagRenameModal, helpModal, bulkForm.modal];
+const allModals = [
+  uploadModal,
+  metaModal,
+  collectionModal,
+  tagRenameModal,
+  helpModal,
+  bulkForm.modal,
+  ...(photoPreviewModal ? [photoPreviewModal] : []),
+];
 const anyModalOpen = () => allModals.some((m) => m.isOpen);
 const batch = createUploadBatch({ list: $("upload-list"), upload: uploadFile });
 const pendingPoller = createPendingPoller({
@@ -249,6 +278,7 @@ function photoCardHtml(p) {
     ? `<span class="ai-pending-badge" title="Pending AI tag suggestions">\u2728 ${p.ai_tags.length}</span>`
     : "";
   const actions = `<div class="photo-actions">
+        ${p.ready ? `<button type="button" class="ghost sm" data-action="preview-photo" data-id="${esc(p.id)}">Preview</button>` : ""}
         <button type="button" class="ghost sm" data-action="edit-photo" data-id="${esc(p.id)}">Edit</button>
         <button type="button" class="danger sm" data-action="delete-photo" data-id="${esc(p.id)}">Delete</button>
       </div>`;
@@ -602,6 +632,7 @@ export async function loadAdminDashboard() {
     pendingPoller.stop();
     if (helpModal.isOpen) helpModal.close();
     if (bulkForm.modal.isOpen) bulkForm.modal.close();
+    if (photoPreviewModal?.isOpen) photoPreviewModal.close();
     clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
@@ -724,8 +755,28 @@ async function retryUploads() {
 }
 
 // ---------------------------------------------------------------------------
-// Photo metadata
+// Photo preview & metadata
 // ---------------------------------------------------------------------------
+function openPhotoPreview(id, opener) {
+  if (!photoPreviewModal) return;
+  const photo = photos.find((p) => p.id === id);
+  if (!photo || !photo.ready) return;
+  const src = photo.url || photo.thumb;
+  if (!src) return;
+  const img = $("photo-preview-img");
+  img.src = src;
+  img.alt = photo.description || photo.filename || photo.id;
+  const caption = $("photo-preview-caption");
+  const parts = [];
+  if (photo.width && photo.height) parts.push(`${photo.width}\u00d7${photo.height}`);
+  if (photo.description) parts.push(photo.description);
+  else if (photo.filename) parts.push(photo.filename);
+  const text = parts.join(" \u00b7 ");
+  caption.textContent = text;
+  caption.hidden = !text;
+  photoPreviewModal.open(opener);
+}
+
 function openMetaModal(id, opener) {
   const photo = photos.find((p) => p.id === id);
   if (!photo) return;
@@ -734,6 +785,8 @@ function openMetaModal(id, opener) {
   editingTags = new Set(photo.categories || []);
   pendingAiTags = [...(photo.ai_tags || [])];
   aiTouched = false;
+  const previewBtn = $("meta-preview");
+  if (previewBtn) previewBtn.hidden = !(photo.ready && (photo.url || photo.thumb));
   $("meta-desc").value = photo.description || "";
   $("meta-lat").value = photo.latitude ?? "";
   $("meta-lng").value = photo.longitude ?? "";
@@ -1672,8 +1725,24 @@ delegate("auth-nav", {
   },
 });
 delegate("photos-grid", {
+  "preview-photo": (d, c) => openPhotoPreview(d.id, c),
   "edit-photo": (d, c) => openMetaModal(d.id, c),
   "delete-photo": (d) => deletePhoto(d.id),
+});
+$("photos-grid").addEventListener("click", (e) => {
+  if (tagBar.hasArmed?.()) return;
+  const img = e.target.closest?.(".photo-card img");
+  if (!img) return;
+  const card = e.target.closest?.(".photo-card");
+  if (card?.dataset?.id) openPhotoPreview(card.dataset.id, img);
+});
+$("meta-preview")?.addEventListener("click", () => {
+  if (editingPhoto) openPhotoPreview(editingPhoto.id, $("meta-preview"));
+});
+photoPreviewEl?.addEventListener("click", (e) => {
+  if (e.target === photoPreviewEl || e.target.classList?.contains("photo-preview-shell")) {
+    photoPreviewModal.close();
+  }
 });
 delegate("collections-list", {
   "edit-collection": (d, c) => openCollectionModal(c, d.id),
