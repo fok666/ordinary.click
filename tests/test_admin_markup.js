@@ -593,6 +593,29 @@ test("admin-ig-import: archive section and modal markup carry the spec ids and a
   assert.ok(openingTag(html, "ig-archive-modal").start < openingTag(html, "meta-modal").start);
 });
 
+test("admin-ig-select-keep #1: .ig-action-buttons holds count, Select new loaded, Clear, then Skip, in order", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN the .ig-action-buttons element is read
+  const m = /<div class="ig-action-buttons">([\s\S]*?)<\/div>/.exec(html);
+  assert.ok(m, ".ig-action-buttons exists");
+  const body = m[1];
+  // THEN the count, the two selection buttons and Skip come in this order
+  const at = (id) => body.search(new RegExp(`\\bid="${id}"`));
+  assert.ok(at("ig-selected-count") >= 0, "#ig-selected-count is inside");
+  assert.ok(at("ig-selected-count") < at("ig-select-new"));
+  assert.ok(at("ig-select-new") < at("ig-clear-selection"));
+  assert.ok(at("ig-clear-selection") < at("ig-skip"));
+  // AND the buttons are exactly the specified elements
+  assert.match(body, /<button type="button" id="ig-select-new" class="ghost sm">Select new loaded<\/button>/);
+  assert.match(body, /<button type="button" id="ig-clear-selection" class="ghost sm">Clear<\/button>/);
+  // AND every ig-* id admin.js looks up is in the markup (the existing collector, extended to the new ids)
+  const js = read("admin.js");
+  const ids = new Set([...js.matchAll(/(?:\$|delegate)\(\s*["'`](ig-[a-z0-9-]+)["'`]\s*[,)]/g)].map((x) => x[1]));
+  for (const id of ["ig-select-new", "ig-clear-selection"]) assert.ok(ids.has(id), `admin.js looks up #${id}`);
+  for (const id of ids) assert.ok(openingTag(html, id), `index.html has id="${id}"`);
+});
+
 test("admin-tag-autocomplete: one datalist backs the upload and edit tag inputs", () => {
   // GIVEN the admin page markup
   const html = read("index.html");

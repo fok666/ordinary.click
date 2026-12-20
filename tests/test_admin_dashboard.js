@@ -342,6 +342,42 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("admin-help-modal", { hidden: true });
   add("admin-help-modal-title");
   add("admin-help-close");
+  // The Instagram archive modal; the status filter lists the six states, as in index.html.
+  add("ig-archive-modal", { hidden: true });
+  for (const id of ["ig-close", "ig-archive-title", "ig-zip-count", "ig-zip-list", "ig-zip-input", "ig-warnings", "ig-browse",
+    "ig-empty", "ig-total", "ig-search", "ig-grid", "ig-more", "ig-import-tags", "ig-import-lat", "ig-import-lng",
+    "ig-selected-count", "ig-select-new", "ig-clear-selection", "ig-skip", "ig-unskip", "ig-import", "ig-reindex",
+    "ig-delete-archive"]) add(id);
+  add("ig-status-filter", {
+    select: true,
+    html: ["all", "new", "imported", "skipped", "removed", "unavailable"].map((v) => `<option value="${v}">${v}</option>`).join(""),
+  });
+  add("ig-import-collection", { select: true });
+  add("ig-reimport-removed").checked = false;
+  add("ig-banner", { hidden: true });
+  // #ig-grid answers querySelectorAll(".photo-card") with one fake card per card in its innerHTML. Cards are
+  // rebuilt when the HTML changes and keep the classList.toggle("selected", on) state a sync records.
+  els["ig-grid"].querySelectorAll = function querySelectorAll(sel) {
+    if (sel !== ".photo-card") return []; // preview slots stay empty, so no /media/<id> request is made
+    if (this._cardsFor !== this._html) {
+      this._cardsFor = this._html;
+      this._cards = [...this._html.matchAll(/<div class="photo-card( selected)?" data-id="([^"]*)" data-index="(\d+)">/g)].map((m) => {
+        const card = {
+          dataset: { id: unescapeHtml(m[2]), index: m[3] },
+          selected: Boolean(m[1]),
+          pressed: null,
+          classList: {
+            toggle(name, on) {
+              if (name === "selected") card.selected = Boolean(on);
+            },
+          },
+          querySelector: (q) => (q === ".photo-select" ? { setAttribute: (n, v) => (card.pressed = v) } : null),
+        };
+        return card;
+      });
+    }
+    return this._cards;
+  };
   return els;
 }
 
@@ -5008,4 +5044,532 @@ test("admin-stamp-stale-tags #2: filter on #X, remove the tile tag while a hasht
   // THEN the card stays in the filtered grid and no empty note shows
   assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
   assert.doesNotMatch(el("photos-grid").innerHTML, /No photos tagged #Nature\./);
+});
+
+// ---------------------------------------------------------------------------
+// admin-ig-select-keep: the selection model wired into the Instagram archive modal
+// ---------------------------------------------------------------------------
+const IG_ID = "0123456789abcdef0123456789abcdef";
+const IG_ID_Y = "fedcba9876543210fedcba9876543210";
+// Spec labels as media ids (cleanPost needs 6 to 25 digits).
+const M = { A: "1000001", B: "1000002", C: "1000003", H: "1000004", I: "1000005", S: "1000006", R: "1000007", E: "1000008",
+  H1: "1000009", H2: "1000010", P1: "1000011", P2: "1000012", P4: "1000013", P5: "1000014" };
+const igMediaId = (n) => String(2000000 + n);
+const igArchiveRow = (id = IG_ID, name = "Instagram 2025") => ({ id, name, zipCount: 1, postCount: 3, indexedAt: 1700000000 });
+const igPost = (mediaId, state = "new", available = true) => ({
+  mediaId, state, available, caption: "", takenAt: null, latitude: null, longitude: null,
+});
+const igPostsOf = (ids) => ids.map((id) => igPost(id));
+const igPageUrl = (status = "all", q = "", offset = 0, id = IG_ID) =>
+  `GET /api/admin/archives/${id}?status=${status}&q=${q}&offset=${offset}&limit=200`;
+const igPage = (posts, { offset = 0, total = posts.length } = {}) =>
+  jsonResponse({ archive: { ...igArchiveRow(), counts: { new: 0, imported: 0, skipped: 0, removed: 0, unavailable: 0 } }, posts, offset, total });
+const igBody = (c) => JSON.parse(c.init.body);
+const igImportCalls = () => calls("POST", `/api/admin/archives/${IG_ID}/import`);
+const igStateCalls = () => calls("POST", `/api/admin/archives/${IG_ID}/state`);
+const igBanner = () => unescapeHtml(el("ig-banner").innerHTML);
+const igCount = () => el("ig-selected-count").textContent;
+const igCards = () => el("ig-grid").querySelectorAll(".photo-card");
+const igSelectedCards = () => igCards().filter((c) => c.selected).map((c) => c.dataset.id);
+const igSorted = (ids) => [...ids].sort();
+
+// Boots signed in with archive X (and Y when asked) listed, then opens X through its [data-action=ig-open] control.
+async function openIg(pageRoutes, extra = {}, { withY = false } = {}) {
+  const archives = withY ? [igArchiveRow(), igArchiveRow(IG_ID_Y, "Instagram 2024")] : [igArchiveRow()];
+  await bootSignedIn(makeServer(), { "GET /api/admin/archives": () => jsonResponse({ archives }), ...pageRoutes, ...extra });
+  await openIgArchive(IG_ID);
+}
+
+async function openIgArchive(id) {
+  el("ig-section").dispatch("click", { target: mustFind(el("ig-archives-list").innerHTML, "ig-open", id) });
+  await settle();
+}
+
+// A click target inside the card's .photo-select, as the grid delegate resolves it.
+function igCardTarget(mediaId) {
+  const card = igCards().find((c) => c.dataset.id === mediaId);
+  assert.ok(card, `a card for media ${mediaId} is rendered`);
+  const cardEl = { dataset: { id: card.dataset.id, index: card.dataset.index } };
+  return { closest: (sel) => (sel === ".photo-select" ? { closest: (s) => (s === ".photo-card" ? cardEl : null) } : null) };
+}
+
+function igClickCard(mediaId, { shiftKey = false } = {}) {
+  el("ig-grid").dispatch("click", { target: igCardTarget(mediaId), shiftKey });
+}
+
+async function igSetFilter(status) {
+  el("ig-status-filter").value = status;
+  el("ig-status-filter").dispatch("change");
+  await settle();
+}
+
+const igClickImport = async () => {
+  el("ig-archive-modal").dispatch("click", { target: controlFromTag("button", { "data-action": "ig-import" }) });
+  await settle();
+};
+
+async function igClick(id) {
+  el(id).dispatch("click");
+  await settle();
+}
+
+// An import route that answers every requested id with status(id) -> {status, reason?}.
+const igImportRoute = (status = () => ({ status: "imported" })) => ({
+  [`POST /api/admin/archives/${IG_ID}/import`]: (init) =>
+    jsonResponse({ results: JSON.parse(init.body).mediaIds.map((mediaId) => ({ mediaId, ...status(mediaId) })) }),
+});
+
+const igStateRoute = (answer) => ({
+  [`POST /api/admin/archives/${IG_ID}/state`]: (init) => answer(JSON.parse(init.body)),
+});
+
+test("admin-ig-select-keep #2: Select new loaded selects only the new, available post, sends nothing and shows no banner", async () => {
+  // GIVEN archive X open with A (new, available), B (new, unavailable), C (skipped, available) and nothing selected
+  await openIg({ [igPageUrl()]: () => igPage([igPost(M.A), igPost(M.B, "new", false), igPost(M.C, "skipped")]) });
+  const before = env.calls.length;
+  // WHEN the owner clicks #ig-select-new
+  el("ig-select-new").dispatch("click");
+  await settle();
+  // THEN one post is selected: A
+  assert.equal(igCount(), "1 selected");
+  assert.deepEqual(igSelectedCards(), [M.A]);
+  // AND no request was sent and the banner stays hidden
+  assert.equal(env.calls.length, before);
+  assert.equal(el("ig-banner").hidden, true);
+});
+
+test("admin-ig-select-keep #3: Select new loaded keeps a selected skipped post and adds the new one", async () => {
+  // GIVEN the same loaded posts with C selected by a click on its .photo-select
+  await openIg({ [igPageUrl()]: () => igPage([igPost(M.A), igPost(M.B, "new", false), igPost(M.C, "skipped")]) });
+  igClickCard(M.C);
+  assert.equal(igCount(), "1 selected");
+  // WHEN the owner clicks #ig-select-new
+  el("ig-select-new").dispatch("click");
+  // THEN C and A are selected
+  assert.equal(igCount(), "2 selected");
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted([M.A, M.C]));
+});
+
+test("admin-ig-select-keep #4: Clear empties the selection including hidden posts, then shift-click is a plain toggle", async () => {
+  // GIVEN A, B, C, H loaded under All with A and H selected, then filter New reloading A, B and C
+  await openIg({
+    [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B, M.C, M.H])),
+    [igPageUrl("new")]: () => igPage(igPostsOf([M.A, M.B, M.C])),
+  });
+  igClickCard(M.A);
+  igClickCard(M.H);
+  await igSetFilter("new");
+  assert.equal(igCount(), "2 selected (1 shown)");
+  // WHEN the owner clicks #ig-clear-selection
+  el("ig-clear-selection").dispatch("click");
+  // THEN nothing is selected
+  assert.equal(igCount(), "0 selected");
+  assert.deepEqual(igSelectedCards(), []);
+  // AND a shift-click on C selects only C (the anchor was forgotten)
+  igClickCard(M.C, { shiftKey: true });
+  assert.equal(igCount(), "1 selected");
+  assert.deepEqual(igSelectedCards(), [M.C]);
+});
+
+test("admin-ig-select-keep #5: the selection survives a filter change; hidden ids count as not shown", async () => {
+  // GIVEN A and B selected under All
+  await openIg({
+    [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B, M.C])),
+    [igPageUrl("skipped")]: () => igPage([igPost(M.C, "skipped")]),
+  });
+  igClickCard(M.A);
+  igClickCard(M.B);
+  // WHEN the filter becomes skipped and the reload has neither
+  await igSetFilter("skipped");
+  // THEN both stay selected, none shown
+  assert.equal(igCount(), "2 selected (0 shown)");
+  // AND back under All the rendered cards of A and B carry the selection
+  await igSetFilter("all");
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted([M.A, M.B]));
+  assert.equal(igCount(), "2 selected");
+});
+
+test("admin-ig-select-keep #6: the selection survives a debounced search reload", async () => {
+  // GIVEN A selected
+  await openIg({
+    [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B])),
+    [igPageUrl("all", "alps")]: () => igPage(igPostsOf([M.B])),
+  });
+  igClickCard(M.A);
+  // WHEN "alps" is typed and the debounced reload returns a page without A
+  el("ig-search").value = "alps";
+  el("ig-search").dispatch("input");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 400));
+  await settle();
+  assert.equal(calls("GET", igPageUrl("all", "alps").slice(4)).length, 1);
+  // THEN A stays selected, hidden
+  assert.equal(igCount(), "1 selected (0 shown)");
+});
+
+test("admin-ig-select-keep #7: the selection survives Load more and the re-index reload", async () => {
+  // GIVEN A selected on the first page of a 201-post archive
+  const first = Array.from({ length: 200 }, (_, i) => igPost(i === 0 ? M.A : igMediaId(i)));
+  await openIg({
+    [igPageUrl()]: () => igPage(first, { total: 201 }),
+    [igPageUrl("all", "", 200)]: () => igPage([igPost(igMediaId(500))], { offset: 200, total: 201 }),
+    [`POST /api/admin/archives/${IG_ID}/index`]: () => jsonResponse({ postCount: 201 }),
+  });
+  igClickCard(M.A);
+  // WHEN Load more appends the second page
+  await igClick("ig-more");
+  assert.equal(igCards().length, 201);
+  // THEN A is still selected
+  assert.deepEqual(igSelectedCards(), [M.A]);
+  assert.equal(igCount(), "1 selected");
+  // WHEN the owner re-indexes and the reload returns A
+  el("ig-archive-modal").dispatch("click", { target: controlFromTag("button", { "data-action": "ig-reindex" }) });
+  await settle();
+  assert.equal(calls("POST", `/api/admin/archives/${IG_ID}/index`).length, 1);
+  // THEN A is still selected
+  assert.deepEqual(igSelectedCards(), [M.A]);
+  assert.equal(igCount(), "1 selected");
+});
+
+test("admin-ig-select-keep #8: import sends the hidden id too, in selection order, and names it in the banner", async () => {
+  // GIVEN A then H selected under All, then filter New reloading A only
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf([M.A, M.H])), [igPageUrl("new")]: () => igPage(igPostsOf([M.A])) },
+    igImportRoute(),
+  );
+  igClickCard(M.A);
+  igClickCard(M.H);
+  await igSetFilter("new");
+  // WHEN the owner clicks Import
+  await igClickImport();
+  // THEN exactly one request carries both ids in the unchanged body shape
+  assert.equal(igImportCalls().length, 1);
+  assert.deepEqual(igBody(igImportCalls()[0]), { tags: [], force: false, mediaIds: [M.A, M.H] });
+  // AND the banner names the hidden id
+  assert.equal(igBanner(), "Included 1 not shown. 2 imported.");
+});
+
+test("admin-ig-select-keep #9: import with everything loaded has no 'not shown' prefix", async () => {
+  // GIVEN A and B selected, both loaded
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B])) }, igImportRoute());
+  igClickCard(M.A);
+  igClickCard(M.B);
+  // WHEN the owner clicks Import
+  await igClickImport();
+  // THEN the banner is the plain summary
+  assert.equal(igBanner(), "2 imported.");
+  assert.doesNotMatch(igBanner(), /not shown/);
+});
+
+test("admin-ig-select-keep #10: Import, Skip and Unskip with an empty selection send nothing", async () => {
+  // GIVEN an open archive with posts and an empty selection
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B])) }, { ...igImportRoute(), ...igStateRoute(() => jsonResponse({ updated: [], refused: [] })) });
+  // WHEN Import, Skip and Unskip are clicked in turn
+  await igClickImport();
+  assert.equal(igBanner(), "Select posts to import first.");
+  await igClick("ig-skip");
+  assert.equal(igBanner(), "Select posts first.");
+  await igClick("ig-unskip");
+  assert.equal(igBanner(), "Select posts first.");
+  // THEN no import or state request was sent
+  assert.equal(igImportCalls().length, 0);
+  assert.equal(igStateCalls().length, 0);
+});
+
+test("admin-ig-select-keep #11: 23 selected posts import in chunks of 10, 10 and 3 in loaded order", async () => {
+  // GIVEN 23 loaded new, available posts all selected with Select new loaded
+  const ids = Array.from({ length: 23 }, (_, i) => igMediaId(i));
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf(ids)) }, igImportRoute());
+  el("ig-select-new").dispatch("click");
+  assert.equal(igCount(), "23 selected");
+  // WHEN the owner clicks Import
+  await igClickImport();
+  // THEN three requests carry 10, 10 and 3 ids in the loaded order
+  const bodies = igImportCalls().map(igBody);
+  assert.deepEqual(bodies.map((b) => b.mediaIds.length), [10, 10, 3]);
+  assert.deepEqual(bodies.flatMap((b) => b.mediaIds), ids);
+  for (const b of bodies) assert.deepEqual(Object.keys(b), ["tags", "force", "mediaIds"]);
+  assert.deepEqual(bodies.map((b) => ({ tags: b.tags, force: b.force })), Array(3).fill({ tags: [], force: false }));
+});
+
+test("admin-ig-select-keep #12: Skip sends the hidden id, drops only the updated one, and keeps the refused hidden id", async () => {
+  // GIVEN A then I selected under All, then filter skipped returning A only
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf([M.A, M.I])), [igPageUrl("skipped")]: () => igPage(igPostsOf([M.A])) },
+    igStateRoute(() => jsonResponse({ updated: [M.A], refused: [{ mediaId: M.I, reason: "already imported" }] })),
+  );
+  igClickCard(M.A);
+  igClickCard(M.I);
+  await igSetFilter("skipped");
+  // WHEN the owner clicks Skip
+  await igClick("ig-skip");
+  // THEN one state request carries both ids
+  assert.equal(igStateCalls().length, 1);
+  assert.deepEqual(igBody(igStateCalls()[0]), { mediaIds: [M.A, M.I], state: "skipped" });
+  // AND the banner names the hidden id
+  assert.equal(igBanner(), "Included 1 not shown. 1 updated · 1 refused (already imported).");
+  // AND after the reload only the refused, hidden id is still selected
+  assert.equal(igCount(), "1 selected (0 shown)");
+  assert.ok(!igSelectedCards().includes(M.A));
+});
+
+test("admin-ig-select-keep #13: after an import only imported and already leave the selection", async () => {
+  // GIVEN A, B, S, R and E selected and loaded; E answers 'deadline' twice
+  const status = {
+    [M.A]: { status: "imported" },
+    [M.B]: { status: "already" },
+    [M.S]: { status: "skipped" },
+    [M.R]: { status: "removed" },
+    [M.E]: { status: "error", reason: "deadline" },
+  };
+  const ids = [M.A, M.B, M.S, M.R, M.E];
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf(ids)) }, igImportRoute((id) => status[id]));
+  for (const id of ids) igClickCard(id);
+  // WHEN the owner clicks Import
+  await igClickImport();
+  // THEN S, R and E stay selected after the reload
+  assert.equal(igCount(), "3 selected");
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted([M.S, M.R, M.E]));
+});
+
+test("admin-ig-select-keep #14: Unskip names the hidden ids and sends them with the loaded one", async () => {
+  // GIVEN A, H1 and H2 selected under All, H1 and H2 not loaded after filter New
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf([M.A, M.H1, M.H2])), [igPageUrl("new")]: () => igPage(igPostsOf([M.A])) },
+    igStateRoute((b) => jsonResponse({ updated: b.mediaIds, refused: [] })),
+  );
+  for (const id of [M.A, M.H1, M.H2]) igClickCard(id);
+  await igSetFilter("new");
+  // WHEN the owner clicks Unskip
+  await igClick("ig-unskip");
+  // THEN the body and the banner carry all three ids
+  assert.deepEqual(igBody(igStateCalls()[0]), { mediaIds: [M.A, M.H1, M.H2], state: "new" });
+  assert.ok(igBanner().startsWith("Included 2 not shown. "), igBanner());
+  assert.ok(igBanner().endsWith("3 updated."), igBanner());
+});
+
+test("admin-ig-select-keep #15: a stopped import keeps the ids of the failed chunk selected", async () => {
+  // GIVEN 15 loaded posts selected; the first import request imports its 10, the second answers HTTP 400
+  const ids = Array.from({ length: 15 }, (_, i) => igMediaId(i));
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf(ids)) }, {
+    [`POST /api/admin/archives/${IG_ID}/import`]: (init) =>
+      igImportCalls().length === 1
+        ? jsonResponse({ results: JSON.parse(init.body).mediaIds.map((mediaId) => ({ mediaId, status: "imported" })) })
+        : jsonResponse({ error: "bad request" }, 400, "Bad Request"),
+  });
+  el("ig-select-new").dispatch("click");
+  // WHEN the owner clicks Import
+  await igClickImport();
+  // THEN the banner reports the stop and the 10 imported
+  assert.ok(igBanner().startsWith("Import stopped: "), igBanner());
+  assert.match(igBanner(), /10 imported/);
+  // AND exactly the 5 ids of the second request remain selected
+  const second = igBody(igImportCalls()[1]).mediaIds;
+  assert.equal(second.length, 5);
+  assert.equal(igCount(), "5 selected");
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted(second));
+});
+
+test("admin-ig-select-keep #16: a stopped Skip keeps the ids of the failed chunk selected", async () => {
+  // GIVEN 12 loaded posts selected; the first state request updates its 10, the second answers HTTP 500
+  const ids = Array.from({ length: 12 }, (_, i) => igMediaId(i));
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf(ids)) }, igStateRoute((b) =>
+    igStateCalls().length === 1 ? jsonResponse({ updated: b.mediaIds, refused: [] }) : jsonResponse({ error: "boom" }, 500, "Server Error")));
+  el("ig-select-new").dispatch("click");
+  // WHEN the owner clicks Skip
+  await igClick("ig-skip");
+  // THEN two requests of 10 and 2 ids were sent and the banner reports the stop
+  assert.deepEqual(igStateCalls().map((c) => igBody(c).mediaIds.length), [10, 2]);
+  assert.ok(igBanner().startsWith("Update stopped: "), igBanner());
+  // AND the 2 ids of the failed request remain selected
+  const second = igBody(igStateCalls()[1]).mediaIds;
+  assert.equal(igCount(), "2 selected");
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted(second));
+});
+
+test("admin-ig-select-keep #17: shift-click ranges by the anchor's new position; a vanished anchor makes it a plain toggle", async () => {
+  // GIVEN five posts under All, A clicked (the anchor), then filter new listing [P1, P2, A, P4, P5]
+  const all = [M.P1, M.P2, M.A, M.P4, M.P5];
+  const routes = (listed) => ({
+    [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B, M.C, M.P1, M.P2])),
+    [igPageUrl("new")]: () => igPage(igPostsOf(listed)),
+  });
+  await openIg(routes(all));
+  igClickCard(M.A);
+  await igSetFilter("new");
+  // WHEN the owner shift-clicks the post at position 5
+  igClickCard(M.P5, { shiftKey: true });
+  // THEN positions 3 to 5 are selected
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted([M.A, M.P4, M.P5]));
+  assert.equal(igCount(), "3 selected");
+
+  // GIVEN, in a fresh run, A clicked and the reload no longer listing A
+  await openIg(routes([M.P1, M.P2, M.B, M.P4, M.P5]));
+  igClickCard(M.A);
+  await igSetFilter("new");
+  // WHEN the owner shift-clicks B
+  igClickCard(M.B, { shiftKey: true });
+  // THEN only B is added
+  assert.equal(igCount(), "2 selected (1 shown)");
+  assert.deepEqual(igSelectedCards(), [M.B]);
+});
+
+test("admin-ig-select-keep #18: closing the modal empties the selection", async () => {
+  // GIVEN 5 posts selected in X
+  const ids = Array.from({ length: 5 }, (_, i) => igMediaId(i));
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf(ids)) });
+  el("ig-select-new").dispatch("click");
+  assert.equal(igCount(), "5 selected");
+  // WHEN the owner closes the modal and opens X again
+  await igClick("ig-close");
+  await openIgArchive(IG_ID);
+  // THEN nothing is selected
+  assert.equal(igCount(), "0 selected");
+  assert.deepEqual(igSelectedCards(), []);
+});
+
+test("admin-ig-select-keep #18: opening another archive empties the selection", async () => {
+  // GIVEN 5 posts selected in X and a second archive Y listed
+  const ids = Array.from({ length: 5 }, (_, i) => igMediaId(i));
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf(ids)), [igPageUrl("all", "", 0, IG_ID_Y)]: () => igPage(igPostsOf(ids)) },
+    {},
+    { withY: true },
+  );
+  el("ig-select-new").dispatch("click");
+  assert.equal(igCount(), "5 selected");
+  // WHEN the owner opens Y
+  await openIgArchive(IG_ID_Y);
+  // THEN nothing is selected
+  assert.equal(igCount(), "0 selected");
+  assert.deepEqual(igSelectedCards(), []);
+});
+
+test("admin-ig-select-keep #8: a stopped import with a hidden id still names it in the banner", async () => {
+  // GIVEN A then H selected under All, then filter New reloading A only; the import answers HTTP 400
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf([M.A, M.H])), [igPageUrl("new")]: () => igPage(igPostsOf([M.A])) },
+    { [`POST /api/admin/archives/${IG_ID}/import`]: () => jsonResponse({ error: "bad request" }, 400, "Bad Request") },
+  );
+  igClickCard(M.A);
+  igClickCard(M.H);
+  await igSetFilter("new");
+  // WHEN the owner clicks Import
+  await igClickImport();
+  // THEN the stop banner carries the hidden-id prefix, and both ids stay selected
+  assert.ok(igBanner().startsWith("Included 1 not shown. Import stopped: "), igBanner());
+  assert.equal(igCount(), "2 selected (1 shown)");
+});
+
+test("admin-ig-select-keep #8: an import that stops after the first chunk still names the hidden id", async () => {
+  // GIVEN 11 selected ids, the last one hidden; the first request imports its 10, the second answers HTTP 400
+  const ids = Array.from({ length: 10 }, (_, i) => igMediaId(i));
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf([...ids, M.H])), [igPageUrl("new")]: () => igPage(igPostsOf(ids)) },
+    {
+      [`POST /api/admin/archives/${IG_ID}/import`]: (init) =>
+        igImportCalls().length === 1
+          ? jsonResponse({ results: JSON.parse(init.body).mediaIds.map((mediaId) => ({ mediaId, status: "imported" })) })
+          : jsonResponse({ error: "bad request" }, 400, "Bad Request"),
+    },
+  );
+  for (const id of [...ids, M.H]) igClickCard(id);
+  await igSetFilter("new");
+  // WHEN the owner clicks Import
+  await igClickImport();
+  // THEN the partial banner carries the prefix before the stop text and the 10 imported
+  assert.ok(igBanner().startsWith("Included 1 not shown. Import stopped: "), igBanner());
+  assert.match(igBanner(), /10 imported/);
+});
+
+test("admin-ig-select-keep #12: a stopped Skip with a hidden id still names it in the banner", async () => {
+  // GIVEN A then H selected under All, then filter skipped reloading A only; the state route answers HTTP 500
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf([M.A, M.H])), [igPageUrl("skipped")]: () => igPage(igPostsOf([M.A])) },
+    igStateRoute(() => jsonResponse({ error: "boom" }, 500, "Server Error")),
+  );
+  igClickCard(M.A);
+  igClickCard(M.H);
+  await igSetFilter("skipped");
+  // WHEN the owner clicks Skip
+  await igClick("ig-skip");
+  // THEN the stop banner carries the hidden-id prefix
+  assert.ok(igBanner().startsWith("Included 1 not shown. Update stopped: "), igBanner());
+  assert.equal(igCount(), "2 selected (1 shown)");
+});
+
+test("admin-ig-select-keep #5: the selection survives a failed reload and a 409 reload", async () => {
+  // GIVEN A and B selected under All
+  await openIg({
+    [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B, M.C])),
+    [igPageUrl("skipped")]: () => jsonResponse({ error: "boom" }, 500, "Server Error"),
+    [igPageUrl("removed")]: () => jsonResponse({ error: "not indexed" }, 409, "Conflict"),
+    [igPageUrl("new")]: () => igPage(igPostsOf([M.A, M.B])),
+  });
+  igClickCard(M.A);
+  igClickCard(M.B);
+  // WHEN a reload fails with HTTP 500
+  await igSetFilter("skipped");
+  // THEN the banner reports it and the selection and the cards stay as they were
+  assert.ok(igBanner().startsWith("Failed to load posts: "), igBanner());
+  assert.equal(igCount(), "2 selected");
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted([M.A, M.B]));
+  // WHEN a reload answers 409 (not indexed)
+  await igSetFilter("removed");
+  // THEN the browse section is hidden (the count sits inside it) and the empty note shows
+  assert.equal(el("ig-browse").hidden, true);
+  assert.equal(el("ig-empty").hidden, false);
+  // AND the selection was kept: a later successful reload shows both ids selected again
+  await igSetFilter("new");
+  assert.equal(igCount(), "2 selected");
+  assert.deepEqual(igSorted(igSelectedCards()), igSorted([M.A, M.B]));
+});
+
+// Routes for one zip upload: presign, the S3 post and the complete call.
+const IG_ZIP_ID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const igZipRoutes = ({ duplicate = false } = {}) => ({
+  [`POST /api/admin/archives/${IG_ID}/zips`]: () =>
+    jsonResponse(duplicate ? { duplicate: true } : { zipId: IG_ZIP_ID, url: S3_URL, fields: { key: "k" } }),
+  [`POST ${S3_URL}`]: () => noContent(),
+  [`POST /api/admin/archives/${IG_ID}/zips/${IG_ZIP_ID}/complete`]: () => jsonResponse({}),
+  [`POST /api/admin/archives/${IG_ID}/index`]: () => jsonResponse({ postCount: 2 }),
+});
+
+async function igPickZip() {
+  const input = el("ig-zip-input");
+  input.files = [new File(["z"], "export.zip", { type: "application/zip" })];
+  input.dispatch("change");
+  await settle();
+}
+
+test("admin-ig-select-keep #7: the selection survives the re-index reload after a zip upload", async () => {
+  // GIVEN A and H selected; the reload after the upload no longer lists H
+  let listed = [M.A, M.H];
+  await openIg({ [igPageUrl()]: () => igPage(igPostsOf(listed)) }, igZipRoutes());
+  igClickCard(M.A);
+  igClickCard(M.H);
+  listed = [M.A, M.B];
+  // WHEN the owner picks a zip and the upload, the re-index and the reload finish
+  await igPickZip();
+  assert.equal(calls("POST", `/api/admin/archives/${IG_ID}/zips/${IG_ZIP_ID}/complete`).length, 1);
+  assert.equal(calls("POST", `/api/admin/archives/${IG_ID}/index`).length, 1);
+  assert.equal(calls("GET", igPageUrl().slice(4)).length, 2);
+  // THEN both stay selected: A on its card, H hidden
+  assert.deepEqual(igSelectedCards(), [M.A]);
+  assert.equal(igCount(), "2 selected (1 shown)");
+});
+
+test("admin-ig-select-keep #7: the selection survives the plain reload after a duplicate zip", async () => {
+  // GIVEN A selected; the server reports the zip as a duplicate, so no re-index follows
+  await openIg(
+    { [igPageUrl()]: () => igPage(igPostsOf([M.A, M.B])), "GET /api/admin/archives": () => jsonResponse({ archives: [igArchiveRow()] }) },
+    igZipRoutes({ duplicate: true }),
+  );
+  igClickCard(M.A);
+  // WHEN the owner picks the zip and the reload finishes
+  await igPickZip();
+  assert.equal(calls("POST", `/api/admin/archives/${IG_ID}/index`).length, 0);
+  assert.equal(calls("GET", igPageUrl().slice(4)).length, 2);
+  // THEN A is still selected
+  assert.deepEqual(igSelectedCards(), [M.A]);
+  assert.equal(igCount(), "1 selected");
 });

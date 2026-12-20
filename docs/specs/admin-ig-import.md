@@ -306,7 +306,7 @@ Deleting a photo in the gallery needs no hook: its ledger item becomes `removed`
   - Zips: file input `#ig-zip-input` (`multiple`, `accept=".zip"`), progress list `#ig-zip-list`, a count of recorded zips, and `#ig-reindex` (`data-action="ig-reindex"`).
   - Warning line `#ig-warnings` (shows `unresolved`, index `warnings` and the 503 reason when a write was refused).
   - Filters: `#ig-status-filter` (options listed in the route table), `#ig-search` text input.
-  - Grid `#ig-grid` of `.photo-card` elements: `.photo-select` checkbox, preview image, caption (escaped), date, coordinates, and a state badge. Selection uses `createSelection` (shift-click range).
+  - Grid `#ig-grid` of `.photo-card` elements: `.photo-select` checkbox, preview image, caption (escaped), date, coordinates, and a state badge. Selection (shift-click range, bulk select, Clear, kept across reloads): see [admin-ig-select-and-keep.md](admin-ig-select-and-keep.md).
   - Action bar: `#ig-import-tags` (comma-separated text, via `parseTagInput`), `#ig-import-collection` (select, filled from `GET /api/catalog`), `#ig-import-lat` and `#ig-import-lng` (plain number inputs, via `parseCoordinatePair`), `#ig-reimport-removed` checkbox (sends `force: true`), and buttons `#ig-import` (`data-action="ig-import"`), `#ig-skip`, `#ig-unskip`.
   - `#ig-more` button loads the next page (`offset += 200`).
   - Result banner `#ig-banner` (`showBanner`) after each action, using `summarizeResults`.

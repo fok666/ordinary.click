@@ -45,6 +45,9 @@ import {
   runImport,
   zipNeedsReupload,
   createPendingZips,
+  createIgSelection,
+  importDoneIds,
+  hiddenPrefix,
 } from "./ig-archive.js";
 
 const $ = (id) => document.getElementById(id);
@@ -989,7 +992,7 @@ let igModal = null; // created on first open, so pages without the archive modal
 let igArchives = [];
 let igArchive = null; // the archive open in #ig-archive-modal
 let igIndexed = false;
-let igPosts = []; // cleaned posts of the loaded pages, shaped for createSelection ({id, ready})
+let igPosts = []; // cleaned posts of the loaded pages, shaped for card rendering ({id, ready})
 let igTotal = 0;
 let igNextOffset = 0;
 let igCounts = null;
@@ -1002,7 +1005,7 @@ let igObserver = null;
 let igPreviewQueue = [];
 const igPreviewsLoading = new Set(); // `${igGen}:${mediaId}` of requests in flight
 const igPreviews = new Map(); // mediaId -> {src} | {note} (final notes only), see rememberPreview
-const igSelection = createSelection();
+const igSelection = createIgSelection();
 const igPendingZips = createPendingZips(localStorage); // uploaded zips awaiting `complete`, survive expiry
 
 // Error text from the route's {error} body when present.
@@ -1099,6 +1102,14 @@ function ensureIgModal() {
       if (row?.state === "fail" && row.file instanceof Blob) igRunZipRows([row]);
     },
   });
+  $("ig-select-new").addEventListener("click", () => {
+    igSelection.selectNew(igPosts);
+    syncIgSelection();
+  });
+  $("ig-clear-selection").addEventListener("click", () => {
+    igSelection.clear();
+    syncIgSelection();
+  });
   $("ig-skip").addEventListener("click", () => igSetState("skipped", $("ig-skip")));
   $("ig-unskip").addEventListener("click", () => igSetState("new", $("ig-unskip")));
   $("ig-zip-input").addEventListener("change", () => {
@@ -1175,7 +1186,6 @@ async function loadArchivePage(reset) {
       .map(cleanPost)
       .filter(Boolean)
       .map((p) => ({ ...p, id: p.mediaId, ready: true }));
-    if (reset) igSelection.clear();
     igPosts = reset ? page : igPosts.concat(page);
     const offset = Number.isInteger(r?.offset) ? r.offset : 0;
     igNextOffset = offset + PAGE_SIZE;
@@ -1284,8 +1294,7 @@ function syncIgSelection() {
     card.classList.toggle("selected", sel);
     card.querySelector(".photo-select")?.setAttribute("aria-pressed", String(sel));
   }
-  const n = igSelection.selected(igPosts).length;
-  $("ig-selected-count").textContent = `${n} selected`;
+  $("ig-selected-count").textContent = igSelection.countText(igPosts);
 }
 
 // Previews load for visible cards only, at most IG_MAX_PREVIEWS requests in flight.
@@ -1344,8 +1353,6 @@ function pumpPreviews() {
       });
   }
 }
-
-const igSelectedIds = () => igSelection.selected(igPosts).map((p) => p.mediaId);
 
 async function igUploadZips(files) {
   if (!igArchive || !requireSession()) return;
@@ -1469,11 +1476,12 @@ async function igReindex(control) {
 async function igImport(control) {
   if (!igArchive || igModal.busy) return;
   clearBanner($("ig-banner"));
-  const ids = igSelectedIds();
+  const ids = igSelection.ids();
   if (!ids.length) {
     showBanner($("ig-banner"), "Select posts to import first.");
     return;
   }
+  const hidden = igSelection.hiddenCount(igPosts);
   const latEl = $("ig-import-lat");
   const lngEl = $("ig-import-lng");
   const coords = latEl.validity?.badInput || lngEl.validity?.badInput
@@ -1498,7 +1506,8 @@ async function igImport(control) {
     return;
   }
   const summary = summarizeResults(results).text;
-  showBanner($("ig-banner"), r.ok ? summary : `Import stopped: ${apiError(r.error)}. ${results.length ? summary : ""}`);
+  showBanner($("ig-banner"), hiddenPrefix(hidden) + (r.ok ? summary : `Import stopped: ${apiError(r.error)}. ${results.length ? summary : ""}`));
+  igSelection.drop(importDoneIds(results));
   await loadAdminDashboard();
   await loadArchivePage(true);
 }
@@ -1506,11 +1515,12 @@ async function igImport(control) {
 async function igSetState(state, control) {
   if (!igArchive || igModal.busy) return;
   clearBanner($("ig-banner"));
-  const ids = igSelectedIds();
+  const ids = igSelection.ids();
   if (!ids.length) {
     showBanner($("ig-banner"), "Select posts first.");
     return;
   }
+  const hidden = igSelection.hiddenCount(igPosts);
   const updated = [];
   const refused = [];
   const r = await runBusy(
@@ -1530,7 +1540,8 @@ async function igSetState(state, control) {
     return;
   }
   const summary = summarizeState({ updated, refused });
-  showBanner($("ig-banner"), r.ok ? summary : `Update stopped: ${apiError(r.error)}. ${summary}`);
+  showBanner($("ig-banner"), hiddenPrefix(hidden) + (r.ok ? summary : `Update stopped: ${apiError(r.error)}. ${summary}`));
+  igSelection.drop(updated);
   await loadArchivePage(true);
 }
 

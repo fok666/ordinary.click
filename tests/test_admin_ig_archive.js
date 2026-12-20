@@ -22,6 +22,9 @@ import {
   runImport,
   zipNeedsReupload,
   createPendingZips,
+  createIgSelection,
+  importDoneIds,
+  hiddenPrefix,
 } from "../site/admin/ig-archive.js";
 
 const GIB5 = 5368709120;
@@ -304,4 +307,183 @@ test("createPendingZips: uploaded zips survive a new store instance (session exp
   assert.equal(storage.map.size, 0, "empty list removes the key");
   storage.setItem("oc.igPendingZips", "{not json");
   assert.deepEqual(createPendingZips(storage).forArchive(A), []);
+});
+
+// --- createIgSelection: selection kept by media id, independent of the loaded posts ---
+
+const sp = (mediaId, state = "new", available = true) => ({ mediaId, state, available });
+
+test("createIgSelection selectNew: adds loaded posts that are new and available, nothing else", () => {
+  const [A, B, C] = [sp("A"), sp("B", "new", false), sp("C", "skipped")];
+  const sel = createIgSelection();
+  sel.selectNew([A, B, C]);
+  assert.deepEqual(sel.ids(), ["A"]);
+  assert.equal(sel.has("B"), false);
+  assert.equal(sel.has("C"), false);
+  assert.equal(sel.countText([A, B, C]), "1 selected");
+});
+
+test("createIgSelection selectNew: appends after the ids already selected", () => {
+  const posts = [sp("A"), sp("B", "new", false), sp("C", "skipped")];
+  const sel = createIgSelection();
+  sel.toggleAt(posts, 2, false);
+  sel.selectNew(posts);
+  assert.deepEqual(sel.ids(), ["C", "A"]);
+  assert.equal(sel.countText(posts), "2 selected");
+});
+
+test("createIgSelection selectNew: no new available post among the loaded ones selects nothing", () => {
+  const posts = [sp("B", "new", false), sp("C", "skipped")];
+  const sel = createIgSelection();
+  sel.selectNew(posts);
+  assert.deepEqual(sel.ids(), []);
+  assert.equal(sel.countText(posts), "0 selected");
+});
+
+test("createIgSelection selectNew keeps the anchor, and a later shift-click ranges from it", () => {
+  const posts = [sp("P1"), sp("P2", "skipped"), sp("P3", "skipped"), sp("P4")];
+  const sel = createIgSelection();
+  sel.toggleAt(posts, 1, false);
+  sel.selectNew(posts);
+  assert.deepEqual(sel.ids(), ["P2", "P1", "P4"]);
+  assert.equal(sel.anchor, "P2");
+  sel.toggleAt(posts, 2, true);
+  assert.deepEqual(sel.ids(), ["P2", "P1", "P4", "P3"]);
+  assert.equal(sel.anchor, "P2");
+});
+
+test("createIgSelection clear: empties the ids, hidden ones included, and forgets the anchor", () => {
+  const posts = [sp("A"), sp("B"), sp("C")];
+  const sel = createIgSelection();
+  sel.toggleAt(posts, 0, false);
+  sel.toggleAt([sp("H")], 0, false);
+  sel.clear();
+  assert.deepEqual(sel.ids(), []);
+  assert.equal(sel.size, 0);
+  assert.equal(sel.anchor, null);
+  assert.equal(sel.countText(posts), "0 selected");
+});
+
+test("createIgSelection: shift-click after clear is a plain toggle that sets the anchor", () => {
+  const posts = [sp("A"), sp("B"), sp("C")];
+  const sel = createIgSelection();
+  sel.toggleAt(posts, 0, false);
+  sel.clear();
+  sel.toggleAt(posts, 2, true);
+  assert.deepEqual(sel.ids(), ["C"]);
+  assert.equal(sel.anchor, "C");
+});
+
+test("createIgSelection countText and hiddenCount: all shown, partly hidden, empty", () => {
+  const posts = [sp("A"), sp("B"), sp("C")];
+  const all = createIgSelection();
+  for (let i = 0; i < 3; i++) all.toggleAt(posts, i, false);
+  const part = createIgSelection();
+  part.toggleAt(posts, 0, false);
+  part.toggleAt([sp("H1")], 0, false);
+  part.toggleAt([sp("H2")], 0, false);
+  const none = createIgSelection();
+  assert.equal(all.countText(posts), "3 selected");
+  assert.equal(all.hiddenCount(posts), 0);
+  assert.equal(part.countText(posts), "3 selected (1 shown)");
+  assert.equal(part.hiddenCount(posts), 2);
+  assert.equal(none.countText(posts), "0 selected");
+  assert.equal(none.hiddenCount(posts), 0);
+});
+
+test("createIgSelection: the selection survives a reload that shows other posts", () => {
+  const ABC = [sp("A"), sp("B"), sp("C")];
+  const sel = createIgSelection();
+  sel.toggleAt(ABC, 0, false);
+  sel.toggleAt(ABC, 1, false);
+  assert.equal(sel.countText([sp("C")]), "2 selected (0 shown)");
+  assert.deepEqual(sel.ids(), ["A", "B"]);
+  assert.equal(sel.countText(ABC), "2 selected");
+  assert.deepEqual(sel.ids(), ["A", "B"]);
+});
+
+test("createIgSelection toggleAt: shift-click ranges by the anchor's position in the reloaded list", () => {
+  const sel = createIgSelection();
+  sel.toggleAt([sp("A"), sp("B")], 0, false);
+  sel.toggleAt([sp("X"), sp("Y"), sp("A"), sp("Z"), sp("W")], 4, true);
+  assert.deepEqual(sel.ids(), ["A", "Z", "W"]);
+  assert.equal(sel.anchor, "A");
+});
+
+test("createIgSelection toggleAt: shift-click before the anchor ranges backwards, in list order, anchor unchanged", () => {
+  const posts = [sp("A"), sp("B"), sp("C"), sp("D"), sp("E")];
+  const sel = createIgSelection();
+  sel.toggleAt(posts, 3, false);
+  sel.toggleAt(posts, 1, true);
+  assert.deepEqual(sel.ids(), ["D", "B", "C"]);
+  assert.equal(sel.anchor, "D");
+});
+
+test("createIgSelection toggleAt: shift-click with the anchor not loaded is a plain toggle that moves the anchor", () => {
+  const sel = createIgSelection();
+  sel.toggleAt([sp("A"), sp("B"), sp("C")], 0, false);
+  const posts = [sp("B"), sp("C")];
+  sel.toggleAt(posts, 0, true);
+  assert.deepEqual(sel.ids(), ["A", "B"]);
+  assert.equal(sel.anchor, "B");
+  sel.toggleAt(posts, 1, true);
+  assert.deepEqual(sel.ids(), ["A", "B", "C"]);
+  assert.equal(sel.anchor, "B");
+});
+
+test("createIgSelection toggleAt: plain clicks append or remove and move the anchor; a missing index does nothing", () => {
+  const posts = [sp("A"), sp("B"), sp("C")];
+  const sel = createIgSelection();
+  sel.toggleAt(posts, 0, false);
+  sel.toggleAt(posts, 1, false);
+  sel.toggleAt(posts, 0, false);
+  assert.deepEqual(sel.ids(), ["B"]);
+  assert.equal(sel.has("A"), false);
+  assert.equal(sel.anchor, "A");
+  sel.toggleAt(posts, 7, false);
+  assert.deepEqual(sel.ids(), ["B"]);
+  assert.equal(sel.anchor, "A");
+});
+
+test("createIgSelection drop: removes the given ids, keeps the order of the rest", () => {
+  const sel = createIgSelection();
+  sel.toggleAt([sp("A")], 0, false);
+  sel.toggleAt([sp("H")], 0, false);
+  assert.deepEqual(sel.ids(), ["A", "H"]);
+  sel.drop(["A", "Q"]);
+  assert.deepEqual(sel.ids(), ["H"]);
+  assert.equal(sel.has("A"), false);
+});
+
+test("importDoneIds: imported and already leave the selection, other results stay", () => {
+  const results = [res("A", "imported"), res("B", "already"), res("S", "skipped"), res("R", "removed"), res("E", "error", { reason: "deadline" })];
+  const sel = createIgSelection();
+  for (const m of ["A", "B", "S", "R", "E"]) sel.toggleAt([sp(m)], 0, false);
+  const done = importDoneIds(results);
+  assert.deepEqual(done, ["A", "B"]);
+  sel.drop(done);
+  assert.deepEqual(sel.ids(), ["S", "R", "E"]);
+});
+
+test("hiddenPrefix: empty for 0, names the hidden count otherwise", () => {
+  assert.equal(hiddenPrefix(0), "");
+  assert.equal(hiddenPrefix(1), "Included 1 not shown. ");
+  assert.equal(hiddenPrefix(2), "Included 2 not shown. ");
+});
+
+test("createIgSelection with runImport: a 400 on the second chunk keeps the unanswered ids selected", async () => {
+  const sel = createIgSelection();
+  for (let i = 1; i <= 15; i++) sel.toggleAt([sp(`M${i}`)], 0, false);
+  let calls = 0;
+  const post = async (pending) => {
+    calls += 1;
+    if (calls === 1) return { results: pending.map((m) => res(m, "imported")) };
+    throw Object.assign(new Error("400 Bad Request"), { status: 400 });
+  };
+  const results = [];
+  await assert.rejects(runImport(sel.ids(), post, { results, wait: noWait }), (err) => err.status === 400);
+  assert.equal(results.length, 10);
+  assert.ok(results.every((r) => r.status === "imported"));
+  sel.drop(importDoneIds(results));
+  assert.deepEqual(sel.ids(), ["M11", "M12", "M13", "M14", "M15"]);
 });
