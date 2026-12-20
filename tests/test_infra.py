@@ -393,5 +393,20 @@ class ArchiveImportInfraTest(unittest.TestCase):
             self.assertIn(".dev-data/", fh.read().split())
 
 
+class GoogleClientIdInfraTest(unittest.TestCase):
+    """Optional Google Photos client id: variable (default empty) -> API Lambda env."""
+
+    def test_variable_defaults_to_empty(self):
+        var = find_blocks(read_tf("variables.tf"), r'variable\s+"google_client_id"')
+        self.assertEqual(len(var), 1)
+        self.assertEqual(attr(var[0], "type"), "string")
+        self.assertEqual(attr(var[0], "default"), '""')
+
+    def test_api_function_gets_it_as_env(self):
+        fns = find_blocks(read_tf("lambda.tf"), r'resource\s+"aws_lambda_function"\s+"api"')
+        self.assertEqual(len(fns), 1)
+        self.assertRegex(fns[0], r"GOOGLE_CLIENT_ID\s*=\s*var\.google_client_id\b")
+
+
 if __name__ == "__main__":
     unittest.main()

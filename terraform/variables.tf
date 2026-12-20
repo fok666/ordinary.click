@@ -124,3 +124,9 @@ variable "photo_timezone" {
   type        = string
   default     = "Europe/Berlin"
 }
+
+variable "google_client_id" {
+  description = "OAuth web client id for the Google Photos Picker (a public value, not a secret). Empty hides the Google Photos buttons in the admin."
+  type        = string
+  default     = ""
+}

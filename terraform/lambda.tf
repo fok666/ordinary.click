@@ -142,6 +142,7 @@ resource "aws_lambda_function" "api" {
       COGNITO_DOMAIN     = local.cognito_hosted_domain
       COGNITO_CLIENT_ID  = aws_cognito_user_pool_client.site.id
       COGNITO_REGION     = var.aws_region
+      GOOGLE_CLIENT_ID   = var.google_client_id
       CATALOG_TABLE      = aws_dynamodb_table.catalog.name
       PHOTO_TZ           = var.photo_timezone
       PROCESSOR_FUNCTION = aws_lambda_function.processor.function_name

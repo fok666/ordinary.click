@@ -159,6 +159,13 @@ class ConfigAndUploadTest(DevServerTestCase):
         self.assertEqual(data["cognito"]["redirectUri"], "http://localhost:8001/admin/")
         self.assertEqual(data["cognito"]["logoutUri"], "http://localhost:8001/admin/")
 
+    def test_config_google_client_id_only_when_env_set(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GOOGLE_CLIENT_ID", None)
+            self.assertNotIn("googleClientId", send("GET", "/api/config").json())
+            os.environ["GOOGLE_CLIENT_ID"] = "abc"
+            self.assertEqual(send("GET", "/api/config").json()["googleClientId"], "abc")
+
     def test_upload_presign_shape(self):
         r = send(
             "POST",

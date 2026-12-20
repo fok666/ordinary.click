@@ -1214,6 +1214,18 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(cognito["redirectUri"], "https://ordinary.click/admin/")
         self.assertEqual(cognito["logoutUri"], "https://ordinary.click/admin/")
 
+    def test_google_client_id_only_when_set(self):
+        saved = handler.GOOGLE_CLIENT_ID
+        try:
+            handler.GOOGLE_CLIENT_ID = ""
+            body = json.loads(handler._route("GET", "/api/config", {}, None)["body"])
+            self.assertNotIn("googleClientId", body)
+            handler.GOOGLE_CLIENT_ID = "abc.apps.googleusercontent.com"
+            body = json.loads(handler._route("GET", "/api/config", {}, None)["body"])
+            self.assertEqual(body["googleClientId"], "abc.apps.googleusercontent.com")
+        finally:
+            handler.GOOGLE_CLIENT_ID = saved
+
 
 if __name__ == "__main__":
     unittest.main()

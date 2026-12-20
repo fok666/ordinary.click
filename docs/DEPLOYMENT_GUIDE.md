@@ -245,6 +245,29 @@ Behind a TLS-inspecting proxy (e.g. Zscaler), point `AWS_CA_BUNDLE` at a bundle 
 
 ---
 
+## Google Photos (optional)
+
+The admin can add a "From Google Photos" source (Google Photos Picker API). It is off until you give the gallery an OAuth client id. The client id is public, not a secret; the access token stays in the browser and never reaches the API.
+
+1. Open <https://console.cloud.google.com/> and create a project, e.g. `ordinary-click-photos`.
+2. **APIs & Services > Library**: search "Photos Picker API" and click **Enable**.
+3. **Google Auth Platform > Branding** (older consoles: "OAuth consent screen"): app name `ordinary.click`, your email as support and developer contact. User type **External**.
+4. **Audience**: leave the publishing status on **Testing** and add the gallery owner's Google account under **Test users**. Google shows an "unverified app" warning at sign-in; choose **Continue**. Tokens last about an hour.
+5. **Data Access** > Add scope > filter `photospicker` > tick `https://www.googleapis.com/auth/photospicker.mediaitems.readonly` > Update > Save.
+6. **Clients** > Create client > **Web application**. Under **Authorized JavaScript origins** add:
+   - `https://<domain>` for the domain and for every alias (e.g. `https://yourdomain.com` and `https://www.yourdomain.com`)
+   - `http://localhost:8000` for the local dev server
+
+   No redirect URIs are needed. Google only accepts `https` origins (or localhost). Copy the **Client ID**.
+7. Set it in `terraform.tfvars` and apply:
+   ```hcl
+   google_client_id = "1234567890-abc.apps.googleusercontent.com"
+   ```
+   The API serves it as `googleClientId` in `GET /api/config` (cached up to 5 minutes). Leave it empty and the Google Photos buttons stay hidden.
+8. For the dev server, export it before starting: `GOOGLE_CLIENT_ID=<id> python3 scripts/dev-server.py 8000`.
+
+---
+
 ## 4. Local Development (Offline & Instant)
 
 You can run and test the complete gallery offline with zero AWS dependencies:
