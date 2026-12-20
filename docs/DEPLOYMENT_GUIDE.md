@@ -171,7 +171,7 @@ Public registration is disabled by design. To create your administrator account:
      --permanent
    ```
 
-4. Open your website in a browser, click **Sign in** in the top navigation, and enter your credentials. You now have full admin privileges (uploading, tag editing, collections, AI tag approvals).
+4. Open `https://yourdomain.com/admin/` in a browser, click **Sign in**, and enter your credentials. You now have full admin privileges (uploading, batch tag/location/collection editing, Instagram archive import, and AI tag approvals).
 
 ---
 
@@ -189,9 +189,9 @@ In your GitHub repository settings (**Settings > Secrets and variables > Actions
 | `TF_LOCK_TABLE` *(optional)* | DynamoDB lock table name | e.g. `ordinary-click-tflock` |
 
 Once set:
-- Any Pull Request automatically runs the **CI Suite** (`./test.sh`, Python tests, and `terraform fmt/validate`).
-- Merging to `main` automatically syncs the `site/` files to S3 and invalidates the CloudFront cache.
-- The `terraform.yml` workflow can run `terraform plan` on PRs and `terraform apply` when infrastructure code changes.
+- Any Pull Request automatically runs the **CI Suite** (`ci.yml`: `./test.sh`, Python tests, and `terraform fmt/validate`).
+- Merging to `main` automatically runs `deploy.yml` to sync `site/` to S3 and invalidate the CloudFront cache.
+- Infrastructure changes in `terraform/` are applied manually via `terraform apply` (or via your own workflow if you add one).
 
 ---
 
@@ -257,8 +257,8 @@ python3 scripts/dev-server.py 8000
 open http://localhost:8000
 ```
 
-- Click **Admin Mode** in the header or visit `http://localhost:8000/api/dev/auth` to simulate admin permissions locally.
-- Test drag-and-drop uploads, instant search, and AI tag suggestions offline.
+- Open `http://localhost:8000/admin/` and click **Sign in** (which calls `/api/dev/auth` to obtain a mock JWT locally) to test admin features offline.
+- Test drag-and-drop uploads, batch tagging, Instagram archive imports, instant search, and AI tag suggestions offline.
 
 To run all automated test suites:
 ```bash
@@ -285,7 +285,7 @@ To run all automated test suites:
 
 ### Cognito Hosted UI returns "redirect_mismatch"
 - **Cause**: The callback URL in Cognito does not exactly match the URL in your browser.
-- **Fix**: In `terraform/cognito.tf`, the callback URL is configured as `https://${var.domain_name}/`. Ensure you are visiting `https://yourdomain.com/` and not `http://` or an unconfigured subdomain. Trailing slashes matter.
+- **Fix**: In `terraform/cognito.tf`, the callback URL is configured as `https://${var.domain_name}/admin/`. Ensure you are signing in from `https://yourdomain.com/admin/` and not `http://` or an unconfigured subdomain. Trailing slashes matter.
 
 ### API Gateway returns 401 Unauthorized for admin actions
 - **Cause**: The JWT token in `localStorage` expired or was issued by a different Cognito User Pool.

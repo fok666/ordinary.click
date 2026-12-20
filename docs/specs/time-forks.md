@@ -1,6 +1,6 @@
 # Time forks: "around that day / week / month"
 
-Status: built on `feat/time-forks` (stacked on `feat/site-taken-at`); decisions D1–D7 are proposals the owner can override.
+Status: shipped on `main`; decisions D1–D7 were implemented as specified.
 
 ## Problem
 
