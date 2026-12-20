@@ -6469,7 +6469,7 @@ test("admin-bulk-location #12: signing out while the form is open closes it", as
   assert.equal(photoPuts().length, 0);
 });
 
-test("admin-photo-preview #1: ready cards omit per-card action buttons, unready cards keep Edit/Delete, and clicking a ready image opens full-size preview", async () => {
+test("admin-photo-preview #1: ready cards omit the .photo-actions footer and show a top-right Edit shortcut, unready cards keep Edit/Delete, and clicking a ready image opens full-size preview", async () => {
   await bootSignedIn(
     makeServer({
       photos: [
@@ -6487,13 +6487,22 @@ test("admin-photo-preview #1: ready cards omit per-card action buttons, unready 
 
   const [readyCard, pendingCard] = photoCards(el("photos-grid").innerHTML);
   assert.equal(findControl(readyCard.html, "preview-photo", ID_1), null);
-  assert.equal(findControl(readyCard.html, "edit-photo", ID_1), null);
   assert.equal(findControl(readyCard.html, "delete-photo", ID_1), null);
   assert.ok(!readyCard.html.includes("photo-actions"));
+  const editIcon = mustFind(readyCard.html, "edit-photo", ID_1);
+  assert.ok(readyCard.html.includes('class="photo-edit"'));
 
   assert.equal(findControl(pendingCard.html, "preview-photo", ID_2), null);
   assert.ok(findControl(pendingCard.html, "edit-photo", ID_2));
   assert.ok(findControl(pendingCard.html, "delete-photo", ID_2));
+
+  // Clicking the top-right Edit icon opens the editor in one click
+  el("photos-grid").dispatch("click", { target: editIcon });
+  await flush();
+  assert.equal(el("meta-modal").hidden, false);
+  assert.equal(el("meta-desc").value, "Tall vertical shot");
+  el("meta-cancel").dispatch("click");
+  await flush();
 
   const imgTarget = {
     closest: (sel) => {

@@ -312,7 +312,7 @@ function photoCardHtml(p) {
   const stamping = Boolean(tagBar.isStamping?.(p.id));
   const stampBtn = armed
     ? `<button type="button" class="photo-stamp${stamped ? " is-stamped" : ""}" aria-pressed="${stamped}">${stamping ? "Saving\u2026" : stamped ? "\u2713 Stamped" : "+ Stamp"}</button>`
-    : "";
+    : `<button type="button" class="photo-edit" data-action="edit-photo" data-id="${esc(p.id)}" title="Edit photo" aria-label="Edit photo"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/></svg></button>`;
   return `<div class="photo-card${sel ? " selected" : ""}${stamped ? " stamped" : ""}${stamping ? " stamping" : ""}" data-id="${esc(p.id)}">
       <button type="button" class="photo-select" title="Select (shift-click for a range)" aria-pressed="${sel}">\u2713</button>
       ${stampBtn}
