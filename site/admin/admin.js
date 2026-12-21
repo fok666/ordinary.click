@@ -1057,7 +1057,11 @@ async function runReplace(file) {
 const GIS_SRC = "https://accounts.google.com/gsi/client";
 const GP_KNOWN_ERROR =
   /^(Google Photos sign-in expired\. Connect again\.|No photos were chosen in Google Photos\.|Google Photos failed: (\d+|bad picker address)|Google sign-in was cancelled\.)$/;
-const GP_STAGES = { waiting: "Waiting for Google Photos\u2026", downloading: "Downloading from Google Photos\u2026" };
+const GP_STAGES = {
+  opening: "Opening Google Photos\u2026",
+  waiting: "Waiting for Google Photos\u2026",
+  downloading: "Downloading from Google Photos\u2026",
+};
 const GP_BUSY = "An upload is already running; choose from Google Photos again when it finishes.";
 const gpDownloadingText = ({ current, total }) => `Downloading ${current} of ${total} from Google Photos\u2026`;
 let googlePhotos = null;

@@ -149,16 +149,15 @@ test("connect rejects when sign-in is cancelled or fails", async () => {
   await assert.rejects(gp.connect(), { message: "Google sign-in was cancelled." });
 });
 
-test("pick opens the window before the session request", async () => {
+test("pick creates the session before opening the picker URL directly", async () => {
   const e = env();
   await e.gp.connect();
   const res = await e.gp.pick(e.opts(1));
-  assert.equal(e.order[0], "open about:blank");
-  assert.equal(e.order[1], `fetch POST ${API}/sessions`);
+  assert.equal(e.order[0], `fetch POST ${API}/sessions`);
+  assert.equal(e.order[1], `open ${PICKER}/autoclose`);
   const post = e.calls[0];
   assert.deepEqual(JSON.parse(post.body), { pickingConfig: { maxItemCount: "1" } });
   assert.equal(post.headers.Authorization, "Bearer T");
-  assert.equal(e.window.location, `${PICKER}/autoclose`);
   assert.deepEqual(e.blocked, []);
   assert.equal(res.files.length, 1);
 });
@@ -200,7 +199,7 @@ test("polls until mediaItemsSet, pages through items, downloads =d, deletes the 
   assert.deepEqual(dls.map((c) => c.url), [`${BASE}1=d`, `${BASE}2=d`]);
   assert.ok(dls.every((c) => c.headers.Authorization === "Bearer T"));
   assert.ok(e.calls.some((c) => c.method === "DELETE" && c.url === `${API}/sessions/${SID}`));
-  assert.deepEqual(e.stages, ["waiting", "downloading"]);
+  assert.deepEqual(e.stages, ["opening", "waiting", "downloading"]);
   assert.equal(res.skipped, 0);
   assert.deepEqual(res.files.map((f) => [f.name, f.type]), [["IMG_1.jpg", "image/jpeg"], ["b.png", "image/png"]]);
   assert.ok(res.files[0] instanceof File);
@@ -324,7 +323,7 @@ test("abort during waiting rejects AbortError, closes the window, deletes the se
   assert.equal(e.listeners.size, 0);
 });
 
-test("abort before the session request answers rejects AbortError, deletes the session and downloads nothing", async () => {
+test("abort before the session request answers rejects AbortError, deletes the session and opens no window", async () => {
   const e = env();
   let release;
   const gate = new Promise((r) => (release = r));
@@ -332,9 +331,9 @@ test("abort before the session request answers rejects AbortError, deletes the s
     if ((init.method || "GET") === "POST") await gate;
     return e.fetch(url, init);
   };
-  const win = { closed: false, close() { this.closed = true; } };
+  let opened = 0;
   const gp = createGooglePhotos({
-    clientId: "cid", gis: e.gis, fetch, openWindow: () => win,
+    clientId: "cid", gis: e.gis, fetch, openWindow: () => ((opened += 1), {}),
     sleep: async () => {}, now: () => e.t, doc: e.doc,
   });
   await gp.connect();
@@ -346,7 +345,7 @@ test("abort before the session request answers rejects AbortError, deletes the s
   assert.equal(e.calls.filter((c) => c.method === "GET" && c.url === `${API}/sessions/${SID}`).length, 0);
   assert.equal(e.calls.filter((c) => c.method === "DELETE" && c.url === `${API}/sessions/${SID}`).length, 1);
   assert.equal(e.calls.filter((c) => c.url.startsWith(BASE)).length, 0);
-  assert.equal(win.closed, true);
+  assert.equal(opened, 0);
 });
 
 test("abort during downloading stops before the next download", async () => {
@@ -414,14 +413,12 @@ test("a poll interval under a second sleeps 1000 ms", async () => {
   assert.deepEqual(e.sleeps, [1000]);
 });
 
-test("a picker address off Google rejects, closes the window and deletes the session", async () => {
+test("a picker address off Google rejects, opens no window and deletes the session", async () => {
   for (const uri of ["https://evil.example/picker", "http://photos.google.com/picker/abc", "https://photos.google.com.evil.example/p", "not a url"]) {
-    const win = { closed: false, close() { this.closed = true; } };
-    const e = env({ win, pickerUri: uri });
+    const e = env({ pickerUri: uri });
     await e.gp.connect();
     await assert.rejects(e.gp.pick(e.opts(1)), { message: "Google Photos failed: bad picker address" }, uri);
-    assert.equal(win.closed, true, uri);
-    assert.equal(win.location, undefined, uri);
+    assert.equal(e.order.filter((o) => o.startsWith("open ")).length, 0, uri);
     assert.deepEqual(e.sessions, [], uri);
     assert.equal(e.calls.filter((c) => c.method === "GET").length, 0, uri);
     assert.equal(e.calls.filter((c) => c.method === "DELETE" && c.url === `${API}/sessions/${SID}`).length, 1, uri);
@@ -444,7 +441,7 @@ test("downloading reports progress per item", async () => {
   const e = env({ pages: [resp(200, { json: { mediaItems: [photo(1), photo(2)] } })] });
   await e.gp.connect();
   await e.gp.pick(e.opts(50));
-  assert.deepEqual(e.stages, ["waiting", "downloading"]);
+  assert.deepEqual(e.stages, ["opening", "waiting", "downloading"]);
   assert.deepEqual(e.progress, [
     ["downloading", { current: 1, total: 2 }],
     ["downloading", { current: 2, total: 2 }],

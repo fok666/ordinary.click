@@ -140,11 +140,13 @@ export function createGooglePhotos({
 
   // `signal` (optional AbortSignal) stops the pick at its next await: the window is closed, the session
   // still deleted, and the promise rejects with an error named "AbortError".
+  // Creates the session before opening the picker URL directly: pre-opening about:blank backgrounds
+  // this tab on mobile browsers, which can suspend the session request and leave about:blank stuck.
   // onSession(url) gets the picker link once the session exists; onBlocked(url) too when no window opened.
-  // onStage("waiting"), onStage("downloading") and then onStage("downloading", { current, total }) per item.
+  // onStage("opening"), onStage("waiting"), onStage("downloading") and then onStage("downloading", { current, total }) per item.
   async function pick({ max, onStage = () => {}, onBlocked = () => {}, onSession = () => {}, signal }) {
-    const win = openWindow("about:blank"); // synchronous, inside the tap
     const bearer = token; // for the final DELETE, even after a 401 cleared the token
+    let win = null;
     let session = null;
     let wake = null;
     const onVisible = () => {
@@ -160,23 +162,17 @@ export function createGooglePhotos({
     doc?.addEventListener?.("visibilitychange", onVisible);
     signal?.addEventListener?.("abort", onAbort);
     try {
-      try {
-        session = await api("POST", "/sessions", { pickingConfig: { maxItemCount: String(max) } });
-      } catch (err) {
-        win?.close?.();
-        throw err;
-      }
+      onStage("opening");
+      session = await api("POST", "/sessions", { pickingConfig: { maxItemCount: String(max) } });
       checkAbort();
       if (!httpsUnder(session.pickerUri, ".google.com")) {
-        win?.close?.();
         throw new Error(BAD_PICKER);
       }
       const url = `${session.pickerUri}/autoclose`;
-      if (win) win.location = url;
-      else onBlocked(url);
       onSession(url);
-
       onStage("waiting");
+      win = openWindow(url);
+      if (!win) onBlocked(url);
       const started = now();
       let cfg = session.pollingConfig || {};
       for (;;) {
