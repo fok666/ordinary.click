@@ -41,8 +41,10 @@ const GLOBAL_NAMES = [
 ];
 
 const IDS = [
-  "auth-nav", "upload-section", "ig-section", "ig-archives-list", "admin-dropzone", "upload-file-input", "btn-new-collection",
-  "upload-status", "collections-list", "tags-menu", "tags-list", "photos-grid", "upload-modal", "upload-list",
+  "auth-nav", "admin-tabs-shell", "admin-tablist", "tab-upload", "tab-collections", "tab-ig",
+  "tab-count-collections", "tab-count-ig", "admin-tabs-toggle", "collections-section", "catalog-section",
+  "upload-section", "ig-section", "ig-archives-list", "admin-dropzone", "upload-file-input", "btn-new-collection",
+  "upload-status", "collections-list", "photos-grid", "upload-modal", "upload-list",
   "upload-close", "meta-modal", "meta-form", "meta-id", "meta-desc", "meta-categories", "meta-chips",
   "meta-tag-input", "meta-enhance", "meta-enhance-note", "meta-ai-tags-section", "meta-ai-tags-list", "meta-ai-add-all", "meta-ai-dismiss",
   "meta-collection", "meta-lat", "meta-lng", "meta-cancel", "meta-preview",
@@ -447,21 +449,28 @@ function tagBadge(name) {
     tagName: "BUTTON",
     dataset: { name },
     focus() {},
-    closest: (sel) => (sel === ".tag-badge" ? b : null),
+    closest: (sel) => (sel === ".tag-chip" ? b : null),
   };
   return b;
 }
 
 function selectTag(name, { shiftKey = false } = {}) {
-  els["tags-list"].dispatch("click", { target: tagBadge(name), shiftKey });
+  els["tag-bar"].dispatch("click", { target: tagBadge(name), shiftKey });
 }
 
 function dblClickTag(name) {
-  els["tags-list"].dispatch("dblclick", { target: tagBadge(name) });
+  els["tag-bar"].dispatch("dblclick", { target: tagBadge(name) });
 }
 
 function clickTagsMenu(action) {
-  els["tags-menu"].dispatch("click", { target: control({ dataset: { action } }) });
+  const mapped = {
+    "filter-selected-tag": "filter-tag",
+    "rename-selected-tag": "rename-tag",
+    "merge-selected-tags": "merge-tags",
+    "delete-selected-tags": "delete-tags",
+    "clear-tag-selection": "clear-armed",
+  }[action] ?? action;
+  els["tag-bar"].dispatch("click", { target: control({ dataset: { action: mapped } }) });
 }
 
 function clickTag(action, name) {
@@ -469,7 +478,7 @@ function clickTag(action, name) {
     dblClickTag(name);
   } else if (action === "delete-tag") {
     selectTag(name);
-    clickTagsMenu("delete-selected-tags");
+    clickTagsMenu("delete-tags");
   }
 }
 
@@ -479,12 +488,12 @@ function submitRename(value) {
 }
 
 async function tagsListEventually(check, what) {
-  await eventually(() => check(els["tags-list"].innerHTML), what);
+  await eventually(() => check(els["tag-bar"].innerHTML), what);
 }
 
 const hasTagButton = (html, _action, name) =>
-  html.includes(`class="tag-badge tag-selectable" data-name="${name}"`) ||
-  html.includes(`class="tag-badge tag-selectable selected" data-name="${name}"`);
+  html.includes(`class="tag-chip off" data-name="${name}"`) ||
+  html.includes(`class="tag-chip on" data-name="${name}"`);
 
 async function catalogTags() {
   const res = await fetch(`${origin}/api/catalog`);
@@ -492,24 +501,22 @@ async function catalogTags() {
   return (await res.json()).tags;
 }
 
-test("admin-tags-e2e #1: tags list renders selectable pills with a single menu and read-only hashtag-only badges", async () => {
+test("admin-tags-e2e #1: unified tag bar renders selectable pills with counts and hashtag-only filter chips", async () => {
   // GIVEN the real dev server and a signed-in admin.js
   await signIn();
 
   // WHEN the dashboard settles
-  await tagsListEventually((html) => assert.ok(html.includes("data-name="), "tags rendered"), "tags list");
+  await tagsListEventually((html) => assert.ok(html.includes("data-name="), "tags rendered"), "tag bar");
 
-  // THEN stored tags are selectable pills with no per-tag buttons, #tags-menu is visible, and hashtag-only stays read-only
-  const html = els["tags-list"].innerHTML;
+  // THEN stored tags are selectable pills with counts, and hashtag-only tags are dashed filter chips
+  const html = els["tag-bar"].innerHTML;
   assert.ok(hasTagButton(html, "rename-tag", "nature"), "selectable nature pill");
-  assert.ok(!html.includes('data-action="rename-tag"'), "no per-tag rename button");
-  assert.ok(!html.includes('data-action="delete-tag"'), "no per-tag delete button");
-  assert.equal(els["tags-menu"].hidden, false);
+  assert.ok(!html.includes('data-action="rename-tag"'), "rename button hidden until 1 tag selected");
+  assert.ok(!html.includes('data-action="delete-tags"'), "delete button hidden until 1+ tags selected");
   assert.ok(
-    html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
-    "hashtag-only badge",
+    html.includes('class="tag-chip tag-chip-hashtag" data-name="sunlight" data-hashtag-only="true"'),
+    "hashtag-only filter chip",
   );
-  assert.ok(!html.includes('data-name="sunlight"'), "no controls for sunlight");
 });
 
 test("admin-tags-e2e #2: renaming water to lake updates the server and refreshes the list", async () => {
@@ -591,7 +598,7 @@ test("admin-tags-e2e #4: deleting nature hides it at once, strips it from photos
   clickTag("delete-tag", "nature");
 
   // THEN nature is gone from the list at once, the toast offers Undo and the server still holds the tag
-  assert.ok(!els["tags-list"].innerHTML.includes('data-name="nature"'), "nature hidden at once");
+  assert.ok(!els["tag-bar"].innerHTML.includes('data-name="nature"'), "nature hidden at once");
   assert.match(els["undo-toasts"].innerHTML, /Deleted tag &quot;nature&quot;\./);
   assert.ok((await adminPhoto("mock_photo_1")).categories.includes("nature"), "no DELETE before the window closes");
 
@@ -641,13 +648,13 @@ test("admin-tags-e2e #6: Undo restores the tag and sends no DELETE, even if its 
   holdUndoWindows();
   await tagsListEventually((html) => assert.ok(hasTagButton(html, "delete-tag", "nature")), "nature tag");
   clickTag("delete-tag", "nature");
-  assert.ok(!els["tags-list"].innerHTML.includes('data-name="nature"'));
+  assert.ok(!els["tag-bar"].innerHTML.includes('data-name="nature"'));
 
   // WHEN Undo is clicked
   clickUndo(undoToastId());
 
   // THEN nature is back in the list, the toast is gone and the server keeps the tag
-  assert.ok(hasTagButton(els["tags-list"].innerHTML, "delete-tag", "nature"), "nature restored");
+  assert.ok(hasTagButton(els["tag-bar"].innerHTML, "delete-tag", "nature"), "nature restored");
   assert.equal(els["undo-toasts"].innerHTML, "");
   assert.equal(undoWindows[0].handle.undoWindow, true);
   await undoWindows[0].fire();
@@ -952,7 +959,7 @@ test("admin-batch-tagging-e2e #1: arming two tags and clicking a photo stamps bo
 
   // WHEN mock_photo_2 is clicked directly
   clickCard("mock_photo_2");
-  await eventually(() => assert.match(els["tags-list"].innerHTML, /#nature \(3\)/), "refreshed tags list");
+  await eventually(() => assert.match(els["tag-bar"].innerHTML, /data-name="nature"[^>]*>nature<span class="tag-chip-count">\(3\)<\/span>/), "refreshed tags list");
 
   // THEN mock_photo_2 gained both tags in one PUT with every other field untouched, and mock_photo_1 was untouched
   const two = await adminPhoto("mock_photo_2");
@@ -972,7 +979,7 @@ test("admin-batch-tagging-e2e #1: arming two tags and clicking a photo stamps bo
   selectPhoto("mock_photo_3");
   assert.match(els["tag-bar"].innerHTML, /Stamp selected \(2\)/);
   clickBarAction("stamp-selected");
-  await eventually(() => assert.match(els["tags-list"].innerHTML, /#forest \(3\)/), "batch refreshed tags list");
+  await eventually(() => assert.match(els["tag-bar"].innerHTML, /data-name="forest"[^>]*>forest<span class="tag-chip-count">\(3\)<\/span>/), "batch refreshed tags list");
   const three = await adminPhoto("mock_photo_3");
   assert.ok(three.categories.includes("nature"));
   assert.ok(three.categories.includes("forest"));
@@ -986,7 +993,7 @@ test("admin-batch-tagging-e2e #2: an inline tag removal PUTs that photo alone an
   // WHEN the x of mock_photo_4's "minimal" tile tag is clicked and the refresh settles
   clickTileTagDel("mock_photo_4", "minimal");
   await eventually(() => {
-    assert.doesNotMatch(els["tags-list"].innerHTML, /data-name="minimal"/);
+    assert.doesNotMatch(els["tag-bar"].innerHTML, /data-name="minimal"/);
     assert.doesNotMatch(cardHtml("mock_photo_4"), /class="tile-tag" data-name="minimal"/);
   }, "refreshed tags list and card");
 
@@ -1086,7 +1093,7 @@ test("admin-tags-e2e #7: selecting multiple tags supports batch Merge and batch 
   await signIn();
   holdUndoWindows();
   await tagsListEventually((html) => assert.ok(hasTagButton(html, "rename-tag", "water")), "tags loaded");
-  assert.ok(hasTagButton(els["tags-list"].innerHTML, "rename-tag", "forest"), "forest listed");
+  assert.ok(hasTagButton(els["tag-bar"].innerHTML, "rename-tag", "forest"), "forest listed");
   requests.length = 0;
 
   // WHEN water and forest are selected, Merge is clicked and the merge is submitted with "outdoor"
@@ -1108,14 +1115,14 @@ test("admin-tags-e2e #7: selecting multiple tags supports batch Merge and batch 
   let names = (await catalogTags()).map((t) => t.name);
   assert.ok(!names.includes("water") && !names.includes("forest"), "catalog dropped water and forest");
   assert.ok(names.includes("outdoor"), "catalog lists outdoor");
-  assert.ok(hasTagButton(els["tags-list"].innerHTML, "rename-tag", "minimal"), "minimal listed");
+  assert.ok(hasTagButton(els["tag-bar"].innerHTML, "rename-tag", "minimal"), "minimal listed");
 
   // WHEN outdoor and minimal are selected, Delete is clicked and the held undo window fires
   selectTag("outdoor");
   selectTag("minimal");
   clickTagsMenu("delete-selected-tags");
-  assert.ok(!els["tags-list"].innerHTML.includes('data-name="outdoor"'));
-  assert.ok(!els["tags-list"].innerHTML.includes('data-name="minimal"'));
+  assert.ok(!els["tag-bar"].innerHTML.includes('data-name="outdoor"'));
+  assert.ok(!els["tag-bar"].innerHTML.includes('data-name="minimal"'));
   assert.match(els["undo-toasts"].innerHTML, /Deleted 2 tags\./);
   assert.equal(tagRequests().length, 1, "no request before the undo window closes");
   await fireUndoWindow();

@@ -27,8 +27,6 @@ import { createModal } from "./modal.js";
 import { createUploadBatch } from "./upload-batch.js";
 import { createPendingPoller } from "./pending-poll.js";
 import { createUndoToasts } from "./toast.js";
-import { createSelection } from "./photo-selection.js";
-import { createTagSelection, createDoubleTapDetector } from "./tag-manager.js";
 import { createPhotoEditor } from "./photo-editor.js";
 import { cachedCity } from "../geo-place.js";
 import {
@@ -59,6 +57,54 @@ import {
 const $ = (id) => document.getElementById(id);
 
 const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection", "ig-section"];
+const TAB_PANELS = { upload: "upload-section", collections: "collections-section", ig: "ig-section" };
+const TAB_BUTTONS = { upload: "tab-upload", collections: "tab-collections", ig: "tab-ig" };
+const TAB_ORDER = ["upload", "collections", "ig"];
+let activeTab = "upload";
+let tabsCollapsed = false;
+
+function applyActiveTab() {
+  const shell = $("admin-tabs-shell");
+  if (!isLoggedIn()) {
+    if (shell) shell.hidden = true;
+    for (const id of Object.values(TAB_PANELS)) {
+      const panel = $(id);
+      if (panel) panel.hidden = true;
+    }
+    return;
+  }
+  if (shell) {
+    shell.hidden = false;
+    shell.classList?.toggle("collapsed", tabsCollapsed);
+  }
+  const toggle = $("admin-tabs-toggle");
+  if (toggle) {
+    toggle.setAttribute?.("aria-expanded", String(!tabsCollapsed));
+    toggle.textContent = tabsCollapsed ? "Show" : "Hide";
+    toggle.title = tabsCollapsed ? "Show tools panel" : "Hide tools panel";
+  }
+  if (!$("admin-tablist")) return;
+  for (const key of TAB_ORDER) {
+    const panel = $(TAB_PANELS[key]);
+    if (panel) panel.hidden = tabsCollapsed || key !== activeTab;
+    const btn = $(TAB_BUTTONS[key]);
+    if (btn) btn.setAttribute?.("aria-selected", String(key === activeTab));
+  }
+}
+
+function selectTab(name) {
+  if (!TAB_PANELS[name]) return;
+  activeTab = name;
+  tabsCollapsed = false;
+  applyActiveTab();
+}
+
+function updateTabCounts() {
+  const colEl = $("tab-count-collections");
+  if (colEl) colEl.textContent = isLoggedIn() && shownCollections().length ? String(shownCollections().length) : "";
+  const igEl = $("tab-count-ig");
+  if (igEl) igEl.textContent = isLoggedIn() && igArchives.length ? String(igArchives.length) : "";
+}
 
 const locationPicker = createLocationPicker({
   els: {
@@ -308,8 +354,6 @@ let photos = [];
 let collections = [];
 let catalogTags = []; // catalog tags from the last dashboard load
 let activeTagFilter = ""; // fold-compared tag filter for #photos-grid; "" = all
-const tagSelection = createTagSelection();
-const tagDoubleTap = createDoubleTapDetector();
 const pendingTagGroups = new Map(); // undoKey -> Set<foldedName> for multi-tag delete
 const pendingPhotoGroups = new Map(); // undoKey -> Set<photoId> for multi-photo delete
 let renamingTags = []; // 1 tag for rename, 2+ tags for multi-tag merge
@@ -409,11 +453,6 @@ const isPhotoDeletePending = (id) => {
 const shownPhotos = () => photos.filter((p) => !isPhotoDeletePending(p.id));
 const shownCollections = () => collections.filter((c) => !undo.isPending(`collection:${c.id}`));
 const shownTags = () => catalogTags.filter((t) => !isTagDeletePending(t.name));
-const storedTagSet = () => new Set(photos.flatMap((p) => (p.categories || []).map(foldTag)));
-const storedTags = (tags = shownTags()) => {
-  const s = storedTagSet();
-  return tags.filter((t) => s.has(foldTag(t.name)));
-};
 
 function visiblePhotos() {
   const base = shownPhotos();
@@ -449,6 +488,7 @@ async function refreshCatalogLists() {
     const catalog = await fetchJSON(`/api/catalog?t=${Date.now()}`);
     catalogTags = catalog.tags || [];
     collections = catalog.collections || collections;
+    tagBar.load(shownPhotos(), shownTags(), shownCollections());
     renderTags(shownTags());
     renderCollections();
   } catch (err) {
@@ -480,6 +520,16 @@ const tagBar = tagBarEl
       onSetLocation: (n, opener) => bulkForm.open(n, opener),
       onEdit: (id, opener) => openMetaModal(id, opener),
       onDelete: (ids) => deletePhotos(ids),
+      activeTagFilter: () => activeTagFilter,
+      onFilterTag: (name) => {
+        activeTagFilter = foldTag(activeTagFilter) === foldTag(name) ? "" : name;
+        renderPhotos();
+        tagBar.refresh?.();
+      },
+      onRenameTag: (name, opener) => openTagRename(name, opener),
+      onMergeTags: (names, opener) => openTagMerge(names, opener),
+      onDeleteTags: (names) => deleteTags(names),
+      isTagHidden: isTagDeletePending,
       afterWrite: async () => {
         if (isLoggedIn()) await refreshCatalogLists();
       },
@@ -525,48 +575,11 @@ function renderCollections() {
       </div>
     </div>`).join("")
     : mutedNote("No collections yet.");
-}
-
-function renderTagsMenu(tags, stored) {
-  const menu = $("tags-menu");
-  if (!menu) return;
-  const selectable = tags.filter((t) => stored.has(foldTag(t.name)));
-  tagSelection.prune(selectable);
-  if (!selectable.length) {
-    menu.hidden = true;
-    menu.innerHTML = "";
-    return;
-  }
-  menu.hidden = false;
-  const selected = tagSelection.selected(selectable);
-  const n = selected.length;
-  const allSelected = n > 0 && n === selectable.length;
-  const status = n
-    ? `<span class="tags-menu-status"><strong>${n}</strong> selected</span>`
-    : `<span class="tags-menu-status">Click to select · Double-click or double-tap to rename</span>`;
-  const actions = [
-    n === 1 ? `<button type="button" class="ghost sm" data-action="filter-selected-tag">Filter</button>` : "",
-    n === 1 ? `<button type="button" class="ghost sm" data-action="rename-selected-tag">Rename</button>` : "",
-    n >= 2 ? `<button type="button" class="ghost sm" data-action="merge-selected-tags">Merge\u2026</button>` : "",
-    n >= 1 ? `<button type="button" class="danger sm" data-action="delete-selected-tags">${n === 1 ? "Delete" : `Delete (${n})`}</button>` : "",
-    !allSelected ? `<button type="button" class="ghost sm" data-action="select-all-tags">Select all</button>` : "",
-    n > 0 ? `<button type="button" class="ghost sm" data-action="clear-tag-selection">Clear</button>` : "",
-  ].join("");
-  menu.innerHTML = `${status}<div class="tags-menu-actions">${actions}</div>`;
+  updateTabCounts();
 }
 
 function renderTags(tags) {
-  const stored = storedTagSet();
-  renderTagsMenu(tags, stored);
   $("admin-tag-options").innerHTML = tags.map((t) => `<option value="${esc(t.name)}"></option>`).join("");
-  $("tags-list").innerHTML = tags.length
-    ? tags.map((t) => stored.has(foldTag(t.name))
-      ? (() => {
-          const sel = tagSelection.has(t.name);
-          return `<button type="button" class="tag-badge tag-selectable${sel ? " selected" : ""}" data-name="${esc(t.name)}" aria-pressed="${sel}" title="Click to select · Double-click or double-tap to rename">#${esc(t.name)} (${t.count})</button>`;
-        })()
-      : `<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#${esc(t.name)} (${t.count})</span>`).join("")
-    : mutedNote("No tags yet.");
 }
 
 function chipsHtml(tags, removeAction) {
@@ -710,8 +723,8 @@ export async function loadAdminDashboard() {
   for (const id of CONTROL_IDS) $(id).hidden = !loggedIn;
   if (!loggedIn) {
     activeTagFilter = "";
-    tagSelection.clear();
-    tagDoubleTap.reset();
+    tabsCollapsed = false;
+    applyActiveTab();
     undo.cancelPending(); // sign-out or expiry: a pending DELETE must not fire without a session
     pendingPoller.stop();
     clearBanner($("dashboard-notice"));
@@ -721,16 +734,12 @@ export async function loadAdminDashboard() {
     clearUploadMeta();
     $("drag-drop-overlay").hidden = true;
     $("collections-list").innerHTML = "";
-    if ($("tags-menu")) {
-      $("tags-menu").hidden = true;
-      $("tags-menu").innerHTML = "";
-    }
-    $("tags-list").innerHTML = "";
     $("admin-tag-options").innerHTML = "";
     renderFilterBar(0);
     tagBar.reset();
     igArchives = [];
     $("ig-archives-list").innerHTML = "";
+    updateTabCounts();
     if (igModal?.isOpen) {
       igModal.setBusy(false);
       igModal.close();
@@ -738,6 +747,7 @@ export async function loadAdminDashboard() {
     $("photos-grid").innerHTML = mutedNote("Please sign in above to manage photos, uploads, and collections.");
     return;
   }
+  applyActiveTab();
   clearBanner($("dashboard-error"));
   try {
     const writesBefore = tagBar.writeCount?.() ?? 0;
@@ -765,7 +775,7 @@ export async function loadAdminDashboard() {
       expireSession();
       return;
     }
-    if (!loadedOnce) for (const id of ["collections-list", "tags-list", "photos-grid"]) $(id).innerHTML = "";
+    if (!loadedOnce) for (const id of ["collections-list", "photos-grid"]) $(id).innerHTML = "";
     showBanner(
       $("dashboard-error"),
       `Failed to load dashboard: ${errorText(err)}`,
@@ -1398,7 +1408,7 @@ async function submitTagRename(e) {
     );
     await loadAdminDashboard();
     if (r.ok) {
-      tagSelection.clear();
+      tagBar.clearArmed?.();
       tagRenameModal.close();
     } else if (isUnauthorized(r.error)) expireSession();
     else showBanner($("tag-rename-error"), `Failed to merge tags: ${errorText(r.error)}`);
@@ -1418,7 +1428,7 @@ async function submitTagRename(e) {
     (b) => tagRenameModal.setBusy(b),
   );
   if (r.ok) {
-    tagSelection.setSelected(old, false);
+    tagBar.disarm?.(old);
     tagRenameModal.close();
     await loadAdminDashboard();
   } else if (isUnauthorized(r.error)) expireSession();
@@ -1427,7 +1437,7 @@ async function submitTagRename(e) {
 
 function deleteTag(name) {
   if (!requireSession()) return;
-  tagSelection.setSelected(name, false);
+  tagBar.disarm?.(name);
   scheduleDelete(`tag:${name}`, `tag "${name}"`, "tag", `/api/admin/tags/${encodeURIComponent(name)}`);
 }
 
@@ -1437,7 +1447,7 @@ function deleteTags(names) {
     deleteTag(names[0]);
     return;
   }
-  for (const name of names) tagSelection.setSelected(name, false);
+  for (const name of names) tagBar.disarm?.(name);
   const key = `tags:${names.map(foldTag).sort().join(",")}`;
   pendingTagGroups.set(key, new Set(names.map(foldTag)));
   undo.schedule({
@@ -1506,6 +1516,7 @@ function renderArchives() {
         )
         .join("")
     : mutedNote("No archives yet. Create one, then add the zips of an Instagram export.");
+  updateTabCounts();
 }
 
 async function loadArchives() {
@@ -2162,81 +2173,36 @@ delegate("collections-list", {
   "edit-collection": (d, c) => openCollectionModal(c, d.id),
   "delete-collection": (d) => deleteCollection(d.id),
 });
-if ($("tags-menu")) {
-  delegate("tags-menu", {
-    "filter-selected-tag": () => {
-      const sel = tagSelection.selected(storedTags());
-      if (sel.length !== 1) return;
-      activeTagFilter = foldTag(activeTagFilter) === foldTag(sel[0].name) ? "" : sel[0].name;
-      renderPhotos();
-    },
-    "rename-selected-tag": (_d, c) => {
-      const sel = tagSelection.selected(storedTags());
-      if (sel.length === 1) openTagRename(sel[0].name, c);
-    },
-    "merge-selected-tags": (_d, c) => {
-      const sel = tagSelection.selected(storedTags());
-      if (sel.length >= 2) openTagMerge(sel.map((t) => t.name), c);
-    },
-    "delete-selected-tags": () => {
-      const sel = tagSelection.selected(storedTags());
-      if (sel.length) deleteTags(sel.map((t) => t.name));
-    },
-    "select-all-tags": () => {
-      tagSelection.selectAll(storedTags());
-      renderTags(shownTags());
-    },
-    "clear-tag-selection": () => {
-      tagSelection.clear();
-      renderTags(shownTags());
-    },
-  });
-}
-$("tags-list").addEventListener("click", (e) => {
-  const badge = e.target.closest?.(".tag-badge");
-  if (!badge) return;
-  if (badge.dataset?.name) {
-    tagSelection.toggle(storedTags(), badge.dataset.name, Boolean(e.shiftKey));
-    renderTags(shownTags());
-    return;
-  }
-  const m = /^#(.+?)\s+\(\d+\)$/.exec((badge.textContent || "").trim());
-  if (!m) return;
-  activeTagFilter = foldTag(activeTagFilter) === foldTag(m[1]) ? "" : m[1];
-  renderPhotos();
+$("admin-tablist")?.addEventListener("click", (e) => {
+  const tab = e.target.closest?.("[data-tab]");
+  if (tab?.dataset?.tab) selectTab(tab.dataset.tab);
 });
-$("tags-list").addEventListener("dblclick", (e) => {
-  const badge = e.target.closest?.(".tag-badge");
-  if (!badge?.dataset?.name) return;
-  tagDoubleTap.reset();
-  openTagRename(badge.dataset.name, badge);
+$("admin-tablist")?.addEventListener("keydown", (e) => {
+  const tab = e.target.closest?.("[data-tab]");
+  if (!tab) return;
+  const idx = TAB_ORDER.indexOf(tab.dataset.tab);
+  if (idx < 0) return;
+  let next = -1;
+  if (e.key === "ArrowRight") next = (idx + 1) % TAB_ORDER.length;
+  else if (e.key === "ArrowLeft") next = (idx - 1 + TAB_ORDER.length) % TAB_ORDER.length;
+  else if (e.key === "Home") next = 0;
+  else if (e.key === "End") next = TAB_ORDER.length - 1;
+  if (next < 0) return;
+  e.preventDefault();
+  const nextKey = TAB_ORDER[next];
+  selectTab(nextKey);
+  $(TAB_BUTTONS[nextKey])?.focus?.();
 });
-$("tags-list").addEventListener("touchstart", (e) => {
-  if (e.touches?.length === 1) tagDoubleTap.onTouchStart(e.touches[0]);
-  else tagDoubleTap.reset();
-});
-$("tags-list").addEventListener("touchend", (e) => {
-  if (e.changedTouches?.length !== 1) return;
-  const badge = e.target.closest?.(".tag-badge");
-  if (!badge?.dataset?.name) return;
-  if (tagDoubleTap.onTouchEnd(badge.dataset.name, e.changedTouches[0])) {
-    e.preventDefault?.();
-    tagSelection.toggle(storedTags(), badge.dataset.name, false);
-    renderTags(shownTags());
-    openTagRename(badge.dataset.name, badge);
-  }
-});
-$("tags-list").addEventListener("keydown", (e) => {
-  if (e.key !== "F2") return;
-  const badge = e.target.closest?.(".tag-badge");
-  if (!badge?.dataset?.name) return;
-  e.preventDefault?.();
-  openTagRename(badge.dataset.name, badge);
+$("admin-tabs-toggle")?.addEventListener("click", () => {
+  if (!isLoggedIn()) return;
+  tabsCollapsed = !tabsCollapsed;
+  applyActiveTab();
 });
 delegate("photos-filter-bar", {
   "clear-tag-filter": () => {
     activeTagFilter = "";
     renderPhotos();
+    tagBar.refresh?.();
   },
 });
 delegate("dashboard-error", {

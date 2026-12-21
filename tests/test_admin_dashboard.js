@@ -301,8 +301,6 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("upload-location-recent");
   add("upload-meta-clear");
   add("collections-list", { html: "Loading collections…" });
-  add("tags-menu", { hidden: true });
-  add("tags-list", { html: "Loading tags…" });
   add("photos-filter-bar", { hidden: true });
   add("undo-toasts");
   add("admin-tag-options");
@@ -694,30 +692,37 @@ function tagBadge(name) {
     focus() {
       document.activeElement = b;
     },
-    closest: (sel) => (sel === ".tag-badge" ? b : null),
+    closest: (sel) => (sel === ".tag-chip" ? b : null),
   };
   return b;
 }
 
 function selectTag(name, { shiftKey = false } = {}) {
-  el("tags-list").dispatch("click", { target: tagBadge(name), shiftKey });
+  el("tag-bar").dispatch("click", { target: tagBadge(name), shiftKey });
 }
 
 function dblClickTag(name, opener = tagBadge(name)) {
-  el("tags-list").dispatch("dblclick", { target: opener });
+  el("tag-bar").dispatch("dblclick", { target: opener });
 }
 
-function clickTagsMenu(action, opener = control(action)) {
-  el("tags-menu").dispatch("click", { target: opener });
+function clickTagsMenu(action, opener) {
+  const mapped = {
+    "filter-selected-tag": "filter-tag",
+    "rename-selected-tag": "rename-tag",
+    "merge-selected-tags": "merge-tags",
+    "delete-selected-tags": "delete-tags",
+    "clear-tag-selection": "clear-armed",
+  }[action] ?? action;
+  el("tag-bar").dispatch("click", { target: opener ?? control(mapped) });
 }
 
-// Triggers the tag action through the new UI: double-click to rename, select + single menu to delete.
+// Triggers the tag action through the unified tag-bar UI: double-click to rename, select + toolbar to delete.
 async function clickTagControl(action, name) {
   if (action === "rename-tag") {
     dblClickTag(name);
   } else if (action === "delete-tag") {
     selectTag(name);
-    clickTagsMenu("delete-selected-tags");
+    clickTagsMenu("delete-tags");
   }
   await settle();
 }
@@ -757,7 +762,7 @@ function assertOnePut(url, newName) {
 
 const hasTagBadge = (html, name) =>
   [...html.matchAll(/<button\b([^>]*)>/g)].some(
-    (m) => /tag-selectable/.test(m[1]) && new RegExp(`data-name="${name}"`).test(m[1]),
+    (m) => /class="tag-chip (?:on|off)"/.test(m[1]) && new RegExp(`data-name="${name}"`).test(m[1]),
   );
 
 const WOODS_NATURE = [photo(ID_1, { categories: ["woods"] }), photo(ID_2, { categories: ["Nature"] })];
@@ -801,7 +806,8 @@ test("admin-dashboard #1: signed out hides the upload controls, prompts to sign 
   assert.equal(el("drag-drop-overlay").hidden, true);
   assert.ok(el("photos-grid").innerHTML.includes(NO_PHOTOS_MSG));
   assert.equal(el("collections-list").innerHTML, "");
-  assert.equal(el("tags-list").innerHTML, "");
+  assert.equal(el("tag-bar").hidden, true);
+  assert.equal(el("tag-bar").innerHTML, "");
   const data = env.calls.filter((c) => c.url.startsWith("/api/admin/photos") || c.url.startsWith("/api/catalog"));
   assert.deepEqual(data, []);
 });
@@ -890,7 +896,6 @@ test("admin-dashboard #5: clicking the logout control signs out in place in dev 
   seedControlsHidden(false);
   el("drag-drop-overlay").hidden = false;
   el("collections-list").innerHTML = "<li>Summer Alps</li>";
-  el("tags-list").innerHTML = '<span class="tag-badge">#sunset (1)</span>';
 
   // WHEN the [data-action="logout"] control inside #auth-nav is clicked
   el("auth-nav").dispatch("click", { target: controlFromTag("button", { "data-action": "logout" }) });
@@ -903,7 +908,8 @@ test("admin-dashboard #5: clicking the logout control signs out in place in dev 
   assertControlsHidden(true);
   assert.equal(el("drag-drop-overlay").hidden, true);
   assert.equal(el("collections-list").innerHTML, "");
-  assert.equal(el("tags-list").innerHTML, "");
+  assert.equal(el("tag-bar").hidden, true);
+  assert.equal(el("tag-bar").innerHTML, "");
   assert.ok(el("photos-grid").innerHTML.includes(NO_PHOTOS_MSG));
 });
 
@@ -975,39 +981,32 @@ test("admin-dashboard #8: stored tags get Rename and Delete buttons, hashtag-onl
   // WHEN ready is awaited
   await bootSignedIn(server);
 
-  // THEN each stored tag is a selectable pill with no per-tag buttons, and the single menu is visible
-  const html = el("tags-list").innerHTML;
+  // THEN each stored tag is a selectable pill with count in #tag-bar, and hashtag-only is a dashed filter chip
+  const html = el("tag-bar").innerHTML;
   for (const [name, count] of [["nature", 2], ["solo", 1]]) {
-    const expected =
-      `<button type="button" class="tag-badge tag-selectable" data-name="${name}" aria-pressed="false" title="Click to select · Double-click or double-tap to rename">#${name} (${count})</button>`;
+    const expected = `<button type="button" class="tag-chip off" data-name="${name}" aria-pressed="false">${name}<span class="tag-chip-count">(${count})</span></button>`;
     assert.ok(html.includes(expected), `${name} renders selectable pill: ${html}`);
   }
-  assert.ok(!html.includes('data-action="rename-tag"'), "no per-tag rename button");
-  assert.ok(!html.includes('data-action="delete-tag"'), "no per-tag delete button");
-  assert.equal(el("tags-menu").hidden, false);
-  // AND the hashtag-only tag is a read-only badge with no controls
+  assert.ok(!html.includes('data-action="rename-tag"'), "rename action hidden until 1 tag selected");
+  assert.ok(!html.includes('data-action="delete-tags"'), "delete action hidden until 1+ tags selected");
   assert.ok(
-    html.includes('<span class="tag-badge" data-hashtag-only="true" title="From description #hashtag">#sunlight (1)</span>'),
+    html.includes('class="tag-chip tag-chip-hashtag" data-name="sunlight" data-hashtag-only="true"'),
     html,
   );
-  assert.ok(!html.includes('data-name="sunlight"'), "no control carries data-name=sunlight");
 });
 
-test("admin-dashboard #40: no tags renders the empty note and hides the tags menu", async () => {
+test("admin-dashboard #40: no photos and no tags hides #tag-bar", async () => {
   // GIVEN no photos and an empty catalog
   const server = makeServer({ photos: [], tags: [], collections: [] });
 
   // WHEN ready is awaited
   await bootSignedIn(server);
 
-  // THEN the placeholder shows and the tags menu is hidden
-  const html = el("tags-list").innerHTML;
-  assert.ok(html.includes("No tags yet."), html);
-  assert.equal(el("tags-menu").hidden, true);
-  assert.equal(el("tags-menu").innerHTML, "");
+  // THEN #tag-bar is hidden
+  assert.equal(el("tag-bar").hidden, true);
 });
 
-test("admin-dashboard #41: signed out leaves the tag list empty, the rename modal hidden and sends no tag request", async () => {
+test("admin-dashboard #41: signed out leaves the tag bar hidden, the rename modal hidden and sends no tag request", async () => {
   // GIVEN no tokens and the rename modal starting hidden
   installFakes({ signedIn: false });
 
@@ -1015,8 +1014,9 @@ test("admin-dashboard #41: signed out leaves the tag list empty, the rename moda
   const mod = await boot();
   await mod.ready;
 
-  // THEN the list is empty, the modal is hidden and no tag URL was requested
-  assert.equal(el("tags-list").innerHTML, "");
+  // THEN the tag bar is hidden and empty, the modal is hidden and no tag URL was requested
+  assert.equal(el("tag-bar").hidden, true);
+  assert.equal(el("tag-bar").innerHTML, "");
   assert.equal(el("tag-rename-modal").hidden, true);
   assert.deepEqual(tagCalls(), []);
 });
@@ -1874,7 +1874,7 @@ test("admin-dashboard #48: a rejected rename shows an inline banner, keeps the m
   assert.equal(el("tag-rename-error").hidden, false);
   assert.equal(el("tag-rename-error").innerHTML, "Failed to rename tag: 400 Bad Request");
   assert.equal(el("tag-rename-modal").hidden, false);
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "nature"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "nature"));
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
 });
 
@@ -1957,7 +1957,7 @@ test("admin-dashboard #54: a Delete hides the tag at once and sends an encoded D
   await clickTagControl("delete-tag", "münchen");
 
   // THEN the tag is hidden at once, the toast names it and no DELETE has gone out
-  assert.ok(!hasTagBadge(el("tags-list").innerHTML, "münchen"));
+  assert.ok(!hasTagBadge(el("tag-bar").innerHTML, "münchen"));
   assert.match(el("undo-toasts").innerHTML, /Deleted tag &quot;münchen&quot;\./);
   assert.deepEqual(tagCalls("DELETE"), []);
 
@@ -1983,7 +1983,7 @@ test("admin-dashboard #55: undoing a tag delete keeps the tag listed and sends n
   await closeUndoWindows();
 
   // THEN the tag is listed again and no tag request was sent
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "nature"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "nature"));
   assert.deepEqual(tagCalls("DELETE"), []);
 });
 
@@ -2001,7 +2001,7 @@ test("admin-dashboard #56: a failed Delete shows a dashboard banner and leaves t
   assert.deepEqual(env.alertCalls, []);
   assert.equal(el("dashboard-error").hidden, false);
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete tag: 500 Internal Server Error");
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "nature"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "nature"));
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_1));
 });
 
@@ -2057,8 +2057,8 @@ test("admin-dashboard #60: a catalog tag is editable when its stored match diffe
   // GIVEN the catalog tag "münchen" while the photo stores "munchen"
   await bootTags([photo(ID_1, { categories: ["munchen"] })], [{ name: "münchen", count: 1 }]);
 
-  // THEN it renders Rename and Delete controls instead of a hashtag-only badge
-  const html = el("tags-list").innerHTML;
+  // THEN it renders as a selectable stored tag chip instead of a hashtag-only badge
+  const html = el("tag-bar").innerHTML;
   assert.ok(hasTagBadge(html, "münchen"), html);
   assert.ok(!html.includes("data-hashtag-only"), html);
 });
@@ -3489,10 +3489,10 @@ test("admin-batch-tagging #6: arming multiple tags then clicking Stamp selected 
   assert.ok(cardOf(ID_2).html.includes("✓ Stamped"));
   assert.equal(chipClass("Nature"), "tag-chip on");
   assert.equal(chipClass("Alpine"), "tag-chip on");
-  // AND photos were not re-fetched while the catalog was fetched twice and #tags-list shows the new count
+  // AND photos were not re-fetched while the catalog was fetched twice and #tag-bar shows the new count
   assert.equal(calls("GET", "/api/admin/photos").length, 1);
   assert.equal(calls("GET", CATALOG_URL).length, 2);
-  assert.ok(el("tags-list").innerHTML.includes("#Nature (2)"));
+  assert.ok(el("tag-bar").innerHTML.includes('data-name="Nature" aria-pressed="true">Nature<span class="tag-chip-count">(2)</span>'));
 });
 
 test("admin-batch-tagging #7: a batch stamp stops at the first failed PUT, banners, keeps the selection and still refreshes the catalog", async () => {
@@ -3554,14 +3554,14 @@ test("admin-batch-tagging #8: Enter in .tag-new strips the #, arms the new tag w
   clickCard(ID_1);
   await settle();
 
-  // THEN one PUT carries both categories, ID_1 shows the tile tag and #tags-list updates
+  // THEN one PUT carries both categories, ID_1 shows the tile tag and #tag-bar updates
   const puts = photoPuts();
   assert.equal(puts.length, 1);
   assert.deepEqual(JSON.parse(puts[0].init.body), { categories: ["Nature", "sunset"] });
   assert.ok(tileTagNames(ID_1).includes("sunset"));
   assert.ok(cardOf(ID_1).html.includes("stamped"));
   assert.equal(calls("GET", CATALOG_URL).length, 2);
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "sunset"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "sunset"));
 });
 
 test("admin-batch-tagging #9: removing a tile tag PUTs that photo alone while the bar is busy and keeps the selection", async () => {
@@ -3779,7 +3779,7 @@ test("admin-ux-wiring #10: a failed first load shows a retry banner and empties 
   assert.equal(banner.hidden, false);
   assert.ok(banner.innerHTML.includes("Failed to load dashboard: 500 Internal Server Error"));
   assert.ok(banner.innerHTML.includes('<button type="button" class="ghost sm" data-action="retry-dashboard">Retry</button>'));
-  for (const id of ["collections-list", "tags-list", "photos-grid"]) assert.equal(el(id).innerHTML, "", id);
+  for (const id of ["collections-list", "photos-grid"]) assert.equal(el(id).innerHTML, "", id);
 });
 
 test("admin-ux-wiring #11: Retry reloads the dashboard and clears the banner", async () => {
@@ -3794,7 +3794,7 @@ test("admin-ux-wiring #11: Retry reloads the dashboard and clears the banner", a
   assert.equal(el("dashboard-error").innerHTML, "");
   assert.ok(photoCards(el("photos-grid").innerHTML).some((c) => c.id === ID_A));
   assert.ok(el("collections-list").innerHTML.includes("Summer Alps"));
-  assert.ok(el("tags-list").innerHTML.includes("#nature"));
+  assert.ok(el("tag-bar").innerHTML.includes('data-name="nature"'));
 });
 
 test("admin-ux-wiring #12: a failed reload after a delete keeps the loaded photos", async () => {
@@ -4055,10 +4055,10 @@ test("admin-ux-wiring #26: a repeated Delete while its undo window is open sched
   const photoDel = control("delete-photo", { "data-id": ID_A }, "Delete");
   const collDel = control("delete-collection", { "data-id": "c_alps" }, "Delete");
   for (let i = 0; i < 2; i++) {
-    clickGrid(photoDel);
-    el("collections-list").dispatch("click", { target: collDel });
     selectTag("nature");
     clickTagsMenu("delete-selected-tags");
+    clickGrid(photoDel);
+    el("collections-list").dispatch("click", { target: collDel });
   }
   await flush();
   // THEN each delete opened one undo window and nothing has been sent yet
@@ -4188,7 +4188,7 @@ test("admin-ux-wiring #34: a 401 mid-stamp renders the signed-out view and repai
   assert.equal(photoPuts().length, 2);
   assert.deepEqual(env.alertCalls, []);
   assert.equal(el("tag-bar").hidden, true);
-  assert.equal(el("tags-list").innerHTML, "");
+  assert.equal(el("tag-bar").innerHTML, "");
   assert.ok(el("photos-grid").innerHTML.includes(NO_PHOTOS_MSG));
   assertSessionExpired();
 });
@@ -4604,45 +4604,45 @@ test("admin-enhance #4: labels arriving after the modal was closed and reopened 
 // ---------------------------------------------------------------------------
 // Tags panel: single menu, multi-select, multi-merge, multi-delete, double-tap
 // ---------------------------------------------------------------------------
-test("admin-tags-menu #1: single menu adapts to 0, 1, and multiple selected tags, with Select all, Clear and Filter", async () => {
+test("admin-tags-menu #1: unified tag bar adapts to 0, 1, and multiple selected tags, with Select all, Clear and Filter", async () => {
   await bootTags(
     [photo(ID_1, { categories: ["nature", "woods"] }), photo(ID_2, { categories: ["water"] })],
     [{ name: "nature", count: 1 }, { name: "woods", count: 1 }, { name: "water", count: 1 }],
   );
-  // 0 selected: hint + Select all
-  assert.equal(el("tags-menu").hidden, false);
-  assert.match(el("tags-menu").innerHTML, /Double-click or double-tap to rename/);
-  assert.match(el("tags-menu").innerHTML, /data-action="select-all-tags"/);
-  assert.doesNotMatch(el("tags-menu").innerHTML, /data-action="delete-selected-tags"/);
+  // 0 selected: Select all tags, no delete
+  assert.equal(el("tag-bar").hidden, false);
+  assert.match(el("tag-bar").innerHTML, /data-action="select-all-tags"/);
+  assert.doesNotMatch(el("tag-bar").innerHTML, /data-action="delete-tags"/);
 
-  // 1 selected: Filter, Rename, Delete, Select all, Clear
+  // 1 selected: Filter, Rename, Delete tag, Clear tags
   selectTag("nature");
-  assert.match(el("tags-menu").innerHTML, /<strong>1<\/strong> selected/);
-  assert.match(el("tags-menu").innerHTML, /data-action="filter-selected-tag"/);
-  assert.match(el("tags-menu").innerHTML, /data-action="rename-selected-tag"/);
-  assert.match(el("tags-menu").innerHTML, /data-action="delete-selected-tags"/);
-  assert.match(el("tags-menu").innerHTML, /data-action="clear-tag-selection"/);
+  assert.match(el("tag-bar").innerHTML, /1 tag armed/);
+  assert.match(el("tag-bar").innerHTML, /data-action="filter-tag"/);
+  assert.match(el("tag-bar").innerHTML, /data-action="rename-tag"/);
+  assert.match(el("tag-bar").innerHTML, /data-action="delete-tags"/);
+  assert.match(el("tag-bar").innerHTML, /data-action="clear-armed"/);
 
-  // Filter action filters #photos-grid
-  clickTagsMenu("filter-selected-tag");
+  // Filter action filters #photos-grid and disarms so clicking filtered photos won't unstamp them
+  clickTagsMenu("filter-tag");
   assert.equal(el("photos-filter-bar").hidden, false);
   assert.match(el("photos-filter-bar").innerHTML, /#nature/);
 
-  // 2 selected: Merge… and Delete (2) replace Filter/Rename
+  // 2 selected: Merge… and Delete tags (2) replace Filter/Rename
+  selectTag("nature");
   selectTag("woods");
-  assert.match(el("tags-menu").innerHTML, /<strong>2<\/strong> selected/);
-  assert.match(el("tags-menu").innerHTML, /data-action="merge-selected-tags"/);
-  assert.match(el("tags-menu").innerHTML, />Delete \(2\)</);
-  assert.doesNotMatch(el("tags-menu").innerHTML, /data-action="rename-selected-tag"/);
+  assert.match(el("tag-bar").innerHTML, /2 tags armed/);
+  assert.match(el("tag-bar").innerHTML, /data-action="merge-tags"/);
+  assert.match(el("tag-bar").innerHTML, />Delete tags \(2\)</);
+  assert.doesNotMatch(el("tag-bar").innerHTML, /data-action="rename-tag"/);
 
-  // Select all selects all 3 and hides Select all
+  // Select all tags selects all 3 and hides Select all tags
   clickTagsMenu("select-all-tags");
-  assert.match(el("tags-menu").innerHTML, /<strong>3<\/strong> selected/);
-  assert.doesNotMatch(el("tags-menu").innerHTML, /data-action="select-all-tags"/);
+  assert.match(el("tag-bar").innerHTML, /3 tags armed/);
+  assert.doesNotMatch(el("tag-bar").innerHTML, /data-action="select-all-tags"/);
 
-  // Clear resets to 0 selected
-  clickTagsMenu("clear-tag-selection");
-  assert.match(el("tags-menu").innerHTML, /Double-click or double-tap to rename/);
+  // Clear resets to 0 armed
+  clickTagsMenu("clear-armed");
+  assert.doesNotMatch(el("tag-bar").innerHTML, /tags armed/);
 });
 
 // Bulk tag routes: one POST /api/admin/tags/bulk replaces the per-tag PUT/DELETE loops.
@@ -4767,9 +4767,9 @@ test("admin-tags-menu #3: deleting multiple selected tags uses one undo toast; U
   clickTagsMenu("delete-selected-tags");
 
   // Hidden at once under a single undo toast
-  assert.ok(!hasTagBadge(el("tags-list").innerHTML, "alps"));
-  assert.ok(!hasTagBadge(el("tags-list").innerHTML, "peaks"));
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "water"));
+  assert.ok(!hasTagBadge(el("tag-bar").innerHTML, "alps"));
+  assert.ok(!hasTagBadge(el("tag-bar").innerHTML, "peaks"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "water"));
   assert.equal(env.undoWindows.length, 1);
   assert.match(el("undo-toasts").innerHTML, /Deleted 2 tags\./);
   assert.deepEqual(tagCalls(), []);
@@ -4777,8 +4777,8 @@ test("admin-tags-menu #3: deleting multiple selected tags uses one undo toast; U
   // Undo restores both tags and sends nothing
   clickUndo();
   await closeUndoWindows();
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "alps"));
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "peaks"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "alps"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "peaks"));
   assert.deepEqual(tagCalls(), []);
 
   // Re-select and let the undo window expire
@@ -4796,18 +4796,23 @@ test("admin-tags-menu #3: deleting multiple selected tags uses one undo toast; U
 });
 
 test("admin-bulk-client #6: a failed bulk delete shows the banner after the reload and lists the reloaded tags", async () => {
-  // GIVEN the bulk POST answering 500 and the reload's catalog listing peaks and water only
+  // GIVEN the bulk POST answering 500 and the reload returning peaks and water only
+  let photoGets = 0;
   await deleteSelectedAndExpire({
     [`POST ${BULK_URL}`]: ISE,
+    "GET /api/admin/photos": () =>
+      jsonResponse({
+        photos: ++photoGets === 1 ? DELETE_PHOTOS : [photo(ID_1, { categories: ["peaks"] }), photo(ID_2, { categories: ["water"] })],
+      }),
     ...catalogSequence(DELETE_TAGS, [{ name: "peaks", count: 1 }, { name: "water", count: 1 }]),
   });
 
-  // THEN the banner survives the reload, both lists were re-fetched after the POST and #tags-list shows the reloaded tags
+  // THEN the banner survives the reload, both lists were re-fetched after the POST and #tag-bar shows the reloaded tags
   assert.equal(el("dashboard-error").hidden, false);
   assert.equal(el("dashboard-error").innerHTML, "Failed to delete tags: 500 Internal Server Error");
   assert.equal(bulkCalls().length, 1);
   assertRefreshedAfter(bulkCalls()[0]);
-  const html = el("tags-list").innerHTML;
+  const html = el("tag-bar").innerHTML;
   assert.ok(hasTagBadge(html, "peaks"), html);
   assert.ok(hasTagBadge(html, "water"), html);
   assert.ok(!hasTagBadge(html, "alps"), html);
@@ -4840,8 +4845,8 @@ test("admin-bulk-client #8: Undo on a multi-tag delete sends no bulk POST and no
   // THEN no request went out and both tags are listed again
   assert.deepEqual(bulkCalls(), []);
   assert.deepEqual(tagCalls("DELETE"), []);
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "alps"));
-  assert.ok(hasTagBadge(el("tags-list").innerHTML, "peaks"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "alps"));
+  assert.ok(hasTagBadge(el("tag-bar").innerHTML, "peaks"));
 });
 
 test("admin-bulk-client #9: deleting one selected tag still sends one DELETE and no bulk POST", async () => {
@@ -4888,16 +4893,16 @@ test("admin-tags-menu #4: mobile double-tap on a tag opens the rename modal and 
   const touch = { clientX: 40, clientY: 20 };
 
   // Tap 1: touchstart -> touchend -> click (selects tag)
-  el("tags-list").dispatch("touchstart", { touches: [touch] });
-  el("tags-list").dispatch("touchend", { target: badge, changedTouches: [touch] });
-  el("tags-list").dispatch("click", { target: badge });
-  assert.match(el("tags-menu").innerHTML, /<strong>1<\/strong> selected/);
+  el("tag-bar").dispatch("touchstart", { touches: [touch] });
+  el("tag-bar").dispatch("touchend", { target: badge, changedTouches: [touch] });
+  el("tag-bar").dispatch("click", { target: badge });
+  assert.match(el("tag-bar").innerHTML, /1 tag armed/);
   assert.equal(el("tag-rename-modal").hidden, true);
 
   // Tap 2 within 350ms: opens rename modal and reverts selection back to 0
   let prevented = false;
-  el("tags-list").dispatch("touchstart", { touches: [touch] });
-  el("tags-list").dispatch("touchend", {
+  el("tag-bar").dispatch("touchstart", { touches: [touch] });
+  el("tag-bar").dispatch("touchend", {
     target: badge,
     changedTouches: [touch],
     preventDefault: () => { prevented = true; },
@@ -4905,13 +4910,13 @@ test("admin-tags-menu #4: mobile double-tap on a tag opens the rename modal and 
   assert.equal(prevented, true);
   assert.equal(el("tag-rename-modal").hidden, false);
   assert.equal(el("tag-rename-old").value, "nature");
-  assert.doesNotMatch(el("tags-menu").innerHTML, /selected/);
+  assert.doesNotMatch(el("tag-bar").innerHTML, /1 tag armed/);
 });
 
 test("admin-tags-menu #5: F2 on a focused stored tag opens the rename modal", async () => {
   await bootTags(NATURE_ONE, NATURE_ONE_TAGS);
   const badge = tagBadge("nature");
-  el("tags-list").dispatch("keydown", { key: "F2", target: badge });
+  el("tag-bar").dispatch("keydown", { key: "F2", target: badge });
   assert.equal(el("tag-rename-modal").hidden, false);
   assert.equal(el("tag-rename-old").value, "nature");
 });
@@ -5235,8 +5240,9 @@ test("admin-stamp-stale-tags #1: filter on #X, unstamp the only photo, its card 
   await bootSignedIn(server, {
     [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ categories: [], tags: [] }),
   });
-  const badge = { textContent: "#Nature (1)", dataset: {}, closest: (sel) => (sel === ".tag-badge" ? badge : null) };
-  el("tags-list").dispatch("click", { target: badge });
+  selectTag("Nature");
+  clickTagsMenu("filter-tag");
+  clickTagsMenu("clear-armed");
   assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
 
   // WHEN the Nature tile tag is removed from ID_1 and the dashboard settles
@@ -5257,8 +5263,9 @@ test("admin-stamp-stale-tags #2: filter on #X, remove the tile tag while a hasht
   await bootSignedIn(server, {
     [`PUT /api/admin/photos/${ID_1}`]: () => jsonResponse({ categories: [], tags: ["Nature"] }),
   });
-  const badge = { textContent: "#Nature (1)", dataset: {}, closest: (sel) => (sel === ".tag-badge" ? badge : null) };
-  el("tags-list").dispatch("click", { target: badge });
+  selectTag("Nature");
+  clickTagsMenu("filter-tag");
+  clickTagsMenu("clear-armed");
   assert.equal(photoCards(el("photos-grid").innerHTML).length, 1);
 
   // WHEN the Nature tile tag is removed from ID_1 and the dashboard settles
@@ -7496,4 +7503,123 @@ test("admin-gphotos #13: picked files arriving while an upload runs are not drop
   releaseUpload();
   await settle();
   assert.deepEqual(presignBodies().map((b) => b.filename), ["f.jpg"]);
+});
+
+// ---------------------------------------------------------------------------
+// Tabbed Admin Tools Shell
+// ---------------------------------------------------------------------------
+test("admin-tabs #1: switching tabs, keyboard navigation, collapse/expand, counts, and signed-out hiding", async () => {
+  const server = makeServer({
+    photos: [photo(ID_1, { categories: ["nature"] })],
+    collections: [{ id: "c1", title: "Alps", count: 1 }, { id: "c2", title: "City", count: 0 }],
+    tags: [{ name: "nature", count: 1 }],
+  });
+  installFakes({
+    signedIn: true,
+    routes: {
+      ...server.routes,
+      "GET /api/admin/archives": jsonResponse({
+        archives: [{ id: "a".repeat(32), name: "IG 2025", zipCount: 1, postCount: 10, indexedAt: 1700000000 }],
+      }),
+    },
+  });
+  // Add tabbed workspace elements to the fake DOM
+  const mkTabEl = (id, opts = {}) => {
+    const e = {
+      id,
+      hidden: Boolean(opts.hidden),
+      innerHTML: "",
+      textContent: "",
+      title: "",
+      attrs: {},
+      classList: {
+        _set: new Set(),
+        toggle(c, on) {
+          if (on === undefined) {
+            if (this._set.has(c)) this._set.delete(c);
+            else this._set.add(c);
+          } else if (on) this._set.add(c);
+          else this._set.delete(c);
+        },
+        contains(c) {
+          return this._set.has(c);
+        },
+      },
+      listeners: {},
+      addEventListener(type, fn) {
+        (this.listeners[type] ||= []).push(fn);
+      },
+      dispatch(type, ev = {}) {
+        const event = { type, target: e, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...ev };
+        for (const fn of this.listeners[type] || []) fn(event);
+        return event;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      focus() {
+        document.activeElement = e;
+      },
+    };
+    env.els[id] = e;
+    return e;
+  };
+  mkTabEl("admin-tabs-shell");
+  mkTabEl("admin-tablist");
+  mkTabEl("tab-upload");
+  mkTabEl("tab-collections");
+  mkTabEl("tab-ig");
+  mkTabEl("tab-count-collections");
+  mkTabEl("tab-count-ig");
+  mkTabEl("admin-tabs-toggle");
+  mkTabEl("collections-section", { hidden: true });
+
+  const mod = await boot();
+  await mod.ready;
+
+  // Default state: Upload tab active, Collections and IG hidden, counts populated
+  assert.equal(el("admin-tabs-shell").hidden, false);
+  assert.equal(el("upload-section").hidden, false);
+  assert.equal(el("collections-section").hidden, true);
+  assert.equal(el("ig-section").hidden, true);
+  assert.equal(el("tab-upload").attrs["aria-selected"], "true");
+  assert.equal(el("tab-collections").attrs["aria-selected"], "false");
+  assert.equal(el("tab-count-collections").textContent, "2");
+  assert.equal(el("tab-count-ig").textContent, "1");
+
+  // Click Collections tab
+  const tabTarget = (name) => {
+    const t = { dataset: { tab: name }, closest: (s) => (s === "[data-tab]" ? t : null) };
+    return t;
+  };
+  el("admin-tablist").dispatch("click", { target: tabTarget("collections") });
+  assert.equal(el("upload-section").hidden, true);
+  assert.equal(el("collections-section").hidden, false);
+  assert.equal(el("ig-section").hidden, true);
+  assert.equal(el("tab-collections").attrs["aria-selected"], "true");
+
+  // ArrowRight moves to IG tab and focuses it
+  el("admin-tablist").dispatch("keydown", { key: "ArrowRight", target: tabTarget("collections") });
+  assert.equal(el("ig-section").hidden, false);
+  assert.equal(el("collections-section").hidden, true);
+  assert.equal(el("tab-ig").attrs["aria-selected"], "true");
+  assert.equal(document.activeElement, el("tab-ig"));
+
+  // Home moves back to Upload tab
+  el("admin-tablist").dispatch("keydown", { key: "Home", target: tabTarget("ig") });
+  assert.equal(el("upload-section").hidden, false);
+  assert.equal(el("tab-upload").attrs["aria-selected"], "true");
+
+  // Hide button collapses the active panel; clicking a tab re-expands it
+  el("admin-tabs-toggle").dispatch("click");
+  assert.equal(el("upload-section").hidden, true);
+  assert.equal(el("admin-tabs-toggle").attrs["aria-expanded"], "false");
+  assert.equal(el("admin-tabs-toggle").textContent, "Show");
+  assert.equal(el("admin-tabs-shell").classList.contains("collapsed"), true);
+
+  el("admin-tablist").dispatch("click", { target: tabTarget("collections") });
+  assert.equal(el("collections-section").hidden, false);
+  assert.equal(el("admin-tabs-toggle").attrs["aria-expanded"], "true");
+  assert.equal(el("admin-tabs-toggle").textContent, "Hide");
+  assert.equal(el("admin-tabs-shell").classList.contains("collapsed"), false);
 });
