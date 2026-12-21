@@ -89,6 +89,8 @@ IMAGE_HOST = os.environ.get("IMAGE_HOST", "").rstrip("/")
 
 COGNITO_DOMAIN = os.environ.get("COGNITO_DOMAIN", "")
 COGNITO_CLIENT_ID = os.environ.get("COGNITO_CLIENT_ID", "")
+# OAuth web client id for the Google Photos Picker (public); empty leaves it out of the config.
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
 COGNITO_REGION = os.environ.get("COGNITO_REGION", "")
 SITE_URL = os.environ.get("SITE_URL", "").rstrip("/")
 # Processor Lambda name: it owns Pillow + Rekognition, so on-demand labels go through it.
@@ -553,7 +555,7 @@ def _list_geotagged() -> list[dict]:
 def _config() -> dict:
     # Cognito sends the browser back to the admin portal after login and logout.
     admin_url = f"{SITE_URL}/admin/" if SITE_URL else "/admin/"
-    return {
+    config = {
         "cognito": {
             "domain": COGNITO_DOMAIN,
             "clientId": COGNITO_CLIENT_ID,
@@ -562,6 +564,9 @@ def _config() -> dict:
             "logoutUri": admin_url,
         }
     }
+    if GOOGLE_CLIENT_ID:
+        config["googleClientId"] = GOOGLE_CLIENT_ID
+    return config
 
 
 def _admin_photos() -> list[dict]:

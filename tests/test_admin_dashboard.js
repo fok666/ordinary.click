@@ -38,6 +38,8 @@ const GLOBAL_NAMES = [
   "L",
   "setTimeout",
   "clearTimeout",
+  "google",
+  "open",
 ];
 
 const CONTROL_IDS = ["upload-section", "admin-dropzone", "upload-file-input", "btn-new-collection", "ig-section"];
@@ -320,6 +322,9 @@ function buildDom(signedIn, { tagBar = true } = {}) {
   add("replace-file-input");
   add("replace-status");
   add("replace-cancel");
+  add("gphotos-upload", { hidden: true });
+  add("gphotos-upload-status", { hidden: true });
+  add("gphotos-replace", { hidden: true });
   add("dashboard-notice", { hidden: true });
   add("meta-modal", { hidden: true });
   add("meta-form");
@@ -465,6 +470,7 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
     els: buildDom(signedIn, { tagBar }),
     windowListeners: {},
     timers: new Set(),
+    appended: [], // elements appended to document.head (the GIS <script>)
   };
   const docListeners = {};
   const doc = {
@@ -472,6 +478,8 @@ function installFakes({ signedIn = true, href = "https://ordinary.click/admin/",
     getElementById: (id) => env.els[id] ?? null,
     addEventListener: (type, fn) => (docListeners[type] ||= []).push(fn),
     removeEventListener() {},
+    createElement: (tag) => Object.assign(new FakeEl(""), { tagName: String(tag).toUpperCase() }),
+    head: { appendChild: (node) => (env.appended.push(node), node) },
     dispatch(type, extra = {}) {
       const ev = makeEvent(type, extra.target ?? doc, extra);
       for (const fn of (docListeners[type] || []).slice()) fn.call(doc, ev);
@@ -6882,4 +6890,597 @@ test("admin-replace #7: the dialog cannot be closed while the replace runs", asy
   await settle();
   assert.equal(el("replace-modal").hidden, true);
   assert.equal(el("replace-cancel").disabled, false);
+});
+
+// ---------------------------------------------------------------------------
+// From Google Photos: buttons in the upload box and the Replace dialog
+// ---------------------------------------------------------------------------
+const GIS_SRC = "https://accounts.google.com/gsi/client";
+const GP_API = "https://photospicker.googleapis.com/v1";
+const PICKER_URI = "https://photos.google.com/picker/s1?a=1&b=2";
+const CONNECT = "Connect Google Photos";
+const CHOOSE = "Choose from Google Photos";
+const STOP = "Stop waiting for Google Photos";
+const GP_IDS = ["gphotos-upload", "gphotos-replace"];
+// The waiting status: the stage text and a link to the picker, escaped.
+const WAITING_HTML =
+  'Waiting for Google Photos\u2026 <a href="https://photos.google.com/picker/s1?a=1&amp;b=2/autoclose" target="_blank" rel="noopener">Open Google Photos</a>';
+// A session poll that never reports a choice; the 60 s poll timer is cleared after each test.
+const NOT_CHOSEN_YET = {
+  [`GET ${GP_API}/sessions/s1`]: () => jsonResponse({ id: "s1", mediaItemsSet: false, pollingConfig: { pollInterval: "60s" } }),
+};
+
+const gisScripts = () => env.appended.filter((n) => n.tagName === "SCRIPT" && n.src === GIS_SRC);
+
+// A GIS stand-in: requestAccessToken answers the token callback at once (or the error when given).
+function installGoogle({ error = null } = {}) {
+  const g = { configs: [], requests: 0 };
+  g.accounts = {
+    oauth2: {
+      initTokenClient(cfg) {
+        g.configs.push(cfg);
+        return {
+          requestAccessToken() {
+            g.requests += 1;
+            cfg.callback(error ? { error } : { access_token: "gp-token", expires_in: 3600 });
+          },
+        };
+      },
+    },
+  };
+  setGlobal("google", g);
+  return g;
+}
+
+// window.open stand-in: records each call, returns a fake window or null (blocked).
+function installOpen({ blocked = false } = {}) {
+  const opened = [];
+  setGlobal("open", (url) => {
+    const w = { location: url, closed: false, close() { this.closed = true; } };
+    opened.push(w);
+    return blocked ? null : w;
+  });
+  return opened;
+}
+
+function imageResponse(text, type = "image/jpeg") {
+  return {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    headers: { get: (n) => (n.toLowerCase() === "content-type" ? type : null) },
+    blob: async () => new Blob([text], { type }),
+  };
+}
+
+// Picker API routes: session s1, chosen at the first poll, listing `items` ({name, bytes, type, kind}).
+function pickerRoutes(items) {
+  const routes = {
+    [`POST ${GP_API}/sessions`]: () => jsonResponse({ id: "s1", pickerUri: PICKER_URI }),
+    [`GET ${GP_API}/sessions/s1`]: () => jsonResponse({ id: "s1", mediaItemsSet: true }),
+    [`GET ${GP_API}/mediaItems?sessionId=s1&pageSize=100`]: () =>
+      jsonResponse({
+        mediaItems: items.map((it, i) => ({
+          id: `m${i}`,
+          type: it.kind ?? "PHOTO",
+          mediaFile: { baseUrl: `https://lh3.googleusercontent.com/m${i}`, filename: it.name },
+        })),
+      }),
+    [`DELETE ${GP_API}/sessions/s1`]: () => noContent(),
+  };
+  items.forEach((it, i) => {
+    routes[`GET https://lh3.googleusercontent.com/m${i}=d`] = () => imageResponse(it.bytes, it.type ?? "image/jpeg");
+  });
+  return routes;
+}
+
+// Signed-in boot whose /api/config carries `config`; fires the GIS script's load unless `load` is false.
+async function bootGoogle({ config = { googleClientId: "gp-client" }, routes = {}, photos = [photo(ID_A)], load = true } = {}) {
+  await bootSignedIn(makeServer({ photos }), { "GET /api/config": jsonResponse(config), ...routes });
+  await settle();
+  if (load && gisScripts().length) {
+    gisScripts()[0].dispatch("load");
+    await settle();
+  }
+}
+
+async function tap(id) {
+  el(id).dispatch("click");
+  await settle();
+}
+
+test("admin-gphotos #1: no client id: no GIS script and buttons stay hidden", async () => {
+  // GIVEN /api/config without googleClientId
+  installGoogle();
+  await bootGoogle({ config: { devMode: true } });
+  // THEN no GIS script was added and both buttons are still hidden
+  assert.equal(gisScripts().length, 0);
+  assert.equal(env.appended.length, 0);
+  for (const id of GP_IDS) assert.equal(el(id).hidden, true, `#${id}.hidden`);
+});
+
+test("admin-gphotos #1b: an unreachable /api/config leaves the buttons hidden", async () => {
+  // GIVEN /api/config answering 404 (unrouted)
+  await bootSignedIn(makeServer({ photos: [photo(ID_A)] }));
+  await settle();
+  // THEN nothing was appended and the buttons stay hidden
+  assert.equal(env.appended.length, 0);
+  for (const id of GP_IDS) assert.equal(el(id).hidden, true, `#${id}.hidden`);
+});
+
+test('admin-gphotos #2: client id: buttons shown with "Connect Google Photos"', async () => {
+  // GIVEN a client id, before the GIS script loaded
+  installGoogle();
+  await bootGoogle({ load: false });
+  // THEN exactly one async GIS script was appended
+  assert.equal(gisScripts().length, 1);
+  assert.equal(gisScripts()[0].async, true);
+  // AND the buttons are visible but disabled while it loads
+  for (const id of GP_IDS) {
+    assert.equal(el(id).hidden, false, `#${id}.hidden`);
+    assert.equal(el(id).disabled, true, `#${id}.disabled`);
+  }
+  // WHEN the script loads
+  gisScripts()[0].dispatch("load");
+  await settle();
+  // THEN both are enabled and say "Connect Google Photos"
+  for (const id of GP_IDS) {
+    assert.equal(el(id).disabled, false, `#${id}.disabled`);
+    assert.equal(el(id).textContent, CONNECT);
+  }
+});
+
+test("admin-gphotos #2b: a GIS script that fails to load keeps the buttons hidden", async () => {
+  // GIVEN a client id
+  await bootGoogle({ load: false });
+  // WHEN the script fails to load
+  gisScripts()[0].dispatch("error");
+  await settle();
+  // THEN both buttons are hidden
+  for (const id of GP_IDS) assert.equal(el(id).hidden, true, `#${id}.hidden`);
+});
+
+test('admin-gphotos #3: after connect the label is "Choose from Google Photos"', async () => {
+  // GIVEN loaded GIS
+  const g = installGoogle();
+  await bootGoogle();
+  // WHEN the upload button is tapped
+  await tap("gphotos-upload");
+  // THEN GIS was asked for a token with our client id, nothing was picked
+  assert.equal(g.requests, 1);
+  assert.equal(g.configs[0].client_id, "gp-client");
+  assert.equal(calls("POST", `${GP_API}/sessions`).length, 0);
+  // AND both buttons now say "Choose from Google Photos"
+  for (const id of GP_IDS) assert.equal(el(id).textContent, CHOOSE);
+});
+
+test("admin-gphotos #3b: a cancelled sign-in shows its message and keeps Connect", async () => {
+  // GIVEN GIS answering with an error
+  installGoogle({ error: "access_denied" });
+  await bootGoogle();
+  // WHEN Connect is tapped
+  await tap("gphotos-upload");
+  // THEN the status says so and the label is unchanged
+  assert.equal(el("gphotos-upload-status").hidden, false);
+  assert.equal(el("gphotos-upload-status").textContent, "Google sign-in was cancelled.");
+  assert.equal(el("gphotos-upload").textContent, CONNECT);
+});
+
+test("admin-gphotos #4: upload tap uploads picked files and reports skipped", async () => {
+  // GIVEN a connected client and a pick of two photos and one video
+  installGoogle();
+  const opened = installOpen();
+  const items = [
+    { name: "IMG_1.HEIC", bytes: "p1" },
+    { name: "IMG_2.png", bytes: "p2", type: "image/png" },
+    { name: "clip.mp4", bytes: "v", kind: "VIDEO" },
+  ];
+  await bootGoogle({ routes: { ...uploadRoutes(), ...pickerRoutes(items) } });
+  await tap("gphotos-upload");
+  // WHEN the upload button is tapped again
+  await tap("gphotos-upload");
+  // THEN a window was opened and pointed at the picker, for at most 50 items
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].location, `${PICKER_URI}/autoclose`);
+  const session = calls("POST", `${GP_API}/sessions`);
+  assert.equal(session.length, 1);
+  assert.deepEqual(JSON.parse(session[0].init.body), { pickingConfig: { maxItemCount: "50" } });
+  // AND both photos were uploaded with their converted names
+  const presigns = calls("POST", "/api/admin/uploads").map((c) => JSON.parse(c.init.body));
+  assert.equal(presigns.length, 2);
+  assert.deepEqual(presigns.map((b) => [b.hash, b.filename]), [[sha256Hex("p1"), "IMG_1.jpg"], [sha256Hex("p2"), "IMG_2.png"]]);
+  // AND the Google token never reached our API
+  for (const c of env.calls.filter((c) => c.url.startsWith("/"))) {
+    assert.notEqual(header(c.init, "authorization"), "Bearer gp-token");
+  }
+  // AND the status reports the skipped item
+  assert.equal(el("gphotos-upload-status").hidden, false);
+  assert.match(el("gphotos-upload-status").textContent, /^Skipped 1 item\(s\): videos or unsupported files\.$/);
+  assert.equal(el("gphotos-upload").disabled, false);
+});
+
+test("admin-gphotos #4b: upload status shows waiting, then downloading", async () => {
+  // GIVEN a connected client whose session poll and item list are held
+  installGoogle();
+  installOpen();
+  let releasePoll;
+  let releaseList;
+  const poll = new Promise((r) => (releasePoll = r));
+  const list = new Promise((r) => (releaseList = r));
+  const routes = pickerRoutes([{ name: "a.jpg", bytes: "p1" }]);
+  const pollRoute = routes[`GET ${GP_API}/sessions/s1`];
+  const listRoute = routes[`GET ${GP_API}/mediaItems?sessionId=s1&pageSize=100`];
+  routes[`GET ${GP_API}/sessions/s1`] = async () => (await poll, pollRoute());
+  routes[`GET ${GP_API}/mediaItems?sessionId=s1&pageSize=100`] = async () => (await list, listRoute());
+  await bootGoogle({ routes: { ...uploadRoutes(), ...routes } });
+  await tap("gphotos-upload");
+  // WHEN the upload button is tapped
+  el("gphotos-upload").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN the status waits with a link to the picker, and the button stays enabled as "Stop waiting for Google Photos"
+  assert.equal(el("gphotos-upload-status").innerHTML, WAITING_HTML);
+  assert.equal(el("gphotos-upload-status").hidden, false);
+  assert.equal(el("gphotos-upload").disabled, false);
+  assert.equal(el("gphotos-upload").textContent, STOP);
+  // AND after the pick it downloads, with the button disabled
+  releasePoll();
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  assert.equal(el("gphotos-upload-status").textContent, "Downloading from Google Photos\u2026");
+  assert.equal(el("gphotos-upload").disabled, true);
+  releaseList();
+  await settle();
+  assert.equal(calls("POST", "/api/admin/uploads").length, 1);
+  assert.equal(el("gphotos-upload").disabled, false);
+  assert.equal(el("gphotos-upload").textContent, CHOOSE);
+});
+
+test("admin-gphotos #4c: tapping Stop waiting aborts the pick and uploads nothing", async () => {
+  // GIVEN a connected client waiting on a session that is never chosen
+  installGoogle();
+  const opened = installOpen();
+  const routes = { ...uploadRoutes(), ...pickerRoutes([{ name: "a.jpg", bytes: "p1" }]), ...NOT_CHOSEN_YET };
+  await bootGoogle({ routes });
+  await tap("gphotos-upload");
+  el("gphotos-upload").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  assert.equal(el("gphotos-upload").textContent, STOP);
+  // WHEN Stop waiting is tapped
+  await tap("gphotos-upload");
+  // THEN the session was deleted, the window closed, nothing uploaded and no message shown
+  assert.equal(calls("DELETE", `${GP_API}/sessions/s1`).length, 1);
+  assert.equal(opened[0].closed, true);
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.equal(calls("GET", `${GP_API}/mediaItems?sessionId=s1&pageSize=100`).length, 0);
+  assert.equal(el("gphotos-upload-status").textContent, "");
+  assert.equal(el("gphotos-upload-status").hidden, true);
+  // AND the button is back to "Choose from Google Photos"
+  assert.equal(el("gphotos-upload").textContent, CHOOSE);
+  assert.equal(el("gphotos-upload").disabled, false);
+});
+
+test("admin-gphotos #5: replace tap replaces with the picked file", async () => {
+  // GIVEN the Replace dialog open on photo A and a connected client picking one photo
+  installGoogle();
+  installOpen();
+  const routes = {
+    ...replaceRoutes(() => jsonResponse(photo(NEW_ID))),
+    ...pickerRoutes([{ name: "IMG_9.HEIC", bytes: "gp-new" }]),
+  };
+  await bootGoogle({ routes });
+  clickReplace();
+  await tap("gphotos-replace");
+  assert.equal(el("gphotos-replace").textContent, CHOOSE);
+  // WHEN the replace button is tapped
+  await tap("gphotos-replace");
+  // THEN the picker allowed one item and the replace route got the picked file's hash
+  assert.deepEqual(JSON.parse(calls("POST", `${GP_API}/sessions`)[0].init.body), { pickingConfig: { maxItemCount: "1" } });
+  const post = calls("POST", `/api/admin/photos/${ID_A}/replace`);
+  assert.equal(post.length, 1);
+  assert.deepEqual(JSON.parse(post[0].init.body), { newId: sha256Hex("gp-new") });
+  // AND the dialog closed with the confirmation
+  assert.equal(el("replace-modal").hidden, true);
+  assert.equal(el("dashboard-notice").innerHTML, "Photo replaced");
+});
+
+test("admin-gphotos #5b: while waiting, Cancel stays enabled and closing the dialog aborts the pick", async () => {
+  // GIVEN the dialog open, connected, waiting on a session that is never chosen
+  installGoogle();
+  const opened = installOpen();
+  const routes = {
+    ...replaceRoutes(() => jsonResponse(photo(NEW_ID))),
+    ...pickerRoutes([{ name: "n.jpg", bytes: "gp-new" }]),
+    ...NOT_CHOSEN_YET,
+  };
+  await bootGoogle({ routes });
+  clickReplace();
+  await tap("gphotos-replace");
+  // WHEN the replace button is tapped and the owner has not chosen yet
+  el("gphotos-replace").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN the dialog can still be closed, while neither source can start another replace
+  assert.equal(el("replace-status").innerHTML, WAITING_HTML);
+  assert.equal(el("replace-cancel").disabled, false);
+  assert.equal(el("gphotos-replace").disabled, true);
+  assert.equal(el("replace-file-input").disabled, true);
+  // WHEN Cancel is clicked
+  el("replace-cancel").dispatch("click");
+  await settle();
+  // THEN the dialog closed, the pick was aborted (session deleted, window closed) and nothing was replaced
+  assert.equal(el("replace-modal").hidden, true);
+  assert.equal(calls("DELETE", `${GP_API}/sessions/s1`).length, 1);
+  assert.equal(opened[0].closed, true);
+  assert.equal(calls("POST", `/api/admin/photos/${ID_A}/replace`).length, 0);
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+  assert.equal(el("replace-status").textContent, "");
+  // AND the dialog opens usable again
+  clickReplace();
+  assert.equal(el("gphotos-replace").disabled, false);
+  assert.equal(el("replace-file-input").disabled, false);
+  assert.equal(el("gphotos-replace").textContent, CHOOSE);
+});
+
+test("admin-gphotos #5c: from downloading until the replace ends the dialog cannot be closed", async () => {
+  // GIVEN the dialog open, connected, with the chosen items' list held
+  installGoogle();
+  installOpen();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const routes = { ...replaceRoutes(() => jsonResponse(photo(NEW_ID))), ...pickerRoutes([{ name: "n.jpg", bytes: "gp-new" }]) };
+  const listKey = `GET ${GP_API}/mediaItems?sessionId=s1&pageSize=100`;
+  const list = routes[listKey];
+  routes[listKey] = async () => (await gate, list());
+  await bootGoogle({ routes });
+  clickReplace();
+  await tap("gphotos-replace");
+  // WHEN the replace button is tapped and the photo was chosen
+  el("gphotos-replace").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN it downloads and the dialog cannot be closed
+  assert.equal(el("replace-status").textContent, "Downloading from Google Photos\u2026");
+  assert.equal(el("replace-cancel").disabled, true);
+  el("replace-cancel").dispatch("click");
+  assert.equal(el("replace-modal").hidden, false);
+  // AND once everything finishes the dialog is closed and usable again
+  release();
+  await settle();
+  assert.equal(calls("POST", `/api/admin/photos/${ID_A}/replace`).length, 1);
+  assert.equal(el("replace-modal").hidden, true);
+  assert.equal(el("replace-cancel").disabled, false);
+  assert.equal(el("gphotos-replace").disabled, false);
+});
+
+test("admin-gphotos #6: blocked popup shows an Open Google Photos link", async () => {
+  // GIVEN a blocked popup and a session poll that is held
+  installGoogle();
+  installOpen({ blocked: true });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const routes = pickerRoutes([{ name: "a.jpg", bytes: "p1" }]);
+  const pollRoute = routes[`GET ${GP_API}/sessions/s1`];
+  routes[`GET ${GP_API}/sessions/s1`] = async () => (await gate, pollRoute());
+  await bootGoogle({ routes: { ...uploadRoutes(), ...routes } });
+  await tap("gphotos-upload");
+  // WHEN the upload button is tapped
+  el("gphotos-upload").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN the status holds a link to the picker with the URL escaped
+  assert.equal(el("gphotos-upload-status").hidden, false);
+  assert.equal(el("gphotos-upload-status").innerHTML, WAITING_HTML);
+  release();
+  await settle();
+  assert.equal(calls("POST", "/api/admin/uploads").length, 1);
+});
+
+test("admin-gphotos #6b: blocked popup in the Replace dialog shows the link in its status", async () => {
+  // GIVEN the dialog open with a blocked popup and a held poll
+  installGoogle();
+  installOpen({ blocked: true });
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const routes = { ...replaceRoutes(() => jsonResponse(photo(NEW_ID))), ...pickerRoutes([{ name: "n.jpg", bytes: "gp-new" }]) };
+  const pollRoute = routes[`GET ${GP_API}/sessions/s1`];
+  routes[`GET ${GP_API}/sessions/s1`] = async () => (await gate, pollRoute());
+  await bootGoogle({ routes });
+  clickReplace();
+  await tap("gphotos-replace");
+  // WHEN the replace button is tapped
+  el("gphotos-replace").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN #replace-status holds the link
+  assert.match(el("replace-status").innerHTML, /<a href="https:\/\/photos\.google\.com\/picker\/s1\?a=1&amp;b=2\/autoclose" target="_blank" rel="noopener">Open Google Photos<\/a>/);
+  release();
+  await settle();
+  assert.equal(el("replace-modal").hidden, true);
+});
+
+test("admin-gphotos #7: an expired Google token shows its message and returns to Connect", async () => {
+  // GIVEN a connected client whose session creation answers 401
+  installGoogle();
+  const opened = installOpen();
+  const routes = { [`POST ${GP_API}/sessions`]: () => jsonResponse({}, 401, "Unauthorized") };
+  await bootGoogle({ routes });
+  await tap("gphotos-upload");
+  // WHEN the upload button is tapped
+  await tap("gphotos-upload");
+  // THEN the message shows, the blank window is closed and both buttons say Connect again
+  assert.equal(el("gphotos-upload-status").textContent, "Google Photos sign-in expired. Connect again.");
+  assert.equal(opened[0].closed, true);
+  for (const id of GP_IDS) assert.equal(el(id).textContent, CONNECT);
+  // AND our own session is untouched
+  assert.equal(el("dashboard-error").hidden, true);
+  assert.equal(calls("POST", "/api/admin/uploads").length, 0);
+});
+
+test("admin-gphotos #8: an unknown failure says Google Photos could not be reached", async () => {
+  // GIVEN a connected client whose session creation fails at the network
+  installGoogle();
+  installOpen();
+  const routes = {
+    [`POST ${GP_API}/sessions`]: () => {
+      throw new TypeError("Failed to fetch");
+    },
+  };
+  await bootGoogle({ routes });
+  clickReplace();
+  await tap("gphotos-replace");
+  // WHEN the replace button is tapped
+  await tap("gphotos-replace");
+  // THEN the dialog stays open, usable, with the generic message
+  assert.equal(el("replace-status").textContent, "Google Photos could not be reached. Try again.");
+  assert.equal(el("replace-modal").hidden, false);
+  assert.equal(el("replace-cancel").disabled, false);
+  assert.equal(el("replace-file-input").disabled, false);
+  assert.equal(el("gphotos-replace").disabled, false);
+});
+
+test("admin-gphotos #8b: a Google error with a known message shows that message", async () => {
+  // GIVEN a connected client whose session creation answers 500
+  installGoogle();
+  installOpen();
+  await bootGoogle({ routes: { [`POST ${GP_API}/sessions`]: () => jsonResponse({}, 500, "Server Error") } });
+  await tap("gphotos-upload");
+  // WHEN the upload button is tapped
+  await tap("gphotos-upload");
+  // THEN the message names the status
+  assert.equal(el("gphotos-upload-status").textContent, "Google Photos failed: 500");
+});
+
+test("admin-gphotos #9: a replace pick with only skipped items reports it and keeps the dialog open", async () => {
+  // GIVEN the dialog open and a pick of one video
+  installGoogle();
+  installOpen();
+  const routes = { ...replaceRoutes(() => jsonResponse(photo(NEW_ID))), ...pickerRoutes([{ name: "c.mp4", bytes: "v", kind: "VIDEO" }]) };
+  await bootGoogle({ routes });
+  clickReplace();
+  await tap("gphotos-replace");
+  // WHEN the replace button is tapped
+  await tap("gphotos-replace");
+  // THEN nothing was replaced and the status says why
+  assert.equal(calls("POST", `/api/admin/photos/${ID_A}/replace`).length, 0);
+  assert.equal(el("replace-status").textContent, "Skipped 1 item(s): videos or unsupported files.");
+  assert.equal(el("replace-modal").hidden, false);
+  assert.equal(el("replace-cancel").disabled, false);
+});
+
+test("admin-gphotos #10: downloading shows which item of how many", async () => {
+  // GIVEN a pick of two photos whose second download is held
+  installGoogle();
+  installOpen();
+  let release;
+  const gate = new Promise((r) => (release = r));
+  const routes = pickerRoutes([{ name: "a.jpg", bytes: "p1" }, { name: "b.jpg", bytes: "p2" }]);
+  const second = routes["GET https://lh3.googleusercontent.com/m1=d"];
+  routes["GET https://lh3.googleusercontent.com/m1=d"] = async () => (await gate, second());
+  await bootGoogle({ routes: { ...uploadRoutes(), ...routes } });
+  await tap("gphotos-upload");
+  // WHEN the upload button is tapped
+  el("gphotos-upload").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN the status counts the downloads
+  assert.equal(el("gphotos-upload-status").textContent, "Downloading 2 of 2 from Google Photos\u2026");
+  release();
+  await settle();
+  assert.equal(calls("POST", "/api/admin/uploads").length, 2);
+});
+
+test("admin-gphotos #11: a picker address off Google shows the bad-address message", async () => {
+  // GIVEN a session whose picker address is not Google's
+  installGoogle();
+  const opened = installOpen();
+  const routes = {
+    ...pickerRoutes([{ name: "a.jpg", bytes: "p1" }]),
+    [`POST ${GP_API}/sessions`]: () => jsonResponse({ id: "s1", pickerUri: "https://evil.example/picker" }),
+  };
+  await bootGoogle({ routes });
+  await tap("gphotos-upload");
+  // WHEN the upload button is tapped
+  await tap("gphotos-upload");
+  // THEN the message says so, the window closed and the session was deleted
+  assert.equal(el("gphotos-upload-status").textContent, "Google Photos failed: bad picker address");
+  assert.equal(opened[0].closed, true);
+  assert.equal(calls("DELETE", `${GP_API}/sessions/s1`).length, 1);
+  assert.equal(calls("GET", `${GP_API}/sessions/s1`).length, 0);
+});
+
+test("admin-gphotos #12: a stale aborted Replace pick leaves a reopened, busy dialog alone", async () => {
+  // GIVEN the dialog open and waiting on Google Photos, with the session DELETE and the replace call held
+  installGoogle();
+  installOpen();
+  let releaseDelete;
+  let releaseReplace;
+  const delGate = new Promise((r) => (releaseDelete = r));
+  const replaceGate = new Promise((r) => (releaseReplace = r));
+  const routes = {
+    ...replaceRoutes(async () => (await replaceGate, jsonResponse(photo(NEW_ID)))),
+    ...pickerRoutes([{ name: "n.jpg", bytes: "gp-new" }]),
+    ...NOT_CHOSEN_YET,
+    [`DELETE ${GP_API}/sessions/s1`]: async () => (await delGate, noContent()),
+  };
+  await bootGoogle({ routes });
+  clickReplace();
+  await tap("gphotos-replace");
+  el("gphotos-replace").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // WHEN the dialog is closed (aborting the pick) and reopened
+  el("replace-cancel").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  clickReplace();
+  // THEN the Google button is usable again at once
+  assert.equal(el("gphotos-replace").disabled, false);
+  assert.equal(el("gphotos-replace").textContent, CHOOSE);
+  // WHEN a file replace starts and then the stale pick settles
+  const input = el("replace-file-input");
+  input.files = [jpg("f", "f.jpg")];
+  input.value = "C:\\fakepath\\f.jpg";
+  input.dispatch("change");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  assert.equal(el("replace-cancel").disabled, true);
+  const status = el("replace-status").textContent;
+  assert.ok(status, "the file replace shows its stage");
+  releaseDelete();
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN the dialog is still busy with the file replace
+  assert.equal(el("replace-cancel").disabled, true);
+  assert.equal(el("replace-file-input").disabled, true);
+  assert.equal(el("replace-status").textContent, status);
+  releaseReplace();
+  await settle();
+  assert.equal(calls("POST", `/api/admin/photos/${ID_A}/replace`).length, 1);
+  assert.equal(el("replace-modal").hidden, true);
+});
+
+test("admin-gphotos #13: picked files arriving while an upload runs are not dropped silently", async () => {
+  // GIVEN a pick whose poll is held, and an upload whose presign is held
+  installGoogle();
+  installOpen();
+  let releasePoll;
+  let releaseUpload;
+  const pollGate = new Promise((r) => (releasePoll = r));
+  const uploadGate = new Promise((r) => (releaseUpload = r));
+  const routes = { ...uploadRoutes(), ...pickerRoutes([{ name: "a.jpg", bytes: "p1" }]) };
+  const pollRoute = routes[`GET ${GP_API}/sessions/s1`];
+  routes[`GET ${GP_API}/sessions/s1`] = async () => (await pollGate, pollRoute());
+  const presign = routes["POST /api/admin/uploads"];
+  routes["POST /api/admin/uploads"] = async (init) => (await uploadGate, presign(init));
+  await bootGoogle({ routes });
+  await tap("gphotos-upload");
+  el("gphotos-upload").dispatch("click");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  const input = el("upload-file-input");
+  input.files = [jpg("f", "f.jpg")];
+  input.value = "C:\\fakepath\\f.jpg";
+  input.dispatch("change");
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // WHEN the Google files are ready while that upload runs
+  releasePoll();
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN the status says to choose again, and only the running upload was sent
+  assert.equal(el("gphotos-upload-status").hidden, false);
+  assert.equal(
+    el("gphotos-upload-status").textContent,
+    "An upload is already running; choose from Google Photos again when it finishes.",
+  );
+  releaseUpload();
+  await settle();
+  assert.deepEqual(presignBodies().map((b) => b.filename), ["f.jpg"]);
 });

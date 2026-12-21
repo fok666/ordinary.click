@@ -705,7 +705,7 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
 
         # 1. API: Config
         if path == "/api/config":
-            return self._send_json({
+            config = {
                 "cognito": {
                     "domain": self._host(),
                     "clientId": "mock-local-client",
@@ -713,7 +713,11 @@ class GalleryDevHandler(http.server.SimpleHTTPRequestHandler):
                     "logoutUri": f"http://{self._host()}/admin/",
                 },
                 "devMode": True,
-            })
+            }
+            google_client_id = os.environ.get("GOOGLE_CLIENT_ID", "")
+            if google_client_id:
+                config["googleClientId"] = google_client_id
+            return self._send_json(config)
 
         # Admin portal redirect
         if path == "/admin":

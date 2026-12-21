@@ -13,9 +13,11 @@ import {
   fetchJSON,
   getTokens,
   setTokens,
+  getConfig,
 } from "./auth.js";
 import { uploadFile, uploadContentType } from "./upload.js";
 import { replacePhoto } from "./replace.js";
+import { createGooglePhotos } from "./google-photos.js";
 import { createLocationPicker } from "./location-picker.js";
 import { createTagBar } from "./tag-bar.js";
 import { createBulkLocationForm } from "./bulk-location.js";
@@ -132,6 +134,8 @@ const replaceModal = createModal({
   initialFocus: $("replace-file-input"),
   onClose: () => {
     replacingId = null;
+    gpReplacePick?.abort(); // closing while Google Photos waits stops the pick; it settles without touching the dialog
+    gpReplacePick = null;
     $("replace-status").textContent = "";
     $("replace-file-input").value = "";
     $("replace-thumb").src = "";
@@ -1004,15 +1008,23 @@ function openReplaceModal(id, opener) {
   $("replace-status").textContent = "";
   $("replace-file-input").value = "";
   $("replace-file-input").disabled = false;
+  const gpButton = $("gphotos-replace");
+  if (gpButton) gpButton.disabled = !googlePhotos;
+  setGpLabels();
   replaceModal.open(opener);
 }
 
-// Choosing a file starts the replace at once. The dialog stays open (and cannot be closed) until it ends.
-async function runReplace() {
+// Choosing a file starts the replace at once.
+function onReplaceFileChange() {
+  if (replaceModal.busy) return;
+  runReplace($("replace-file-input").files?.[0]);
+}
+
+// Replaces the photo in the dialog with `file`. The dialog stays open (and cannot be closed) until it ends.
+async function runReplace(file) {
   const input = $("replace-file-input");
-  const file = input.files?.[0];
   const oldId = replacingId;
-  if (!file || !oldId || replaceModal.busy) return;
+  if (!file || !oldId) return;
   const status = $("replace-status");
   const stages = { uploading: "Uploading\u2026", processing: "Processing\u2026" };
   input.disabled = true;
@@ -1036,6 +1048,167 @@ async function runReplace() {
   } else {
     status.textContent = errorText(failure) || "Replace failed.";
   }
+}
+
+// ---------------------------------------------------------------------------
+// From Google Photos (upload box and Replace dialog)
+// ---------------------------------------------------------------------------
+// Shown only when /api/config has googleClientId; enabled once the GIS script has loaded.
+const GIS_SRC = "https://accounts.google.com/gsi/client";
+const GP_KNOWN_ERROR =
+  /^(Google Photos sign-in expired\. Connect again\.|No photos were chosen in Google Photos\.|Google Photos failed: (\d+|bad picker address)|Google sign-in was cancelled\.)$/;
+const GP_STAGES = { waiting: "Waiting for Google Photos\u2026", downloading: "Downloading from Google Photos\u2026" };
+const GP_BUSY = "An upload is already running; choose from Google Photos again when it finishes.";
+const gpDownloadingText = ({ current, total }) => `Downloading ${current} of ${total} from Google Photos\u2026`;
+let googlePhotos = null;
+let gpUpload = null; // { ctrl: AbortController, waiting } while the upload box picks
+let gpReplacePick = null; // AbortController while the Replace dialog picks
+
+const gpButtons = () => ["gphotos-upload", "gphotos-replace"].map($).filter(Boolean);
+// An aborted pick shows nothing.
+const gpErrorText = (err) =>
+  err?.name === "AbortError"
+    ? ""
+    : GP_KNOWN_ERROR.test(err?.message ?? "")
+      ? err.message
+      : "Google Photos could not be reached. Try again.";
+const gpSkippedText = (n) => `Skipped ${n} item(s): videos or unsupported files.`;
+
+function setGpLabels() {
+  const label = googlePhotos?.connected() ? "Choose from Google Photos" : "Connect Google Photos";
+  for (const b of gpButtons()) {
+    b.textContent = b.id === "gphotos-upload" && gpUpload?.waiting ? "Stop waiting for Google Photos" : label;
+  }
+}
+
+async function setupGooglePhotos() {
+  if (!gpButtons().length) return;
+  const clientId = (await getConfig().catch(() => null))?.googleClientId;
+  if (!clientId || typeof document.createElement !== "function") return;
+  setGpLabels();
+  for (const b of gpButtons()) {
+    b.hidden = false;
+    b.disabled = true; // connect() needs the GIS script
+  }
+  const script = document.createElement("script");
+  script.src = GIS_SRC;
+  script.async = true;
+  script.addEventListener("load", () => {
+    googlePhotos = createGooglePhotos({ clientId });
+    setGpLabels();
+    for (const b of gpButtons()) b.disabled = false;
+  });
+  script.addEventListener("error", () => {
+    for (const b of gpButtons()) b.hidden = true;
+  });
+  document.head.appendChild(script);
+}
+
+// pick() callbacks writing the stage to `say`; while waiting, `status` also holds an Open Google Photos link
+// (the window may be blocked, or lost behind this one). `onDownloading` runs when the download starts.
+function gpPickCallbacks(status, say, onDownloading = () => {}) {
+  let link = "";
+  return {
+    onSession: (url) => {
+      link = `<a href="${esc(url)}" target="_blank" rel="noopener">Open Google Photos</a>`;
+    },
+    onStage: (stage, progress) => {
+      if (stage === "downloading") onDownloading();
+      if (stage === "waiting" && link) {
+        status.innerHTML = `${esc(GP_STAGES.waiting)} ${link}`;
+        status.hidden = false;
+      } else {
+        say(progress ? gpDownloadingText(progress) : (GP_STAGES[stage] ?? ""));
+      }
+    },
+  };
+}
+
+// connect() opens Google's sign-in, so it runs synchronously inside the tap.
+async function connectGooglePhotos(say) {
+  try {
+    await googlePhotos.connect();
+    say("");
+  } catch (err) {
+    say(gpErrorText(err));
+  }
+  setGpLabels();
+}
+
+// While waiting for the owner's choice the button reads "Stop waiting for Google Photos" and a tap aborts.
+async function googlePhotosUpload() {
+  if (gpUpload) {
+    if (gpUpload.waiting) gpUpload.ctrl.abort();
+    return;
+  }
+  if (!googlePhotos || uploadModal.busy || !requireSession()) return;
+  const status = $("gphotos-upload-status");
+  const say = (text) => {
+    status.textContent = text;
+    status.hidden = !text;
+  };
+  if (!googlePhotos.connected()) return connectGooglePhotos(say);
+  const button = $("gphotos-upload");
+  const run = { ctrl: new AbortController(), waiting: true };
+  gpUpload = run;
+  setGpLabels();
+  say("");
+  const onDownloading = () => {
+    run.waiting = false;
+    button.disabled = true;
+    setGpLabels();
+  };
+  let picked = null;
+  try {
+    picked = await googlePhotos.pick({ max: 50, signal: run.ctrl.signal, ...gpPickCallbacks(status, say, onDownloading) });
+  } catch (err) {
+    say(gpErrorText(err));
+  }
+  gpUpload = null;
+  button.disabled = false;
+  setGpLabels();
+  if (!picked) return;
+  if (uploadModal.busy && picked.files.length) return say(GP_BUSY);
+  say(picked.skipped > 0 ? gpSkippedText(picked.skipped) : "");
+  await uploadFiles(picked.files);
+}
+
+// While waiting the dialog can be closed, which aborts the pick; from the download until the replace ends it is busy.
+async function googlePhotosReplace() {
+  if (!googlePhotos || !replacingId || replaceModal.busy || gpReplacePick) return;
+  const status = $("replace-status");
+  const say = (text) => (status.textContent = text);
+  if (!googlePhotos.connected()) return connectGooglePhotos(say);
+  const input = $("replace-file-input");
+  const button = $("gphotos-replace");
+  const ctrl = new AbortController();
+  gpReplacePick = ctrl;
+  input.disabled = true;
+  button.disabled = true;
+  say("");
+  let picked = null;
+  try {
+    picked = await googlePhotos.pick({
+      max: 1,
+      signal: ctrl.signal,
+      ...gpPickCallbacks(status, say, () => replaceModal.setBusy(true)),
+    });
+  } catch (err) {
+    // Aborted by closing the dialog: it may already be open again for another replace, so touch nothing.
+    if (ctrl.signal.aborted) return;
+    say(gpErrorText(err));
+  }
+  gpReplacePick = null;
+  setGpLabels();
+  const file = picked?.files[0];
+  if (file && replacingId) {
+    await runReplace(file);
+  } else {
+    if (picked) say(picked.skipped > 0 ? gpSkippedText(picked.skipped) : "No photos were chosen in Google Photos.");
+    replaceModal.setBusy(false);
+    input.disabled = false;
+  }
+  button.disabled = false;
 }
 
 function deletePhoto(id) {
@@ -1930,7 +2103,7 @@ delegate("photos-grid", {
   "replace-photo": (d, c) => openReplaceModal(d.id, c),
   "delete-photo": (d) => deletePhoto(d.id),
 });
-$("replace-file-input").addEventListener("change", runReplace);
+$("replace-file-input").addEventListener("change", onReplaceFileChange);
 $("photos-grid").addEventListener("click", (e) => {
   if (tagBar.hasArmed?.()) return;
   const img = e.target.closest?.(".photo-card img");
@@ -2090,6 +2263,8 @@ $("admin-dropzone").addEventListener("keydown", (e) => {
   if (requireSession()) $("upload-file-input").click();
 });
 $("upload-retry").addEventListener("click", retryUploads);
+$("gphotos-upload")?.addEventListener("click", googlePhotosUpload);
+$("gphotos-replace")?.addEventListener("click", googlePhotosReplace);
 $("upload-file-input").addEventListener("change", () => {
   const input = $("upload-file-input");
   const files = Array.from(input.files || []);
@@ -2160,5 +2335,5 @@ document.addEventListener?.("keydown", (e) => {
   }
 });
 
-// Init promise: handleAuthRedirect, then loadAdminDashboard.
-export const ready = handleAuthRedirect().then(loadAdminDashboard);
+// Init promise: handleAuthRedirect, then loadAdminDashboard; alongside, the From Google Photos setup.
+export const ready = Promise.all([handleAuthRedirect().then(loadAdminDashboard), setupGooglePhotos()]).then(() => undefined);

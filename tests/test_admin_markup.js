@@ -1150,3 +1150,34 @@ test("admin markup has a hidden replace dialog with a single image file input an
   assert.match(notice.tag, /\shidden(?=[\s>=])/);
   assert.match(notice.tag, /role="status"/);
 });
+
+// ---------------------------------------------------------------------------
+// From Google Photos buttons
+// ---------------------------------------------------------------------------
+test("admin markup has hidden From Google Photos buttons in the upload box and the Replace dialog", () => {
+  // GIVEN the admin page markup
+  const html = read("index.html");
+  // WHEN both buttons are located
+  for (const id of ["gphotos-upload", "gphotos-replace"]) {
+    const btn = openingTag(html, id);
+    // THEN each is a hidden type="button" <button>
+    assert.equal(btn?.name, "button", `#${id} is a <button>`);
+    assert.match(btn.tag, /type="button"/);
+    assert.match(btn.tag, /\shidden(?=[\s>=])/);
+  }
+  // AND the upload button sits in the upload section but outside the dropzone, so its click does not browse files
+  const uploadBody = enclosed(html, "upload-section", "</section>");
+  assert.ok(openingTag(uploadBody, "gphotos-upload"), "#gphotos-upload is inside #upload-section");
+  const zone = openingTag(html, "admin-dropzone");
+  const zoneEnd = html.indexOf("</div>", html.indexOf("upload-file-input", zone.end));
+  const btnAt = openingTag(html, "gphotos-upload").start;
+  assert.ok(btnAt < zone.start || btnAt > zoneEnd, "#gphotos-upload is not inside #admin-dropzone");
+  // AND the replace button sits in the Replace dialog
+  const replaceBody = html.slice(openingTag(html, "replace-modal").end, html.indexOf("replace-cancel"));
+  assert.ok(openingTag(replaceBody, "gphotos-replace"), "#gphotos-replace is inside #replace-modal");
+  // AND the upload box has a hidden polite status line
+  const status = openingTag(uploadBody, "gphotos-upload-status");
+  assert.equal(status?.name, "p");
+  assert.match(status.tag, /aria-live="polite"/);
+  assert.match(status.tag, /\shidden(?=[\s>=])/);
+});
