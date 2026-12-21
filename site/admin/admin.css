@@ -1596,3 +1596,121 @@ button:disabled {
   background: var(--primary);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
 }
+
+/* Tabbed Admin Tools Shell */
+.admin-tabs-shell {
+  display: flex;
+  flex-direction: column;
+}
+
+.admin-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius) var(--radius) 0 0;
+  padding: 0.4rem 0.6rem 0;
+}
+
+.admin-tabs-shell.collapsed .admin-tablist {
+  border-radius: var(--radius);
+  padding-bottom: 0.4rem;
+}
+
+.admin-tab {
+  background: transparent;
+  border: 1px solid transparent;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  color: var(--fg-muted);
+  padding: 0.55rem 0.9rem;
+  font-size: 0.9rem;
+  font-weight: 500;
+  margin-bottom: -1px;
+}
+
+.admin-tab:hover {
+  color: var(--fg);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.admin-tab[aria-selected="true"] {
+  color: var(--fg);
+  background: var(--bg-card);
+  border-color: var(--border);
+  border-bottom-color: var(--primary);
+}
+
+.admin-tabs-shell.collapsed .admin-tab[aria-selected="true"] {
+  background: transparent;
+  border-color: transparent;
+  border-bottom-color: transparent;
+  color: var(--fg-muted);
+}
+
+.tab-count {
+  font-size: 0.75rem;
+  color: var(--fg-muted);
+  background: rgba(255, 255, 255, 0.06);
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+}
+
+.tab-count:empty {
+  display: none;
+}
+
+.admin-tabs-toggle {
+  margin-left: auto;
+  margin-bottom: 0.35rem;
+}
+
+.admin-tabs-shell.collapsed .admin-tabs-toggle {
+  margin-bottom: 0;
+}
+
+.admin-tabpanel {
+  border-top: none;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+/* Unified Tag Bar additions */
+.tag-new-row {
+  flex-wrap: wrap;
+}
+
+.tag-manage-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.tag-chip {
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tag-chip-count {
+  opacity: 0.72;
+  font-size: 0.72rem;
+  margin-left: 0.25rem;
+}
+
+.tag-chip[data-filtered="true"] {
+  box-shadow: 0 0 0 2px var(--success);
+}
+
+.tag-chip[data-hashtag-only="true"] {
+  border-style: dashed;
+  color: var(--fg-muted);
+}
+
+.tag-chip[data-hashtag-only="true"]:hover {
+  border-color: var(--primary);
+  color: var(--fg);
+}

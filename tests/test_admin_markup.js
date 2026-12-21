@@ -366,7 +366,7 @@ test("admin-batch-tagging #11: #tag-bar sits between the Photo Catalog heading a
   assert.ok(grid, "#photos-grid exists");
   assert.ok(heading < at && at < grid.start, "heading, then #tag-bar, then #photos-grid");
   // AND all three sit in the same <section class="admin-card">
-  const sectionStart = html.lastIndexOf('<section class="admin-card">', heading);
+  const sectionStart = html.lastIndexOf('<section class="admin-card"', heading);
   assert.ok(sectionStart >= 0, "the heading is inside an admin-card section");
   const sectionEnd = html.indexOf("</section>", sectionStart);
   assert.ok(grid.start < sectionEnd, "#photos-grid is inside the same section");
@@ -511,17 +511,44 @@ test("admin markup embeds the location picker inside #upload-section with hidden
   assert.match(openingTag(uploadBody, "upload-location-map").tag, /\shidden(?=[\s>=])/);
 });
 
-test("admin markup and css include #photos-filter-bar, #tags-menu, collection cover thumbnails, and AI pending badge styles", () => {
+test("admin markup and css include #photos-filter-bar, tabbed tools shell, unified tag bar, collection cover thumbnails, and AI pending badge styles", () => {
   const html = read("index.html");
   const filterBar = openingTag(html, "photos-filter-bar");
   assert.ok(filterBar, "#photos-filter-bar exists");
   assert.match(filterBar.tag, /\shidden(?=[\s>=])/);
-  const tagsMenu = openingTag(html, "tags-menu");
-  assert.ok(tagsMenu, "#tags-menu exists");
-  assert.match(tagsMenu.tag, /\shidden(?=[\s>=])/);
-  assert.match(tagsMenu.tag, /role="toolbar"/);
+  assert.equal(openingTag(html, "tags-section"), null, "#tags-section is unified into #tag-bar");
+  assert.equal(openingTag(html, "tags-menu"), null, "#tags-menu is unified into #tag-bar");
+  assert.equal(openingTag(html, "tags-list"), null, "#tags-list is unified into #tag-bar");
+  const tabsShell = openingTag(html, "admin-tabs-shell");
+  assert.ok(tabsShell, "#admin-tabs-shell exists");
+  const tablist = openingTag(html, "admin-tablist");
+  assert.ok(tablist, "#admin-tablist exists");
+  assert.match(tablist.tag, /role="tablist"/);
+  for (const [tabId, panelId, selected] of [
+    ["tab-upload", "upload-section", "true"],
+    ["tab-collections", "collections-section", "false"],
+    ["tab-ig", "ig-section", "false"],
+  ]) {
+    const tab = openingTag(html, tabId);
+    assert.ok(tab, `#${tabId} exists`);
+    assert.match(tab.tag, /role="tab"/);
+    assert.match(tab.tag, new RegExp(`aria-selected="${selected}"`));
+    assert.match(tab.tag, new RegExp(`aria-controls="${panelId}"`));
+    const panel = openingTag(html, panelId);
+    assert.ok(panel, `#${panelId} exists`);
+    assert.match(panel.tag, /role="tabpanel"/);
+    assert.match(panel.tag, new RegExp(`aria-labelledby="${tabId}"`));
+  }
+  assert.match(openingTag(html, "collections-section").tag, /\shidden(?=[\s>=])/);
+  assert.match(openingTag(html, "ig-section").tag, /\shidden(?=[\s>=])/);
+  assert.ok(openingTag(html, "admin-tabs-toggle"), "#admin-tabs-toggle exists");
+  const catalog = openingTag(html, "catalog-section");
+  assert.ok(catalog, "#catalog-section exists and stays always visible");
+  assert.doesNotMatch(catalog.tag, /\shidden(?=[\s>=])/);
   const css = read("admin.css");
-  assert.match(css, /\.tags-menu\b/);
+  assert.match(css, /\.admin-tablist\b/);
+  assert.match(css, /\.admin-tab\b/);
+  assert.match(css, /\.tag-manage-actions\b/);
   assert.match(css, /touch-action:\s*manipulation/);
   assert.match(css, /user-select:\s*none/);
   assert.match(css, /\.collection-cover-thumb/);

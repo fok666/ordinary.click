@@ -1651,3 +1651,102 @@ test("tag-bar streamlined actions: Edit shows for 1 selected photo and Delete sh
   bar.dispatch("click", { target: actionBtn("delete-selected") });
   assert.deepEqual(deleted, [["p1", "p2"]]);
 });
+
+test("unified tag-bar: displays counts, hashtag-only filter chips, contextual tag actions, shift-range, and dblclick/F2 rename", () => {
+  const bar = makeEl();
+  const grid = makeEl();
+  const filtered = [];
+  const renamed = [];
+  const merged = [];
+  const deleted = [];
+  let activeFilter = "";
+  const tb = createTagBar({
+    bar,
+    grid,
+    esc,
+    savePhotoTags: async () => ({}),
+    onFilterTag: (name) => {
+      activeFilter = activeFilter === name ? "" : name;
+      filtered.push(name);
+    },
+    onRenameTag: (name) => renamed.push(name),
+    onMergeTags: (names) => merged.push(names),
+    onDeleteTags: (names) => deleted.push(names),
+    activeTagFilter: () => activeFilter,
+    onChange: () => {},
+  });
+  tb.load(
+    [mk("p1", ["alps", "nature"]), mk("p2", ["water"])],
+    [
+      { name: "alps", count: 1 },
+      { name: "nature", count: 1 },
+      { name: "water", count: 1 },
+      { name: "sun", count: 2 },
+    ],
+  );
+
+  // Counts and hashtag-only chip render
+  assert.ok(bar.innerHTML.includes('<span class="tag-chip-count">(1)</span>'));
+  assert.ok(bar.innerHTML.includes('data-name="sun" data-hashtag-only="true"'));
+  assert.ok(bar.innerHTML.includes('data-action="select-all-tags"'));
+  assert.ok(!bar.innerHTML.includes('data-action="rename-tag"'));
+
+  // Clicking hashtag-only chip filters without arming
+  bar.dispatch("click", { target: target({ ".tag-chip": { dataset: { name: "sun", hashtagOnly: "true" } } }) });
+  assert.deepEqual(filtered, ["sun"]);
+  assert.equal(tb.hasArmed(), false);
+  assert.ok(bar.innerHTML.includes('data-name="sun" data-hashtag-only="true" data-filtered="true"'));
+
+  // Clicking 1 stored tag shows Filter, Rename, Delete tag
+  bar.dispatch("click", { target: paletteChip("alps") });
+  assert.ok(bar.innerHTML.includes('data-action="filter-tag"'));
+  assert.ok(bar.innerHTML.includes('data-action="rename-tag">Rename</button>'));
+  assert.ok(bar.innerHTML.includes('data-action="delete-tags">Delete tag</button>'));
+  assert.ok(!bar.innerHTML.includes('data-action="merge-tags"'));
+
+  bar.dispatch("click", { target: actionBtn("filter-tag") });
+  assert.deepEqual(filtered, ["sun", "alps"]);
+  assert.equal(tb.hasArmed(), false, "filtering disarms so clicking filtered photos won't unstamp them");
+  // Re-arm alps for rename and range-select checks
+  bar.dispatch("click", { target: paletteChip("alps") });
+  bar.dispatch("click", { target: actionBtn("rename-tag") });
+  assert.deepEqual(renamed, ["alps"]);
+
+  // Shift-click range from alps to water arms alps, nature, water -> Merge… and Delete tags (3)
+  bar.dispatch("click", { target: paletteChip("water"), shiftKey: true });
+  assert.ok(bar.innerHTML.includes('data-action="merge-tags">Merge\u2026</button>'));
+  assert.ok(bar.innerHTML.includes('data-action="delete-tags">Delete tags (3)</button>'));
+  assert.ok(!bar.innerHTML.includes('data-action="rename-tag"'));
+  bar.dispatch("click", { target: actionBtn("merge-tags") });
+  assert.deepEqual(merged, [["alps", "nature", "water"]]);
+  bar.dispatch("click", { target: actionBtn("delete-tags") });
+  assert.deepEqual(deleted, [["alps", "nature", "water"]]);
+
+  // Double-click and F2 on stored chip trigger rename; hashtag-only does not
+  bar.dispatch("dblclick", { target: paletteChip("nature") });
+  bar.dispatch("keydown", { key: "F2", target: paletteChip("water") });
+  bar.dispatch("dblclick", { target: target({ ".tag-chip": { dataset: { name: "sun", hashtagOnly: "true" } } }) });
+  assert.deepEqual(renamed, ["alps", "nature", "water"]);
+});
+
+test("unified tag-bar: isTagHidden hides pending-delete tags and restores them when no longer hidden", () => {
+  const bar = makeEl();
+  const grid = makeEl();
+  const hidden = new Set(["alps"]);
+  const tb = createTagBar({
+    bar,
+    grid,
+    esc,
+    savePhotoTags: async () => ({}),
+    isTagHidden: (name) => hidden.has(name),
+    onChange: () => {},
+  });
+  const ps = [mk("p1", ["alps", "nature"])];
+  tb.load(ps, [{ name: "alps", count: 1 }, { name: "nature", count: 1 }]);
+  assert.ok(!bar.innerHTML.includes('data-name="alps"'));
+  assert.ok(bar.innerHTML.includes('data-name="nature"'));
+
+  hidden.clear();
+  tb.load(ps, [{ name: "alps", count: 1 }, { name: "nature", count: 1 }]);
+  assert.ok(bar.innerHTML.includes('data-name="alps"'));
+});

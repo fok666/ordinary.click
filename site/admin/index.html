@@ -26,84 +26,86 @@
   <main class="admin-main" id="admin-app">
     <div id="dashboard-error" class="admin-banner admin-banner-error" role="alert" hidden></div>
     <div id="dashboard-notice" class="admin-banner" role="status" hidden></div>
-    <!-- Upload Section -->
-    <section class="admin-card" id="upload-section">
-      <h2>📤 Upload Photos</h2>
-      <div class="upload-meta">
-        <div class="field">
-          <span class="field-label">Tags</span>
-          <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" aria-label="Add tag" placeholder="Add tag…" list="admin-tag-options" /></div>
-        </div>
-        <label class="field">Collection
-          <select id="upload-collection"></select>
-        </label>
-        <label class="field">Description
-          <textarea id="upload-desc" rows="2" maxlength="2000" placeholder="Photo caption or story (#hashtags automatically become tags)"></textarea>
-        </label>
-        <div class="field">
-          <span class="field-label">Location (GPS)</span>
-          <div class="location-picker" id="upload-location-picker">
-            <div class="location-search-wrap">
-              <input type="text" id="upload-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
-              <button type="button" id="upload-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
-              <ul id="upload-location-results" class="location-results"></ul>
-            </div>
-            <small id="upload-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
-            <div class="location-coords upload-gps">
-              <input type="number" id="upload-lat" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Latitude" />
-              <input type="number" id="upload-lng" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Longitude" />
-              <button type="button" id="upload-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
-            </div>
-            <div id="upload-location-map" class="location-picker-map" hidden></div>
-            <div id="upload-location-recent" class="recent-locations"></div>
+    <div id="admin-tabs-shell" class="admin-tabs-shell">
+      <div class="admin-tablist" id="admin-tablist" role="tablist" aria-label="Admin panels">
+        <button type="button" class="admin-tab" id="tab-upload" role="tab" aria-selected="true" aria-controls="upload-section" data-tab="upload">📤 Upload Photos</button>
+        <button type="button" class="admin-tab" id="tab-collections" role="tab" aria-selected="false" aria-controls="collections-section" data-tab="collections">📁 Collections <span class="tab-count" id="tab-count-collections"></span></button>
+        <button type="button" class="admin-tab" id="tab-ig" role="tab" aria-selected="false" aria-controls="ig-section" data-tab="ig">📦 Instagram Archives <span class="tab-count" id="tab-count-ig"></span></button>
+        <button type="button" class="ghost sm admin-tabs-toggle" id="admin-tabs-toggle" aria-expanded="true" title="Hide tools panel">Hide</button>
+      </div>
+
+      <!-- Upload Section -->
+      <section class="admin-card admin-tabpanel" id="upload-section" role="tabpanel" aria-labelledby="tab-upload">
+        <h2>📤 Upload Photos</h2>
+        <div class="upload-meta">
+          <div class="field">
+            <span class="field-label">Tags</span>
+            <div class="chips-input" id="upload-categories"><span id="upload-chips"></span><input type="text" id="upload-tag-input" aria-label="Add tag" placeholder="Add tag…" list="admin-tag-options" /></div>
           </div>
+          <label class="field">Collection
+            <select id="upload-collection"></select>
+          </label>
+          <label class="field">Description
+            <textarea id="upload-desc" rows="2" maxlength="2000" placeholder="Photo caption or story (#hashtags automatically become tags)"></textarea>
+          </label>
+          <div class="field">
+            <span class="field-label">Location (GPS)</span>
+            <div class="location-picker" id="upload-location-picker">
+              <div class="location-search-wrap">
+                <input type="text" id="upload-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
+                <button type="button" id="upload-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
+                <ul id="upload-location-results" class="location-results"></ul>
+              </div>
+              <small id="upload-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
+              <div class="location-coords upload-gps">
+                <input type="number" id="upload-lat" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Latitude" />
+                <input type="number" id="upload-lng" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Longitude" />
+                <button type="button" id="upload-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
+              </div>
+              <div id="upload-location-map" class="location-picker-map" hidden></div>
+              <div id="upload-location-recent" class="recent-locations"></div>
+            </div>
+          </div>
+          <div class="upload-edit-options">
+            <label class="upload-check"><input type="checkbox" id="upload-preset-ifok" checked /> Apply <strong>iFok</strong> preset</label>
+            <label class="upload-check"><input type="checkbox" id="upload-review-edits" checked /> Review crop &amp; look before upload</label>
+          </div>
+          <button type="button" id="upload-meta-clear" class="ghost sm">Clear</button>
         </div>
-        <div class="upload-edit-options">
-          <label class="upload-check"><input type="checkbox" id="upload-preset-ifok" checked /> Apply <strong>iFok</strong> preset</label>
-          <label class="upload-check"><input type="checkbox" id="upload-review-edits" checked /> Review crop &amp; look before upload</label>
+        <div class="dropzone" id="admin-dropzone" role="button" tabindex="0" aria-label="Upload photos">
+          <div class="icon">🖼️</div>
+          <p><strong>Drag & drop images here</strong> or click to browse</p>
+          <p style="font-size: 0.85rem; color: var(--fg-muted); margin-top: 0.25rem;">Supports JPEG, PNG, WebP, GIF, AVIF (max 25 MiB)</p>
+          <input type="file" id="upload-file-input" multiple accept="image/*" style="display: none;" />
         </div>
-        <button type="button" id="upload-meta-clear" class="ghost sm">Clear</button>
-      </div>
-      <div class="dropzone" id="admin-dropzone" role="button" tabindex="0" aria-label="Upload photos">
-        <div class="icon">🖼️</div>
-        <p><strong>Drag & drop images here</strong> or click to browse</p>
-        <p style="font-size: 0.85rem; color: var(--fg-muted); margin-top: 0.25rem;">Supports JPEG, PNG, WebP, GIF, AVIF (max 25 MiB)</p>
-        <input type="file" id="upload-file-input" multiple accept="image/*" style="display: none;" />
-      </div>
-      <div class="gphotos-row">
-        <button type="button" id="gphotos-upload" class="ghost sm" hidden>Connect Google Photos</button>
-        <p id="gphotos-upload-status" class="gphotos-status" aria-live="polite" hidden></p>
-      </div>
-      <div id="upload-status" style="margin-top: 1rem; display: none;"></div>
-    </section>
+        <div class="gphotos-row">
+          <button type="button" id="gphotos-upload" class="ghost sm" hidden>Connect Google Photos</button>
+          <p id="gphotos-upload-status" class="gphotos-status" aria-live="polite" hidden></p>
+        </div>
+        <div id="upload-status" style="margin-top: 1rem; display: none;"></div>
+      </section>
 
-    <!-- Instagram Archives -->
-    <section class="admin-card" id="ig-section">
-      <h2>
-        <span>📦 Instagram archives</span>
-        <button type="button" id="ig-new-archive" class="primary sm" data-action="ig-new-archive">+ New Archive</button>
-      </h2>
-      <div id="ig-archives-list" class="admin-list"></div>
-    </section>
+      <!-- Collections Management -->
+      <section class="admin-card admin-tabpanel" id="collections-section" role="tabpanel" aria-labelledby="tab-collections" hidden>
+        <h2>
+          <span>📁 Collections</span>
+          <button type="button" id="btn-new-collection" class="primary sm">+ New Collection</button>
+        </h2>
+        <div id="collections-list" class="admin-list">Loading collections…</div>
+      </section>
 
-    <!-- Collections Management -->
-    <section class="admin-card">
-      <h2>
-        <span>📁 Collections</span>
-        <button type="button" id="btn-new-collection" class="primary sm">+ New Collection</button>
-      </h2>
-      <div id="collections-list" class="admin-list">Loading collections…</div>
-    </section>
+      <!-- Instagram Archives -->
+      <section class="admin-card admin-tabpanel" id="ig-section" role="tabpanel" aria-labelledby="tab-ig" hidden>
+        <h2>
+          <span>📦 Instagram archives</span>
+          <button type="button" id="ig-new-archive" class="primary sm" data-action="ig-new-archive">+ New Archive</button>
+        </h2>
+        <div id="ig-archives-list" class="admin-list"></div>
+      </section>
+    </div>
 
-    <!-- Tags Management -->
-    <section class="admin-card" id="tags-section">
-      <h2>🏷️ Tags</h2>
-      <div id="tags-menu" class="tags-menu" role="toolbar" aria-label="Tag actions" hidden></div>
-      <div id="tags-list" class="admin-list">Loading tags…</div>
-    </section>
-
-    <!-- Photo Catalog Management -->
-    <section class="admin-card">
+    <!-- Photo Catalog Management (always visible, with unified tag bar) -->
+    <section class="admin-card" id="catalog-section">
       <h2>📸 Photo Catalog</h2>
       <div id="photos-filter-bar" class="photos-filter-bar" hidden></div>
       <div id="tag-bar" class="tag-bar" hidden></div>
