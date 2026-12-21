@@ -7099,17 +7099,21 @@ test("admin-gphotos #4: upload tap uploads picked files and reports skipped", as
   assert.equal(el("gphotos-upload").disabled, false);
 });
 
-test("admin-gphotos #4b: upload status shows waiting, then downloading", async () => {
-  // GIVEN a connected client whose session poll and item list are held
+test("admin-gphotos #4b: upload status shows opening, waiting, then downloading", async () => {
+  // GIVEN a connected client whose session creation, poll and item list are held
   installGoogle();
-  installOpen();
+  const opened = installOpen();
+  let releaseSession;
   let releasePoll;
   let releaseList;
+  const sess = new Promise((r) => (releaseSession = r));
   const poll = new Promise((r) => (releasePoll = r));
   const list = new Promise((r) => (releaseList = r));
   const routes = pickerRoutes([{ name: "a.jpg", bytes: "p1" }]);
+  const sessionRoute = routes[`POST ${GP_API}/sessions`];
   const pollRoute = routes[`GET ${GP_API}/sessions/s1`];
   const listRoute = routes[`GET ${GP_API}/mediaItems?sessionId=s1&pageSize=100`];
+  routes[`POST ${GP_API}/sessions`] = async () => (await sess, sessionRoute());
   routes[`GET ${GP_API}/sessions/s1`] = async () => (await poll, pollRoute());
   routes[`GET ${GP_API}/mediaItems?sessionId=s1&pageSize=100`] = async () => (await list, listRoute());
   await bootGoogle({ routes: { ...uploadRoutes(), ...routes } });
@@ -7117,7 +7121,16 @@ test("admin-gphotos #4b: upload status shows waiting, then downloading", async (
   // WHEN the upload button is tapped
   el("gphotos-upload").dispatch("click");
   await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
-  // THEN the status waits with a link to the picker, and the button stays enabled as "Stop waiting for Google Photos"
+  // THEN the status shows opening and no window has opened yet
+  assert.equal(el("gphotos-upload-status").textContent, "Opening Google Photos\u2026");
+  assert.equal(el("gphotos-upload-status").hidden, false);
+  assert.equal(opened.length, 0);
+  // WHEN the session is ready
+  releaseSession();
+  await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+  // THEN the picker opened directly, the status waits with a link, and the button stays enabled as "Stop waiting for Google Photos"
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].location, `${PICKER_URI}/autoclose`);
   assert.equal(el("gphotos-upload-status").innerHTML, WAITING_HTML);
   assert.equal(el("gphotos-upload-status").hidden, false);
   assert.equal(el("gphotos-upload").disabled, false);
@@ -7302,9 +7315,9 @@ test("admin-gphotos #7: an expired Google token shows its message and returns to
   await tap("gphotos-upload");
   // WHEN the upload button is tapped
   await tap("gphotos-upload");
-  // THEN the message shows, the blank window is closed and both buttons say Connect again
+  // THEN the message shows, no window was opened and both buttons say Connect again
   assert.equal(el("gphotos-upload-status").textContent, "Google Photos sign-in expired. Connect again.");
-  assert.equal(opened[0].closed, true);
+  assert.equal(opened.length, 0);
   for (const id of GP_IDS) assert.equal(el(id).textContent, CONNECT);
   // AND our own session is untouched
   assert.equal(el("dashboard-error").hidden, true);
@@ -7395,9 +7408,9 @@ test("admin-gphotos #11: a picker address off Google shows the bad-address messa
   await tap("gphotos-upload");
   // WHEN the upload button is tapped
   await tap("gphotos-upload");
-  // THEN the message says so, the window closed and the session was deleted
+  // THEN the message says so, no window opened and the session was deleted
   assert.equal(el("gphotos-upload-status").textContent, "Google Photos failed: bad picker address");
-  assert.equal(opened[0].closed, true);
+  assert.equal(opened.length, 0);
   assert.equal(calls("DELETE", `${GP_API}/sessions/s1`).length, 1);
   assert.equal(calls("GET", `${GP_API}/sessions/s1`).length, 0);
 });
