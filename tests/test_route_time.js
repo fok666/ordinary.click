@@ -31,41 +31,72 @@ const PHOTOS = [
   photo("bad", 8, "2024-05-10T25:00"),
 ];
 
-test("time steps match timeForks and photosInWindow (spec D2, D3, D6)", () => {
+const ids = (D, key) => D.setOf(key).arr.map((j) => D.P[j].id).sort();
+const timeKeysOf = (D, id) => D.keysOfPhoto(D.idx.get(id)).filter((k) => k.startsWith("d:"));
+
+test("day and week steps match timeForks and photosInWindow (spec D2, D3, D6)", () => {
   const D = buildRouteData(PHOTOS, null);
   for (const p of D.P) {
     const date = p.takenAt.slice(0, 10);
-    const want = p.takenAt ? timeForks(PHOTOS, date).map((f) => `d:${date},${f.unit}`) : [];
-    assert.deepEqual(D.keysOfPhoto(p.i).filter((k) => k.startsWith("d:")), want, p.id);
+    const want = p.takenAt
+      ? timeForks(PHOTOS, date).filter((f) => f.unit !== "month").map((f) => `d:${date},${f.unit}`) : [];
+    assert.deepEqual(D.keysOfPhoto(p.i).filter((k) => /^d:.*,(day|week)$/.test(k)), want, p.id);
     for (const key of want) {
-      const unit = key.split(",")[1];
-      const ids = photosInWindow(PHOTOS, windowAround(date, unit)).map((x) => x.id).sort();
-      assert.deepEqual(D.setOf(key).arr.map((j) => D.P[j].id).sort(), ids, key);
+      const win = photosInWindow(PHOTOS, windowAround(date, key.split(",")[1]));
+      assert.deepEqual(ids(D, key), win.map((x) => x.id).sort(), key);
     }
   }
-  assert.deepEqual(D.keysOfPhoto(D.idx.get("w1")).filter((k) => k.startsWith("d:")),
-    ["d:2024-05-10,day", "d:2024-05-10,week", "d:2024-05-10,month"]);
+  assert.deepEqual(timeKeysOf(D, "w1"), ["d:2024-05-10,day", "d:2024-05-10,week", "d:2024-05-01,month"]);
   assert.equal(D.setOf("d:2024-02-30,day"), null);
   assert.equal(D.setOf("d:2024-05-10,year"), null);
 });
 
-test("step names, and lower case inside a group label", () => {
+test("the month step is the calendar month: one key per month, and it may be smaller than the week", () => {
+  // Nov 30: the week (Nov 27 - Dec 3) reaches into December, the month is November only.
+  const D = buildRouteData([
+    photo("n1", 1, "2026-11-30T10:00"), photo("n2", 2, "2026-11-30T11:00"), photo("n3", 3, "2026-11-30T12:00"),
+    photo("n4", 4, "2026-11-02T10:00"), photo("d1", 5, "2026-12-01T10:00"), photo("d2", 6, "2026-12-03T10:00"),
+    photo("o1", 7, "2026-10-31T23:59"),
+  ], null);
+  assert.deepEqual(timeKeysOf(D, "n1"), ["d:2026-11-30,day", "d:2026-11-30,week", "d:2026-11-01,month"]);
+  assert.deepEqual(ids(D, "d:2026-11-30,week"), ["d1", "d2", "n1", "n2", "n3"]);
+  assert.deepEqual(ids(D, "d:2026-11-01,month"), ["n1", "n2", "n3", "n4"]);
+  assert.deepEqual(timeKeysOf(D, "n4").filter((k) => k.endsWith("month")), ["d:2026-11-01,month"]); // same lane
+  // Any date in the month restores the same set (a hand-edited or older hash).
+  assert.deepEqual(ids(D, "d:2026-11-17,month"), ["n1", "n2", "n3", "n4"]);
+  // The month is dropped when it is the same set as the day (D3), even though it is not nested.
+  const E = buildRouteData([photo("a", 1, "2026-11-30T10:00"), photo("b", 2, "2026-11-30T11:00"),
+    photo("c", 3, "2026-11-30T12:00"), photo("z", 4, "2026-12-01T10:00")], null);
+  assert.deepEqual(timeKeysOf(E, "a"), ["d:2026-11-30,day", "d:2026-11-30,week"]);
+});
+
+test("Drill into reads from the photo; the opened lane and its dividers carry the date", () => {
   const D = buildRouteData(PHOTOS, null);
+  assert.equal(D.forkName("d:2024-05-10,day"), "around that day");
+  assert.equal(D.forkName("d:2024-05-10,week"), "around that week");
+  assert.equal(D.forkName("d:2024-05-01,month"), "More from May 2024");
+  assert.equal(D.forkName("t:alps"), "Alps");
   assert.equal(D.stepName("d:2024-05-10,day"), "May 10, 2024");
-  assert.equal(D.stepName("d:2024-05-10,week"), "Week around May 10, 2024");
-  assert.equal(groupLabel(D, ["t:alps", "d:2024-05-10,week"], 0b11), "Week around May 10, 2024 in Alps");
-  assert.equal(groupLabel(D, ["t:alps", "d:2024-05-10,week"], 0b10), "More week around May 10, 2024");
+  assert.equal(D.stepName("d:2024-05-10,week"), "Week of May 10, 2024");
+  assert.equal(D.stepName("d:2024-05-01,month"), "May 2024");
+  assert.equal(groupLabel(D, ["t:alps", "d:2024-05-10,week"], 0b11), "Week of May 10, 2024 in Alps");
+  assert.equal(groupLabel(D, ["t:alps", "d:2024-05-10,week"], 0b10), "More week of May 10, 2024");
+  assert.equal(groupLabel(D, ["t:alps", "d:2024-05-01,month"], 0b10), "More May 2024");
 });
 
 test("the panel and phone sheet offer the windows as Drill into forks that open a lane", () => {
   const D = buildRouteData(PHOTOS, null);
   const lanes = restoreLanes(D, "/");
   const i = D.idx.get("w1");
-  const forks = forksFor(D, lanes[0], i).map((f) => [f.key, f.total]);
-  assert.deepEqual(forks.filter(([k]) => k.startsWith("d:")),
-    [["d:2024-05-10,day", 3], ["d:2024-05-10,week", 4], ["d:2024-05-10,month", 5]]);
+  const forks = forksFor(D, lanes[0], i).map((f) => [f.key, f.label, f.total]);
+  assert.deepEqual(forks.filter(([k]) => k.startsWith("d:")), [
+    ["d:2024-05-10,day", "around that day", 3],
+    ["d:2024-05-10,week", "around that week", 4],
+    ["d:2024-05-01,month", "More from May 2024", 5],
+  ]);
   const html = panelHtml(D, lanes, { lane: 0, i });
   assert.ok(html.includes('class="exit" data-fork="d:2024-05-10,week"')); // plain, not drawn as geo
+  assert.ok(html.includes(">around that week</span> <span class=\"ec\">4 in all</span>"));
   lanes[0].focus = lanes[0].pos[i];
   assert.ok(psheetHtml(D, lanes).includes('data-fork="d:2024-05-10,week"'));
 
@@ -99,7 +130,7 @@ test("an equal week is dropped (D3), forks order place, time, collection, and a 
   const forks = forksFor(D, restoreLanes(D, "/")[0], i).map((f) => [f.key, f.label]);
   assert.deepEqual(forks, [
     [`g:${hex("c")}@1`, "Within 1 km"], // a cluster is keyed by its newest photo
-    ["d:2024-05-10,day", "May 10, 2024"],
+    ["d:2024-05-10,day", "around that day"],
     ["c:trip", "Summer trip / Snow"],
   ]);
 });

@@ -45,7 +45,7 @@ function candidate(D, L, key) {
   }
   if (L.path.some((p) => dupe(D, p, D.setOf(p), key, s))) return null;
   const m = GEO_RE.exec(key);
-  const label = D.stepName(key);
+  const label = D.forkName(key);
   return {
     key,
     rank: rankOf(key),

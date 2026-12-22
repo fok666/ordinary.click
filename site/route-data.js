@@ -12,6 +12,7 @@ const GEO_RE = /^g:([0-9a-f]{64})@(1|25)$/;
 // Time step: photos taken around a date (docs/specs/time-forks.md D2), e.g. "d:2024-05-10,week".
 const TIME_RE = /^d:(\d{4}-\d{2}-\d{2}),(day|week|month)$/;
 const DAY_FMT = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" };
+const MONTH_FMT = { month: "long", year: "numeric", timeZone: "UTC" };
 const NF = new Intl.NumberFormat("en-US");
 
 export function capFirst(s) {
@@ -160,8 +161,10 @@ export function buildRouteData(photos, catalog) {
     }
     return lo;
   };
+  // day and week: centred windows (spec D2). month on Route: the calendar month (spec D5a).
   const timeRange = (date, unit) => {
-    const w = windowAround(date, unit);
+    const ym = date.slice(0, 7);
+    const w = unit === "month" ? { from: ym + "-01T00:00", to: ym + "-31T23:59" } : windowAround(date, unit);
     // Inclusive: takenAt is fixed-width "YYYY-MM-DDTHH:MM", so to + "\uffff" sorts after every t <= to.
     return w ? [lowerBound(w.from), lowerBound(w.to + "\uffff")] : [0, 0];
   };
@@ -177,7 +180,8 @@ export function buildRouteData(photos, catalog) {
     timeSets.set(key, s);
     return s;
   };
-  // Per spec D3: a window needs TIME_FORK_MIN photos and must hold more than the next smaller kept one.
+  // Per spec D3: a window needs TIME_FORK_MIN photos and is dropped when it is the same set as a kept
+  // one (the month is not nested in the week). Windows are slices of `dated`: same set = same [a, b).
   const timeKeysByDate = new Map(); // keysOfPhoto runs for every lane photo (tip row): compute once per date
   const timeKeys = (i) => {
     const t = P[i].takenAt;
@@ -185,13 +189,13 @@ export function buildRouteData(photos, catalog) {
     const date = t.slice(0, 10);
     if (timeKeysByDate.has(date)) return timeKeysByDate.get(date);
     const out = [];
-    let previous = 0;
+    const kept = new Set();
     for (const unit of Object.keys(TIME_UNITS)) {
       const [a, b] = timeRange(date, unit);
-      const n = b - a;
-      if (n < TIME_FORK_MIN || n === previous) continue;
-      out.push(`d:${date},${unit}`);
-      previous = n;
+      if (b - a < TIME_FORK_MIN || kept.has(`${a},${b}`)) continue;
+      // One month key per calendar month, so every photo of the month forks into the same lane.
+      out.push(`d:${unit === "month" ? date.slice(0, 8) + "01" : date},${unit}`);
+      kept.add(`${a},${b}`);
     }
     timeKeysByDate.set(date, out);
     return out;
@@ -237,12 +241,21 @@ export function buildRouteData(photos, catalog) {
     if (m) return `Within ${m[2]} km`;
     const tm = TIME_RE.exec(key);
     if (tm) {
-      const day = new Date(tm[1] + "T00:00Z").toLocaleDateString("en", DAY_FMT);
-      return tm[2] === "day" ? day : `${capFirst(tm[2])} around ${day}`;
+      const d = new Date(tm[1] + "T00:00Z");
+      if (tm[2] === "month") return d.toLocaleDateString("en", MONTH_FMT);
+      const day = d.toLocaleDateString("en", DAY_FMT);
+      return tm[2] === "day" ? day : `Week of ${day}`;
     }
     const id = key.slice(2);
     if (key.charAt(0) === "t") return capFirst(spelling.get(id) || id);
     return capFirst(titles.get(id) || "Collection");
+  };
+
+  // Label in "Drill into": time steps read from the open photo ("around that day"); others use stepName.
+  const forkName = (key) => {
+    const tm = TIME_RE.exec(key);
+    if (!tm) return stepName(key);
+    return tm[2] === "month" ? `More from ${stepName(key)}` : `around that ${tm[2]}`;
   };
 
   const capName = (key) => {
@@ -266,5 +279,5 @@ export function buildRouteData(photos, catalog) {
 
   const startKeys = () => [...steps.keys()].filter((k) => k.charAt(0) !== "g" && k.charAt(0) !== "d");
 
-  return { P, N, idx, setOf, keysOfPhoto, stepName, capName, sameSet, startKeys, coordsOf };
+  return { P, N, idx, setOf, keysOfPhoto, stepName, forkName, capName, sameSet, startKeys, coordsOf };
 }
