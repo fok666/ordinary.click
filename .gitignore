@@ -54,3 +54,5 @@ TODO.md
 .dev-data/
 
 .claude/
+.env
+.env.*
