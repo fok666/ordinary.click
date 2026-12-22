@@ -82,3 +82,24 @@ test("undated photos get no time fork; time steps stay off the start list and th
   assert.ok(!startsList(D).some((s) => s.key.startsWith("d:")));
   assert.ok(!mapCandidates(D, restoreLanes(D, "/")[0]).some((c) => c.key.startsWith("d:")));
 });
+
+test("an equal week is dropped (D3), forks order place, time, collection, and a one-day album keeps its fork", () => {
+  const hex = (c) => c.repeat(64);
+  const geo = { latitude: 47.27, longitude: 11.4 };
+  const D = buildRouteData([
+    { ...photo(hex("a"), 1, "2024-05-10T08:00", ["snow"]), ...geo, collectionId: "trip" },
+    { ...photo(hex("b"), 2, "2024-05-10T09:00", ["snow"]), ...geo, collectionId: "trip" },
+    { ...photo(hex("c"), 3, "2024-05-10T10:00"), ...geo },
+  ], { collections: [{ id: "trip", title: "Summer trip" }] });
+  const i = D.idx.get(hex("a"));
+  // Day and week both hold the same 3 photos: only the day is offered.
+  assert.deepEqual(D.keysOfPhoto(i).filter((k) => k.startsWith("d:")), ["d:2024-05-10,day"]);
+  // The day window holds the album plus one more photo: a near-duplicate, yet both forks stay.
+  // (Snow is the album's exact set, so it joins the album fork as before.)
+  const forks = forksFor(D, restoreLanes(D, "/")[0], i).map((f) => [f.key, f.label]);
+  assert.deepEqual(forks, [
+    [`g:${hex("c")}@1`, "Within 1 km"], // a cluster is keyed by its newest photo
+    ["d:2024-05-10,day", "May 10, 2024"],
+    ["c:trip", "Summer trip / Snow"],
+  ]);
+});

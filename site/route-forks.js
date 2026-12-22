@@ -20,9 +20,9 @@ const rankOf = (key) =>
     : isTimeKey(key) ? TIME_RANK[key.slice(key.lastIndexOf(",") + 1)]
     : key.charAt(0) === "c" ? 2 : 3;
 
-// Near-duplicate sets merge, except two time windows: they nest by design and spec D3 already
-// drops a window only when it holds exactly as many photos as the smaller one.
-const dupe = (D, ka, sa, kb, sb) => !(isTimeKey(ka) && isTimeKey(kb)) && D.sameSet(sa, sb);
+// Near-duplicate sets merge, but never with a time window: windows nest by design (spec D3 drops an
+// equal one), and a one-day album must keep its own fork rather than vanish into "that day".
+const dupe = (D, ka, sa, kb, sb) => !isTimeKey(ka) && !isTimeKey(kb) && D.sameSet(sa, sb);
 
 // A candidate fork (internal form keeps its set `s` for near-duplicate merging).
 function candidate(D, L, key) {
