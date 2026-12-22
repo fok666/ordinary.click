@@ -14,7 +14,7 @@ The gallery can walk from a photo to its neighbours in space (`#/near/<lat>,<lng
 - D4 Ordering: the `#/when/` page lists photos by `takenAt`, oldest first (`sortPhotos(..., "date-asc")`), not by distance.
 - D5 Lightbox: one row, "🗓 around that day (n) · that week (n) · that month (n)", under the existing 📍 row. It shows only forks that pass D3, and nothing when a photo has no `takenAt` or no fork passes. Counts come from the full photo list (`getPhotos()`), so the row fills in after the lightbox opens.
 - D6 Photos without a valid `takenAt` never count and never appear in a window. Their upload time is not a substitute, because most photos were uploaded in bulk on a few days.
-- D5a Route home (`#/`): the desktop panel and the phone sheet show the same row ("around that day (n) · …", no emoji) under the coordinates / description, built by `whenHtml()` in `site/route-panel.js`. The links leave Route for the `#/when/` page.
+- D5a Route home (`#/`): each window is a Route step `d:<YYYY-MM-DD>,<day|week|month>` (`site/route-data.js`), offered under "Drill into" in the desktop panel and the phone sheet with the same D2/D3/D6 rules, and opening a lane like a tag or place does. Labels: "May 10, 2024" (day), "Week around May 10, 2024", "Month around May 10, 2024". Order: after the place forks, before collections, day → week → month. Two time windows never merge as near-duplicates (they nest by design; D3 already drops an equal one). Time steps are not offered in "Start from" or the map's tip row (one per dated photo would crowd out tags). Lane hash example: `#/r/d%3A2024-05-10%2Cweek~<photoId>?at=<photoId>`.
 - D7 Client-only: no API change, no feature flag, no new data. Counts are computed from `/api/photos` in the browser.
 
 ## Requirements
@@ -34,11 +34,11 @@ The gallery can walk from a photo to its neighbours in space (`#/near/<lat>,<lng
 
 ## Tests
 
-`tests/test_site.js`, "Time Forks" block: route parsing and invalid dates, window bounds, month and year boundaries, leap days, inclusive edges, photos without `takenAt`, minimum size, duplicate-set removal, anchor without a date.
+`tests/test_route_time.js` (Route steps: parity with `timeForks`/`photosInWindow`, labels, forks, lane hash, exclusions). `tests/test_site.js`, "Time Forks" block: route parsing and invalid dates, window bounds, month and year boundaries, leap days, inclusive edges, photos without `takenAt`, minimum size, duplicate-set removal, anchor without a date.
 
 ## Deferred
 
-- Entry points beyond the lightbox and the Route panel (a "when" link from the map popup or from tag pages).
+- Entry points beyond the lightbox and Route's "Drill into" (a "when" link from the map popup or from tag pages).
 - A server-side query for large libraries; the client list is a few thousand rows at most.
 - Time-of-day windows, or windows other than day, week and month.
 - Using the Instagram `postCount` or upload days as a stand-in for capture time.

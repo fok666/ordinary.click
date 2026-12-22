@@ -5,7 +5,7 @@
 import { fmtNum, shorten } from "./route-data.js";
 import { posText, laneName, laneTitle, jointOf } from "./route-lanes.js";
 import { forksFor } from "./route-forks.js";
-import { esc, leadHtml, fitSize, whenHtml } from "./route-panel.js";
+import { esc, leadHtml, fitSize } from "./route-panel.js";
 
 export const FOCUS_LINE = 0.38;
 
@@ -89,7 +89,6 @@ export function psheetHtml(D, lanes, { earlier = false, more = false } = {}) {
     '<div class="shead"><span>' + posText(D, L, L.focus) + "</span><span>" +
     new Date(p.t * 1000).toLocaleDateString("en", DATE_FMT) + "</span></div>";
   if (/[\p{L}\p{N}]/u.test(p.desc)) h += '<p class="pdesc">' + esc(p.desc) + "</p>";
-  h += whenHtml(D, i);
   if (earlier && d >= 2) {
     h += '<div class="chips">';
     for (let q = d - 2; q >= 0; q--)
