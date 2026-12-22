@@ -2,12 +2,16 @@
 //
 // Pure, DOM-free photo index and steps Route forks by.
 
-import { captureSortMs } from "./sorter.js";
+import { captureSortMs, parseTakenAt } from "./sorter.js";
+import { TIME_UNITS, TIME_FORK_MIN, isCalendarDate, windowAround } from "./time-forks.js";
 
 export const foldTag = (s) => (s || "").toLowerCase().normalize("NFKD").replace(/\p{M}+/gu, "");
 
 const HEX64 = /^[0-9a-f]{64}$/;
 const GEO_RE = /^g:([0-9a-f]{64})@(1|25)$/;
+// Time step: photos taken around a date (docs/specs/time-forks.md D2), e.g. "d:2024-05-10,week".
+const TIME_RE = /^d:(\d{4}-\d{2}-\d{2}),(day|week|month)$/;
+const DAY_FMT = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" };
 const NF = new Intl.NumberFormat("en-US");
 
 export function capFirst(s) {
@@ -79,7 +83,7 @@ export function buildRouteData(photos, catalog) {
       desc: proseText(p.description),
       // Seconds. A takenAt wall time is read as UTC: format it with timeZone "UTC".
       t: captureSortMs(p) / 1000,
-      takenAt: p.takenAt || "", // time forks (time-forks.js) count capture dates only
+      takenAt: parseTakenAt(p.takenAt) ? p.takenAt : "", // time steps count capture dates only (spec D6)
       lat: gps ? lat : null,
       lng: gps ? lng : null,
       gps,
@@ -144,9 +148,59 @@ export function buildRouteData(photos, catalog) {
     return r === undefined || !HEX64.test(P[r].id) ? null : `g:${P[r].id}@${R}`;
   };
 
+  // Time steps: dated photos sorted by takenAt; a window is a binary-searched slice.
+  const dated = P.filter((p) => p.takenAt).sort((a, b) => (a.takenAt < b.takenAt ? -1 : a.takenAt > b.takenAt ? 1 : a.i - b.i));
+  const lowerBound = (t) => {
+    let lo = 0;
+    let hi = dated.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (dated[mid].takenAt < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const timeRange = (date, unit) => {
+    const w = windowAround(date, unit);
+    // Inclusive: takenAt is fixed-width "YYYY-MM-DDTHH:MM", so to + "\uffff" sorts after every t <= to.
+    return w ? [lowerBound(w.from), lowerBound(w.to + "\uffff")] : [0, 0];
+  };
+  const timeSets = new Map(); // kept apart from steps so startKeys never lists time steps
+  const timeSet = (key) => {
+    if (timeSets.has(key)) return timeSets.get(key);
+    const m = TIME_RE.exec(key);
+    let s = null;
+    if (m && isCalendarDate(m[1])) {
+      const [a, b] = timeRange(m[1], m[2]);
+      if (b > a) s = mkSet(dated.slice(a, b).map((p) => p.i).sort((x, y) => x - y));
+    }
+    timeSets.set(key, s);
+    return s;
+  };
+  // Per spec D3: a window needs TIME_FORK_MIN photos and must hold more than the next smaller kept one.
+  const timeKeysByDate = new Map(); // keysOfPhoto runs for every lane photo (tip row): compute once per date
+  const timeKeys = (i) => {
+    const t = P[i].takenAt;
+    if (!t) return [];
+    const date = t.slice(0, 10);
+    if (timeKeysByDate.has(date)) return timeKeysByDate.get(date);
+    const out = [];
+    let previous = 0;
+    for (const unit of Object.keys(TIME_UNITS)) {
+      const [a, b] = timeRange(date, unit);
+      const n = b - a;
+      if (n < TIME_FORK_MIN || n === previous) continue;
+      out.push(`d:${date},${unit}`);
+      previous = n;
+    }
+    timeKeysByDate.set(date, out);
+    return out;
+  };
+
   const setOf = (key) => {
     const s = steps.get(key);
     if (s) return s;
+    if (key.charAt(0) === "d") return timeSet(key);
     const m = GEO_RE.exec(key);
     if (!m) return null;
     const rep = idx.get(m[1]);
@@ -170,7 +224,7 @@ export function buildRouteData(photos, catalog) {
         if (n25 >= 1.5 * n1 && n25 >= n1 + 5) out.push(k25);
       }
     }
-    return out;
+    return out.concat(timeKeys(i));
   };
 
   const coordsOf = (i) => {
@@ -181,6 +235,11 @@ export function buildRouteData(photos, catalog) {
   const stepName = (key) => {
     const m = GEO_RE.exec(key);
     if (m) return `Within ${m[2]} km`;
+    const tm = TIME_RE.exec(key);
+    if (tm) {
+      const day = new Date(tm[1] + "T00:00Z").toLocaleDateString("en", DAY_FMT);
+      return tm[2] === "day" ? day : `${capFirst(tm[2])} around ${day}`;
+    }
     const id = key.slice(2);
     if (key.charAt(0) === "t") return capFirst(spelling.get(id) || id);
     return capFirst(titles.get(id) || "Collection");
@@ -205,7 +264,7 @@ export function buildRouteData(photos, catalog) {
     return c / s.size >= 0.85;
   };
 
-  const startKeys = () => [...steps.keys()].filter((k) => k.charAt(0) !== "g");
+  const startKeys = () => [...steps.keys()].filter((k) => k.charAt(0) !== "g" && k.charAt(0) !== "d");
 
   return { P, N, idx, setOf, keysOfPhoto, stepName, capName, sameSet, startKeys, coordsOf };
 }

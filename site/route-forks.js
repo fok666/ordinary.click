@@ -10,9 +10,19 @@ export const MAX_DEPTH = 6;
 const GEO_RE = /^g:([0-9a-f]{64})@(1|25)$/;
 
 const isGeoKey = (key) => key.charAt(0) === "g";
+const isTimeKey = (key) => key.charAt(0) === "d";
 
+// geo 0/1, time 1.5/1.6/1.7 (day, week, month: after places, before collections; not drawn as geo),
+// collection 2, tag 3.
+const TIME_RANK = { day: 1.5, week: 1.6, month: 1.7 };
 const rankOf = (key) =>
-  isGeoKey(key) ? (key.slice(-2) === "@1" ? 0 : 1) : key.charAt(0) === "c" ? 2 : 3;
+  isGeoKey(key) ? (key.slice(-2) === "@1" ? 0 : 1)
+    : isTimeKey(key) ? TIME_RANK[key.slice(key.lastIndexOf(",") + 1)]
+    : key.charAt(0) === "c" ? 2 : 3;
+
+// Near-duplicate sets merge, but never with a time window: windows nest by design (spec D3 drops an
+// equal one), and a one-day album must keep its own fork rather than vanish into "that day".
+const dupe = (D, ka, sa, kb, sb) => !isTimeKey(ka) && !isTimeKey(kb) && D.sameSet(sa, sb);
 
 // A candidate fork (internal form keeps its set `s` for near-duplicate merging).
 function candidate(D, L, key) {
@@ -33,7 +43,7 @@ function candidate(D, L, key) {
     }
     if (add < 1) return null;
   }
-  if (L.path.some((p) => D.sameSet(D.setOf(p), s))) return null;
+  if (L.path.some((p) => dupe(D, p, D.setOf(p), key, s))) return null;
   const m = GEO_RE.exec(key);
   const label = D.stepName(key);
   return {
@@ -54,7 +64,7 @@ function mergeExits(D, cands) {
   cands.sort((a, b) => a.rank - b.rank || b.add - a.add || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
   const kept = [];
   for (const c of cands) {
-    const k = kept.find((x) => D.sameSet(x.s, c.s));
+    const k = kept.find((x) => dupe(D, x.key, x.s, c.key, c.s));
     if (k) {
       if (c.rank === 3 && !k.names.includes(c.label)) k.names.push(c.label);
     } else kept.push(c);
@@ -86,7 +96,8 @@ export function forksFor(D, L, i) {
 // Tip-row candidates of lane L: every step key of the lane's photos, merged once, first 30.
 export function mapCandidates(D, L) {
   const keys = new Set();
-  for (let x = 0; x < L.setN; x++) for (const key of D.keysOfPhoto(L.arr[x])) keys.add(key);
+  // ponytail: time steps stay out of the tip row (one per dated photo would crowd out tags); panel only.
+  for (let x = 0; x < L.setN; x++) for (const key of D.keysOfPhoto(L.arr[x])) if (!isTimeKey(key)) keys.add(key);
   const kept = mergeExits(D, candidatesOf(D, L, keys));
   for (const c of kept) {
     let first = Infinity;
