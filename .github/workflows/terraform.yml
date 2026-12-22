@@ -1,0 +1,79 @@
+name: terraform
+
+# Plans infrastructure on pull requests (read-only role, no state lock) and
+# applies it on pushes to main (admin role). State: S3, see terraform/versions.tf.
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - 'terraform/**'
+      - 'lambda/**'
+      - 'scripts/build-processor.sh'
+      - '.github/workflows/terraform.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # required for OIDC
+  contents: read
+
+# One run at a time; never cancel an apply halfway.
+concurrency:
+  group: terraform
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION || 'eu-west-1' }}
+  TF_IN_AUTOMATION: '1'
+  TF_VAR_google_client_id: ${{ secrets.GOOGLE_CLIENT_ID }}
+  APPLY: ${{ github.event_name != 'pull_request' }}
+
+jobs:
+  terraform:
+    runs-on: ubuntu-latest
+    # The admin role trusts only this environment (main-only deployment branches).
+    environment: ${{ github.event_name != 'pull_request' && 'production' || '' }}
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@v7
+
+      # An empty client id would hide the Google Photos buttons in the admin.
+      - name: Check repository variables
+        run: |
+          test -n "$TF_VAR_google_client_id" || { echo "::error::Set the GOOGLE_CLIENT_ID repository secret"; exit 1; }
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.3'
+          terraform_wrapper: false
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.APPLY == 'true' && vars.AWS_TERRAFORM_ROLE_ARN || vars.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # The build dir is not in git; Terraform only rebuilds it when the processor
+      # sources change, so build it here with the versions pinned in lambda.tf.
+      - name: Build processor bundle
+        run: |
+          py=$(sed -n 's/^ *lambda_python *= *"\(.*\)".*/\1/p' lambda.tf)
+          platform=$(sed -n 's/^ *processor_platform *= *"\(.*\)".*/\1/p' lambda.tf)
+          ../scripts/build-processor.sh "$py" "$platform"
+
+      - run: terraform init -input=false
+
+      - name: Plan
+        run: terraform plan -input=false -lock=${{ env.APPLY }} -out=tfplan
+
+      - name: Apply
+        if: env.APPLY == 'true'
+        run: terraform apply -input=false tfplan

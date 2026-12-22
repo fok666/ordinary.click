@@ -43,6 +43,11 @@ output "github_deployer_role_arn" {
   value       = aws_iam_role.github_deployer.arn
 }
 
+output "github_terraform_role_arns" {
+  description = "Roles for the terraform workflow: GitHub variables AWS_TERRAFORM_ROLE_ARN (terraform) and AWS_TERRAFORM_PLAN_ROLE_ARN (terraform-plan)."
+  value       = { for k, r in aws_iam_role.github_terraform : k => r.arn }
+}
+
 output "route53_name_servers" {
   description = "Set these as the NS records at your domain registrar (only when this module created the zone)."
   value       = var.create_route53_zone ? aws_route53_zone.this[0].name_servers : []

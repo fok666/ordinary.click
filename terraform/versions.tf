@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.6.0"
+  required_version = ">= 1.10.0" # use_lockfile in the s3 backend
 
   required_providers {
     aws = {
@@ -16,22 +16,19 @@ terraform {
       source  = "hashicorp/random"
       version = "~> 3.6"
     }
-    tls = {
-      source  = "hashicorp/tls"
-      version = "~> 4.0"
-    }
     null = {
       source  = "hashicorp/null"
       version = "~> 3.2"
     }
   }
 
-  # Configure a remote backend before running in production.
-  # backend "s3" {
-  #   bucket         = "ordinary-click-tfstate"
-  #   key            = "infra/terraform.tfstate"
-  #   region         = "eu-central-1"
-  #   dynamodb_table = "ordinary-click-tflock"
-  #   encrypt        = true
-  # }
+  # Remote state, written by GitHub Actions (.github/workflows/terraform.yml).
+  # Bucket from terraform/backend_bootstrap. S3-native locking (Terraform >= 1.10).
+  backend "s3" {
+    bucket       = "ordinary-click-tfstate"
+    key          = "infra/terraform.tfstate"
+    region       = "eu-west-1"
+    encrypt      = true
+    use_lockfile = true
+  }
 }
