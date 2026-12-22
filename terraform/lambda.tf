@@ -162,6 +162,7 @@ resource "null_resource" "processor_build" {
   triggers = {
     handler      = filemd5("${path.module}/../lambda/processor/handler.py")
     edits        = filemd5("${path.module}/../lambda/processor/edits.py")
+    build        = filemd5("${path.module}/../scripts/build-processor.sh")
     requirements = filemd5("${path.module}/../lambda/processor/requirements.txt")
     # Without this, changing the interpreter or platform below leaves the
     # previous run's build dir in place and archive_file re-zips wheels built
@@ -171,21 +172,8 @@ resource "null_resource" "processor_build" {
 
   provisioner "local-exec" {
     interpreter = ["bash", "-c"]
-    command     = <<-EOT
-      set -euo pipefail
-      build_dir="${path.module}/build/processor"
-      rm -rf "$build_dir" "${path.module}/build/processor.zip"
-      mkdir -p "$build_dir"
-      cp ${path.module}/../lambda/processor/*.py "$build_dir/"
-      python3 -m pip install \
-        --target "$build_dir" \
-        --platform ${local.processor_platform} \
-        --implementation cp \
-        --python-version ${local.lambda_python} \
-        --only-binary=:all: \
-        --upgrade \
-        -r ${path.module}/../lambda/processor/requirements.txt
-    EOT
+    # Same script the terraform workflow runs before plan: CI starts with no build dir.
+    command = "${path.module}/../scripts/build-processor.sh ${local.lambda_python} ${local.processor_platform}"
   }
 }
 

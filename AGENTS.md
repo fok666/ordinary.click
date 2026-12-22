@@ -26,16 +26,18 @@ Serverless personal photo gallery on AWS. Scale-to-zero: CloudFront → S3 + API
 
 ## Build & Deploy
 
-```bash
-# Infrastructure
-source scripts/aws-credentials.sh
-cd terraform && terraform init && terraform apply
+Infrastructure and Lambda code deploy through `.github/workflows/terraform.yml`: `terraform plan` on pull
+requests touching `terraform/`, `lambda/` or `scripts/build-processor.sh`, and `terraform apply` on merge to `main`.
+State is in S3 (`ordinary-click-tfstate`, see `terraform/versions.tf`). Repository variables: `AWS_TERRAFORM_ROLE_ARN`,
+`AWS_TERRAFORM_PLAN_ROLE_ARN` (output `github_terraform_role_arns`) and `GOOGLE_CLIENT_ID` (`TF_VAR_google_client_id`).
 
-# Lambda processor dependencies (auto-run by Terraform local-exec)
-python3 -m pip install --target terraform/build/processor \
-  --platform manylinux_2_28_aarch64 --implementation cp \
-  --python-version 3.14 --only-binary=:all: \
-  -r lambda/processor/requirements.txt
+```bash
+# Local plan (read-only; let CI apply)
+source scripts/aws-credentials.sh
+cd terraform && terraform init && TF_VAR_google_client_id=<id> terraform plan
+
+# Lambda processor bundle (run by Terraform local-exec and by the workflow)
+scripts/build-processor.sh 3.14 manylinux_2_28_aarch64
 
 # Local development (zero AWS dependencies)
 python3 scripts/dev-server.py 8000

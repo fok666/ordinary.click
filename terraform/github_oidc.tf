@@ -83,54 +83,67 @@ data "aws_iam_policy_document" "github_deployer" {
     ]
     resources = [aws_cloudfront_distribution.site.arn]
   }
-
-  statement {
-    sid    = "UpdateLambda"
-    effect = "Allow"
-    actions = [
-      "lambda:UpdateFunctionCode",
-      "lambda:GetFunction",
-      "lambda:PublishVersion",
-    ]
-    resources = [
-      aws_lambda_function.api.arn,
-      aws_lambda_function.processor.arn,
-    ]
-  }
-
-  statement {
-    sid    = "TerraformStateS3"
-    effect = "Allow"
-    actions = [
-      "s3:ListBucket",
-      "s3:GetBucketVersioning",
-      "s3:GetObject",
-      "s3:PutObject",
-      "s3:DeleteObject",
-    ]
-    resources = [
-      "arn:aws:s3:::${local.project}-tfstate*",
-      "arn:aws:s3:::${local.project}-tfstate*/*",
-    ]
-  }
-
-  statement {
-    sid    = "TerraformStateDynamoDB"
-    effect = "Allow"
-    actions = [
-      "dynamodb:DescribeTable",
-      "dynamodb:GetItem",
-      "dynamodb:PutItem",
-      "dynamodb:DeleteItem",
-    ]
-    resources = [
-      "arn:aws:dynamodb:*:*:table/${local.project}-tflock*",
-    ]
-  }
 }
 
 resource "aws_iam_role_policy" "github_deployer" {
   name   = "${local.project}-github-deployer"
   role   = aws_iam_role.github_deployer.id
   policy = data.aws_iam_policy_document.github_deployer.json
+}
+
+################################################################################
+# Terraform in GitHub Actions (.github/workflows/terraform.yml).
+# Plan on pull requests with a read-only role; apply from main with admin:
+# Terraform manages IAM itself, so a narrower apply role could widen itself.
+################################################################################
+
+locals {
+  github_terraform_roles = {
+    terraform = {
+      subs   = [for ref in var.github_deploy_branches : "repo:${var.github_repository}:ref:${ref}"]
+      policy = "arn:aws:iam::aws:policy/AdministratorAccess"
+    }
+    terraform-plan = {
+      subs   = ["repo:${var.github_repository}:pull_request"]
+      policy = "arn:aws:iam::aws:policy/ReadOnlyAccess"
+    }
+  }
+}
+
+data "aws_iam_policy_document" "github_terraform_assume" {
+  for_each = local.github_terraform_roles
+
+  statement {
+    effect  = "Allow"
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.github.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "token.actions.githubusercontent.com:sub"
+      values   = each.value.subs
+    }
+  }
+}
+
+resource "aws_iam_role" "github_terraform" {
+  for_each           = local.github_terraform_roles
+  name               = "${local.project}-github-${each.key}"
+  assume_role_policy = data.aws_iam_policy_document.github_terraform_assume[each.key].json
+}
+
+resource "aws_iam_role_policy_attachment" "github_terraform" {
+  for_each   = local.github_terraform_roles
+  role       = aws_iam_role.github_terraform[each.key].name
+  policy_arn = each.value.policy
 }

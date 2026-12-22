@@ -85,14 +85,17 @@ terraform apply \
   -var 'github_repository=<owner>/<repo>'
 ```
 
-After the first apply:
+The first apply runs from your machine (it creates the roles GitHub Actions uses). After it:
 
 1. Point `ordinary.click` at the AWS name servers printed in
    `route53_name_servers` (skip if you set `create_route53_zone=false`).
 2. In GitHub, add two **Repository variables**:
    * `AWS_DEPLOY_ROLE_ARN` — value of the `github_deployer_role_arn` output.
    * `CLOUDFRONT_DISTRIBUTION_ID` — value of the `cloudfront_distribution_id` output.
-3. Push to `main`. The workflow syncs `site/` to S3 and invalidates CloudFront.
+3. For infrastructure, also add `AWS_TERRAFORM_ROLE_ARN` and `AWS_TERRAFORM_PLAN_ROLE_ARN` (the
+   `github_terraform_role_arns` output) and `GOOGLE_CLIENT_ID` (see the deployment guide; required by the workflow).
+4. Push to `main`. `deploy.yml` syncs `site/` to S3 and invalidates CloudFront; `terraform.yml` plans
+   changes to `terraform/` and `lambda/` on pull requests and applies them on merge.
 
 ## Adding photos
 

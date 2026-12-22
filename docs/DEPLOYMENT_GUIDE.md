@@ -93,11 +93,8 @@ For personal development, Terraform saves state locally in `terraform.tfstate`. 
    terraform init && terraform apply
    ```
 
-2. Copy the example backend configuration:
-   ```bash
-   cp terraform/backend.hcl.example terraform/backend.hcl
-   ```
-   Update the bucket name and region in `terraform/backend.hcl` if you customized them.
+2. The backend is set in `terraform/versions.tf` (bucket `ordinary-click-tfstate`, region `eu-west-1`, S3-native
+   locking; the bootstrap's DynamoDB lock table is no longer used). Edit it there if you customized the names.
 
 ---
 
@@ -125,13 +122,9 @@ For personal development, Terraform saves state locally in `terraform.tfstate`. 
    rekognition_auto_merge     = false  # true to auto-add AI tags, false for admin approval
    ```
 
-3. Initialize Terraform:
+3. Initialize Terraform (moving an existing local `terraform.tfstate` to S3 if you have one):
    ```bash
-   # If using remote state:
-   terraform init -backend-config=backend.hcl
-
-   # Or if using local state:
-   terraform init
+   terraform init -migrate-state
    ```
 
 4. Review and apply the infrastructure plan:
@@ -185,13 +178,15 @@ In your GitHub repository settings (**Settings > Secrets and variables > Actions
 |---|---|---|
 | `AWS_DEPLOY_ROLE_ARN` | IAM role assumed by GitHub Actions | Terraform output `github_deployer_role_arn` |
 | `CLOUDFRONT_DISTRIBUTION_ID` | CloudFront Distribution ID for edge cache invalidations | Terraform output `cloudfront_distribution_id` |
-| `TF_STATE_BUCKET` *(optional)* | S3 bucket name for Terraform remote state | e.g. `ordinary-click-tfstate` |
-| `TF_LOCK_TABLE` *(optional)* | DynamoDB lock table name | e.g. `ordinary-click-tflock` |
+| `AWS_TERRAFORM_ROLE_ARN` | Admin role for `terraform apply` from `main` | Terraform output `github_terraform_role_arns["terraform"]` |
+| `AWS_TERRAFORM_PLAN_ROLE_ARN` | Read-only role for `terraform plan` on pull requests | Terraform output `github_terraform_role_arns["terraform-plan"]` |
+| `GOOGLE_CLIENT_ID` | Google Photos OAuth client id, passed as `TF_VAR_google_client_id` (required by the workflow) | Section 4 below |
 
 Once set:
 - Any Pull Request automatically runs the **CI Suite** (`ci.yml`: `./test.sh`, Python tests, and `terraform fmt/validate`).
 - Merging to `main` automatically runs `deploy.yml` to sync `site/` to S3 and invalidate the CloudFront cache.
-- Infrastructure changes in `terraform/` are applied manually via `terraform apply` (or via your own workflow if you add one).
+- Pull Requests touching `terraform/`, `lambda/` or `scripts/build-processor.sh` run `terraform plan` (`terraform.yml`); merging them to `main` runs `terraform apply`. Lambda code ships this way.
+- Only the first apply runs from your machine, because it creates the roles above.
 
 ---
 
@@ -259,10 +254,8 @@ The admin can add a "From Google Photos" source (Google Photos Picker API). It i
    - `http://localhost:8000` for the local dev server
 
    No redirect URIs are needed. Google only accepts `https` origins (or localhost). Copy the **Client ID**.
-7. Set it in `terraform.tfvars` and apply:
-   ```hcl
-   google_client_id = "1234567890-abc.apps.googleusercontent.com"
-   ```
+7. Set it as the `GOOGLE_CLIENT_ID` repository variable (the terraform workflow passes it as `TF_VAR_google_client_id`)
+   and re-run the workflow. For a local plan, export `TF_VAR_google_client_id=1234567890-abc.apps.googleusercontent.com`.
    The API serves it as `googleClientId` in `GET /api/config` (cached up to 5 minutes). Leave it empty and the Google Photos buttons stay hidden.
 8. For the dev server, export it before starting: `GOOGLE_CLIENT_ID=<id> python3 scripts/dev-server.py 8000`.
 
