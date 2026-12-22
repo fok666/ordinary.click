@@ -93,7 +93,7 @@ The first apply runs from your machine (it creates the roles GitHub Actions uses
    * `AWS_DEPLOY_ROLE_ARN` — value of the `github_deployer_role_arn` output.
    * `CLOUDFRONT_DISTRIBUTION_ID` — value of the `cloudfront_distribution_id` output.
 3. For infrastructure, also add `AWS_TERRAFORM_ROLE_ARN` and `AWS_TERRAFORM_PLAN_ROLE_ARN` (the
-   `github_terraform_role_arns` output) and `GOOGLE_CLIENT_ID` (see the deployment guide; required by the workflow).
+   `github_terraform_role_arns` output), plus the repository secret `GOOGLE_CLIENT_ID` (see the deployment guide; required by the workflow).
 4. Push to `main`. `deploy.yml` syncs `site/` to S3 and invalidates CloudFront; `terraform.yml` plans
    changes to `terraform/` and `lambda/` on pull requests and applies them on merge.
 

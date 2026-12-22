@@ -29,7 +29,7 @@ Serverless personal photo gallery on AWS. Scale-to-zero: CloudFront → S3 + API
 Infrastructure and Lambda code deploy through `.github/workflows/terraform.yml`: `terraform plan` on pull
 requests touching `terraform/`, `lambda/` or `scripts/build-processor.sh`, and `terraform apply` on merge to `main`.
 State is in S3 (`ordinary-click-tfstate`, see `terraform/versions.tf`). Repository variables: `AWS_TERRAFORM_ROLE_ARN`,
-`AWS_TERRAFORM_PLAN_ROLE_ARN` (output `github_terraform_role_arns`) and `GOOGLE_CLIENT_ID` (`TF_VAR_google_client_id`).
+`AWS_TERRAFORM_PLAN_ROLE_ARN` (output `github_terraform_role_arns`); repository secret `GOOGLE_CLIENT_ID` (`TF_VAR_google_client_id`).
 
 ```bash
 # Local plan (read-only; let CI apply)

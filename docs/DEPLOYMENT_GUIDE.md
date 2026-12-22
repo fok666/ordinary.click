@@ -182,7 +182,7 @@ In your GitHub repository settings (**Settings > Secrets and variables > Actions
 | `CLOUDFRONT_DISTRIBUTION_ID` | CloudFront Distribution ID for edge cache invalidations | Terraform output `cloudfront_distribution_id` |
 | `AWS_TERRAFORM_ROLE_ARN` | Admin role for `terraform apply` from `main` | Terraform output `github_terraform_role_arns["terraform"]` |
 | `AWS_TERRAFORM_PLAN_ROLE_ARN` | Read-only role for `terraform plan` on pull requests | Terraform output `github_terraform_role_arns["terraform-plan"]` |
-| `GOOGLE_CLIENT_ID` | Google Photos OAuth client id, passed as `TF_VAR_google_client_id` (required by the workflow) | Section 4 below |
+| `GOOGLE_CLIENT_ID` *(secret, not variable)* | Google Photos OAuth client id, passed as `TF_VAR_google_client_id` (required by the workflow) | Section 4 below |
 
 Once set:
 - Any Pull Request automatically runs the **CI Suite** (`ci.yml`: `./test.sh`, Python tests, and `terraform fmt/validate`).
@@ -256,7 +256,7 @@ The admin can add a "From Google Photos" source (Google Photos Picker API). It i
    - `http://localhost:8000` for the local dev server
 
    No redirect URIs are needed. Google only accepts `https` origins (or localhost). Copy the **Client ID**.
-7. Set it as the `GOOGLE_CLIENT_ID` repository variable (the terraform workflow passes it as `TF_VAR_google_client_id`)
+7. Set it as the `GOOGLE_CLIENT_ID` repository secret (the terraform workflow passes it as `TF_VAR_google_client_id`)
    and re-run the workflow. For a local plan, export `TF_VAR_google_client_id=1234567890-abc.apps.googleusercontent.com`.
    The API serves it as `googleClientId` in `GET /api/config` (cached up to 5 minutes). Leave it empty and the Google Photos buttons stay hidden.
 8. For the dev server, export it before starting: `GOOGLE_CLIENT_ID=<id> python3 scripts/dev-server.py 8000`.
