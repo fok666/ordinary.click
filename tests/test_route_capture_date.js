@@ -39,3 +39,21 @@ test("panel shows the capture day without a time-zone shift, lead spans capture 
   assert.ok(text(panelHtml(D, lanes, { lane: 0, i: D.idx.get("a") })).includes("March 1, 2019"));
   assert.ok(text(leadHtml(D, {})).includes("2019–2024"));
 });
+
+test("panel and phone sheet offer around that day / week / month for a dated photo only", async () => {
+  const { psheetHtml } = await import("../site/route-phone.js");
+  const D = buildRouteData([
+    photo("w1", 1, "2024-05-10T08:00"),
+    photo("w2", 2, "2024-05-10T09:00"),
+    photo("w3", 3, "2024-05-10T10:00"),
+    photo("w4", 4, "2024-05-12T10:00"),
+    photo("w5", 5, "2024-05-20T10:00"),
+    photo("u", 6), // no takenAt: never counts, gets no row
+  ], null);
+  const lanes = restoreLanes(D, "/");
+  const html = panelHtml(D, lanes, { lane: 0, i: D.idx.get("w1") });
+  assert.match(html, /<div class="when">around <a href="#\/when\/2024-05-10,day">that day \(3\)<\/a> · <a href="#\/when\/2024-05-10,week">that week \(4\)<\/a> · <a href="#\/when\/2024-05-10,month">that month \(5\)<\/a><\/div>/);
+  assert.ok(!panelHtml(D, lanes, { lane: 0, i: D.idx.get("u") }).includes('class="when"'));
+  lanes[0].focus = lanes[0].pos[D.idx.get("w1")];
+  assert.ok(psheetHtml(D, lanes).includes('href="#/when/2024-05-10,day"'));
+});

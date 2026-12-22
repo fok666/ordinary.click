@@ -1095,6 +1095,9 @@ body:not(.is-route) .route-help { display: none; }
 }
 #route-panel .more:hover { color: var(--fg); }
 #route-panel .legend { font: italic 12.5px/1.35 var(--serif); color: var(--muted); margin: 12px 0 0; }
+#route .when { font: 11px/1.5 var(--route-mono); color: var(--muted); margin: 0 0 10px; }
+#route .when a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+#route .when a:hover { color: var(--fg); }
 #route .none { font: italic 14px/1.4 var(--serif); color: var(--muted); margin: 14px 0 0; }
 #route .lead {
   position: absolute; top: 0; bottom: 0; left: 0; width: 520px; display: flex; flex-direction: column;
