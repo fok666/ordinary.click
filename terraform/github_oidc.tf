@@ -100,7 +100,8 @@ resource "aws_iam_role_policy" "github_deployer" {
 locals {
   github_terraform_roles = {
     terraform = {
-      subs   = [for ref in var.github_deploy_branches : "repo:${var.github_repository}:ref:${ref}"]
+      # Only the apply job's GitHub Environment, which is limited to main (add required reviewers there to gate applies).
+      subs   = ["repo:${var.github_repository}:environment:production"]
       policy = "arn:aws:iam::aws:policy/AdministratorAccess"
     }
     terraform-plan = {
@@ -140,6 +141,39 @@ resource "aws_iam_role" "github_terraform" {
   for_each           = local.github_terraform_roles
   name               = "${local.project}-github-${each.key}"
   assume_role_policy = data.aws_iam_policy_document.github_terraform_assume[each.key].json
+}
+
+# Plan runs the PR's own code: keep it away from the gallery's data. It needs
+# bucket and table settings, never photos, archives, catalog items, users or logs.
+data "aws_iam_policy_document" "github_terraform_plan_deny_data" {
+  statement {
+    effect    = "Deny"
+    actions   = ["s3:GetObject", "s3:GetObjectVersion"]
+    resources = ["${aws_s3_bucket.images.arn}/*"]
+  }
+
+  statement {
+    effect = "Deny"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:BatchGetItem",
+      "dynamodb:Query",
+      "dynamodb:Scan",
+      "dynamodb:ExportTableToPointInTime",
+      "cognito-idp:ListUsers",
+      "cognito-idp:AdminGetUser",
+      "logs:GetLogEvents",
+      "logs:FilterLogEvents",
+      "logs:StartQuery",
+    ]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "github_terraform_plan_deny_data" {
+  name   = "deny-data"
+  role   = aws_iam_role.github_terraform["terraform-plan"].id
+  policy = data.aws_iam_policy_document.github_terraform_plan_deny_data.json
 }
 
 resource "aws_iam_role_policy_attachment" "github_terraform" {

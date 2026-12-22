@@ -33,6 +33,8 @@ env:
 jobs:
   terraform:
     runs-on: ubuntu-latest
+    # The admin role trusts only this environment (main-only deployment branches).
+    environment: ${{ github.event_name != 'pull_request' && 'production' || '' }}
     defaults:
       run:
         working-directory: terraform

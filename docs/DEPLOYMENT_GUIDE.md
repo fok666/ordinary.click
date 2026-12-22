@@ -79,7 +79,7 @@ Decide where your DNS hosted zone lives:
 
 ---
 
-### Step 2: Terraform State Backend (Optional but Recommended)
+### Step 2: Terraform State Backend (required before `terraform init`)
 
 For personal development, Terraform saves state locally in `terraform.tfstate`. To store state safely in the cloud with concurrent run locking:
 
@@ -126,6 +126,8 @@ For personal development, Terraform saves state locally in `terraform.tfstate`. 
    ```bash
    terraform init -migrate-state
    ```
+   Once `terraform state list` works against S3, delete the local `terraform.tfstate` and `terraform.tfstate.backup`:
+   S3 holds the only copy in use, and the local files are a full plaintext copy of the state.
 
 4. Review and apply the infrastructure plan:
    ```bash
