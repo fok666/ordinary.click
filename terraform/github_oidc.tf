@@ -3,14 +3,11 @@
 # long-lived AWS keys. Self-contained: provider + role + policy.
 ################################################################################
 
-data "tls_certificate" "github" {
-  url = "https://token.actions.githubusercontent.com/.well-known/openid-configuration"
-}
-
+# No thumbprint_list: AWS trusts GitHub's OIDC certificate on its own, and a
+# thumbprint read from a laptop behind a TLS-inspecting proxy differs from CI's.
 resource "aws_iam_openid_connect_provider" "github" {
-  url             = "https://token.actions.githubusercontent.com"
-  client_id_list  = ["sts.amazonaws.com"]
-  thumbprint_list = [data.tls_certificate.github.certificates[0].sha1_fingerprint]
+  url            = "https://token.actions.githubusercontent.com"
+  client_id_list = ["sts.amazonaws.com"]
 }
 
 data "aws_iam_policy_document" "github_assume" {
