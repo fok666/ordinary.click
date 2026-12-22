@@ -5,8 +5,8 @@
 import { fmtNum, shorten } from "./route-data.js";
 
 const isGeo = (key) => key.charAt(0) === "g";
-// Geo and week/month steps lower-case inside a label ("within 1 km", "week around ..."); a day is a date.
-const lowerInside = (key) => isGeo(key) || /^d:.*,(week|month)$/.test(key);
+// Geo and week steps lower-case inside a label ("within 1 km", "week of ..."); a day or month is a date.
+const lowerInside = (key) => isGeo(key) || /^d:.*,week$/.test(key);
 
 // Step name; geo steps read "Within n km" first in a label, "within n km" inside one.
 const nm = (D, key, first) => {
