@@ -14,6 +14,7 @@ The gallery can walk from a photo to its neighbours in space (`#/near/<lat>,<lng
 - D4 Ordering: the `#/when/` page lists photos by `takenAt`, oldest first (`sortPhotos(..., "date-asc")`), not by distance.
 - D5 Lightbox: one row, "🗓 around that day (n) · that week (n) · that month (n)", under the existing 📍 row. It shows only forks that pass D3, and nothing when a photo has no `takenAt` or no fork passes. Counts come from the full photo list (`getPhotos()`), so the row fills in after the lightbox opens.
 - D6 Photos without a valid `takenAt` never count and never appear in a window. Their upload time is not a substitute, because most photos were uploaded in bulk on a few days.
+- D5a Route home (`#/`): the desktop panel and the phone sheet show the same row ("around that day (n) · …", no emoji) under the coordinates / description, built by `whenHtml()` in `site/route-panel.js`. The links leave Route for the `#/when/` page.
 - D7 Client-only: no API change, no feature flag, no new data. Counts are computed from `/api/photos` in the browser.
 
 ## Requirements
@@ -37,7 +38,7 @@ The gallery can walk from a photo to its neighbours in space (`#/near/<lat>,<lng
 
 ## Deferred
 
-- Entry points beyond the lightbox (a "when" link from the map popup or from tag pages).
+- Entry points beyond the lightbox and the Route panel (a "when" link from the map popup or from tag pages).
 - A server-side query for large libraries; the client list is a few thousand rows at most.
 - Time-of-day windows, or windows other than day, week and month.
 - Using the Instagram `postCount` or upload days as a stand-in for capture time.

@@ -5,6 +5,7 @@
 import { fmtNum, coordsText, proseText } from "./route-data.js";
 import { posText, laneName, laneTitle } from "./route-lanes.js";
 import { forksFor, countText, startsList } from "./route-forks.js";
+import { timeForks, whenHref } from "./time-forks.js";
 
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
@@ -26,6 +27,7 @@ export function panelHtml(D, lanes, view, { more = false } = {}) {
   if (view.lane !== lanes.length - 1) h += '<div class="pin">in ' + esc(laneName(D, L)) + "</div>";
   h += '<div class="ptitle">' + new Date(p.t * 1000).toLocaleDateString("en", DATE_FMT) + "</div>";
   if (p.gps) h += '<div class="coord">' + coordsText(p.lat, p.lng) + "</div>";
+  h += whenHtml(D, i);
   const prose = proseText(p.desc);
   if (/[\p{L}\p{N}]/u.test(prose)) h += '<p class="pdesc">' + esc(prose) + "</p>";
   h += '<div class="rule"></div>';
@@ -43,6 +45,18 @@ export function panelHtml(D, lanes, view, { more = false } = {}) {
   if (!more && forks.length > SHOWN)
     h += '<button type="button" class="more" data-more="1">+' + (forks.length - SHOWN) + " more</button>";
   return h + '</div><p class="legend">here = top group of the new lane · in all = its set</p>';
+}
+
+const WHEN_LABELS = { day: "that day", week: "that week", month: "that month" };
+
+// "around that day (n) · that week (n) · that month (n)" links to #/when/ pages (docs/specs/time-forks.md D5).
+// ponytail: scans all photos per render (3 windows); fine for a few thousand, precompute per date if it lags.
+export function whenHtml(D, i) {
+  const t = D.P[i].takenAt;
+  const forks = t ? timeForks(D.P, t.slice(0, 10)) : [];
+  if (!forks.length) return "";
+  return '<div class="when">around ' + forks.map((f) =>
+    '<a href="' + esc(whenHref(f.date, f.unit)) + '">' + WHEN_LABELS[f.unit] + " (" + fmtNum(f.count) + ")</a>").join(" · ") + "</div>";
 }
 
 export function fitSize(label, maxPx = 222, base = 16) {

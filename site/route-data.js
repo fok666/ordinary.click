@@ -79,6 +79,7 @@ export function buildRouteData(photos, catalog) {
       desc: proseText(p.description),
       // Seconds. A takenAt wall time is read as UTC: format it with timeZone "UTC".
       t: captureSortMs(p) / 1000,
+      takenAt: p.takenAt || "", // time forks (time-forks.js) count capture dates only
       lat: gps ? lat : null,
       lng: gps ? lng : null,
       gps,

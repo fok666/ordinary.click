@@ -192,6 +192,7 @@ test("13. each photo record carries the spec fields", () => {
     coll: "c1",
     desc: "Hut at dawn",
     t: at(1),
+    takenAt: "",
     lat: 47.2692,
     lng: 11.4041,
     gps: true,
