@@ -13,10 +13,28 @@ export function esc(s) {
 }
 
 const SHOWN = 6;
+const LEGEND = "here = top group of the new lane · in all = its set";
+const DAY_KEY_RE = /^d:(\d{4}-\d{2}-\d{2}),day$/;
 // Fork ranks from route-forks.js: geo forks sort first (rank <= 1), collections are rank 2.
 const GEO_MAX_RANK = 1;
 const COLLECTION_RANK = 2;
 const DATE_FMT = { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }; // p.t is a wall time read as UTC
+
+export function groupForkRows(forks) {
+  const rows = [];
+  for (let k = 0; k < forks.length; k++) {
+    const f = forks[k];
+    const next = forks[k + 1];
+    const m = DAY_KEY_RE.exec(f.key);
+    if (m && next && next.key === `d:${m[1]},week`) {
+      rows.push({ kind: "time-pair", day: f, week: next });
+      k++;
+    } else {
+      rows.push({ kind: "single", fork: f });
+    }
+  }
+  return rows;
+}
 
 export function panelHtml(D, lanes, view, { more = false } = {}) {
   const L = lanes[view.lane];
@@ -31,18 +49,41 @@ export function panelHtml(D, lanes, view, { more = false } = {}) {
   h += '<div class="rule"></div>';
   const forks = forksFor(D, L, i);
   if (!forks.length) return h + '<p class="none">Nothing further to open from this photo.</p>';
-  h += '<div class="exh">Drill into</div><div class="exits">';
-  for (const f of (more ? forks : forks.slice(0, SHOWN))) {
-    const geo = f.rank <= GEO_MAX_RANK;
-    h +=
-      '<button type="button" class="exit' + (geo ? " geo" : "") + '" data-fork="' + esc(f.key) +
-      '" data-li="' + view.lane + '" data-i="' + i + '" title="' + esc(f.names.join(" / ")) + '">' +
-      '<span class="en" style="font-size:' + fitSize(f.label) + 'px">' + (geo ? '<i class="ring"></i>' : "") + esc(f.label) + "</span> " +
-      '<span class="ec">' + (f.sub ? esc(f.sub) + " · " : "") + esc(countText(f)) + "</span></button>";
+  const tip = esc(LEGEND);
+  h +=
+    '<div class="exh"><span>More</span>' +
+    '<button type="button" class="legend-tip" aria-label="' + tip +
+    '" data-tip="' + tip + '">?</button></div><div class="exits">';
+  const rows = groupForkRows(forks);
+  for (const row of (more ? rows : rows.slice(0, SHOWN))) {
+    if (row.kind === "time-pair") {
+      const { day, week } = row;
+      h +=
+        '<div class="exit exit-pair">' +
+        '<span class="exit-pair-pre">around that</span>' +
+        '<button type="button" class="exit-part" data-fork="' + esc(day.key) +
+        '" data-li="' + view.lane + '" data-i="' + i + '" title="' + esc(day.names.join(" / ")) +
+        '" aria-label="' + esc(day.label) + '"><span class="en">day</span><span class="ec" title="' + tip + '">' +
+        esc(countText(day)) + "</span></button>" +
+        '<span class="exit-pair-sep" aria-hidden="true">/</span>' +
+        '<button type="button" class="exit-part" data-fork="' + esc(week.key) +
+        '" data-li="' + view.lane + '" data-i="' + i + '" title="' + esc(week.names.join(" / ")) +
+        '" aria-label="' + esc(week.label) + '"><span class="en">week</span><span class="ec" title="' + tip + '">' +
+        esc(countText(week)) + "</span></button></div>";
+    } else {
+      const f = row.fork;
+      const geo = f.rank <= GEO_MAX_RANK;
+      h +=
+        '<button type="button" class="exit' + (geo ? " geo" : "") + '" data-fork="' + esc(f.key) +
+        '" data-li="' + view.lane + '" data-i="' + i + '" title="' + esc(f.names.join(" / ")) + '">' +
+        '<span class="en" style="font-size:' + fitSize(f.label) + 'px">' + (geo ? '<i class="ring"></i>' : "") + esc(f.label) + "</span> " +
+        '<span class="ec" title="' + tip + '">' + (f.sub ? esc(f.sub) + " · " : "") + esc(countText(f)) + "</span></button>";
+    }
   }
-  if (!more && forks.length > SHOWN)
-    h += '<button type="button" class="more" data-more="1">+' + (forks.length - SHOWN) + " more</button>";
-  return h + '</div><p class="legend">here = top group of the new lane · in all = its set</p>';
+  h += "</div>";
+  if (!more && rows.length > SHOWN)
+    h += '<button type="button" class="more" data-more="1">+' + (rows.length - SHOWN) + " more</button>";
+  return h;
 }
 
 export function fitSize(label, maxPx = 222, base = 16) {

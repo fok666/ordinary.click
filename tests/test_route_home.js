@@ -546,6 +546,7 @@ test("13. styles.css phone: the 760px query carries every Phone presentation dec
     ["#route-bar", "position: sticky; top: 0; height: auto; display: block; padding: 14px 18px 8px"],
     ["#route-brand", "font-size: 18px; display: block"],
     ["#route-menu-btn", "position: absolute; top: 14px; right: 18px"],
+    ["#route-menu", "top: 44px"],
     ["#route-hint", `margin: 6px 0 0; white-space: normal; overflow: visible; font: italic 15px/1.3 var(--serif); letter-spacing: 0;
       text-transform: none; color: var(--muted)`],
     ["#route-plead", "padding: 0 18px"],
@@ -590,6 +591,11 @@ test("13. styles.css phone: the 760px query carries every Phone presentation dec
     ["#route .chip span", "font: 11px var(--route-mono); color: var(--muted); margin-left: 7px"],
     ["#route .chip.geo", "border-style: dashed"],
     ["#route .chip.more", "font: 10.5px var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted)"],
+    ["#route .chip.chip-pair", "display: inline-flex; align-items: flex-start; gap: 6px; padding: 5px 12px; border-radius: 18px"],
+    ["#route .chip-pair span", "font: inherit; color: inherit; margin-left: 0"],
+    ["#route .chip-pair .chip-pair-sep", "color: var(--muted)"],
+    ["#route .chip-part", "display: inline-flex; flex-direction: column; align-items: center; gap: 1px; font: inherit"],
+    ["#route .chip-part .ec", "font: 10px/1.15 var(--route-mono); color: var(--muted)"],
   ]), []);
 });
 
@@ -615,23 +621,39 @@ test("14. styles.css panel: type, spacing and hairlines, on the wall without sur
     ["#route-panel .pdesc", `font: italic 15px/1.42 var(--serif); color: var(--muted); margin: 6px 0 0;
       overflow-wrap: break-word; max-height: 9.5em; overflow-y: auto`],
     ["#route-panel .rule", "width: 28px; height: 1px; background: var(--fg); margin: 16px 0 14px"],
-    ["#route-panel .exh", `font: 10px var(--sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted);
+    ["#route-panel .exh", `display: flex; align-items: center; justify-content: space-between; position: relative;
+      font: 10px var(--sans); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted);
       margin-bottom: 4px`],
+    ["#route-panel .legend-tip", `display: inline-flex; align-items: center; justify-content: center;
+      width: 15px; height: 15px; border: 1px solid var(--border-strong); border-radius: 50%;
+      font: 10px/1 var(--route-mono); color: var(--muted); text-transform: none; letter-spacing: 0`],
+    ["#route-panel .legend-tip::after", `content: attr(data-tip); position: absolute; right: 0; bottom: calc(100% + 6px);
+      z-index: 60; width: max-content; max-width: 226px; padding: 6px 10px;
+      background: var(--surface); color: var(--fg); border: 1px solid var(--border-strong);
+      box-shadow: 0 12px 28px -16px rgba(50,35,20,.45);
+      font: italic 12px/1.35 var(--serif); letter-spacing: 0; text-transform: none; white-space: normal;
+      opacity: 0; visibility: hidden; pointer-events: none`],
     ["#route-panel .exits", "display: flex; flex-direction: column"],
     ["#route-panel .exit", `display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%;
       border-top: 1px solid var(--border-strong); padding: 9px 0; font: 16px/1.3 var(--serif); text-align: left`],
-    ["#route-panel .exits .exit:last-of-type", "border-bottom: 1px solid var(--border-strong)"],
+    ["#route-panel .exits > .exit:last-child", "border-bottom: 1px solid var(--border-strong)"],
     ["#route-panel .exit .en", "display: block; min-width: 0"],
     ["#route-panel .exit.geo .en", "font-size: 14px"],
     ["#route-panel .exit .ec", "font: 11px/1.35 var(--route-mono); color: var(--muted); white-space: normal; text-align: left"],
+    ["#route-panel .exit.exit-pair", `display: grid; grid-template-columns: auto minmax(0,1fr) auto minmax(0,1fr);
+      align-items: start; column-gap: 6px; row-gap: 0`],
+    ["#route-panel .exit-pair-pre", "font: 16px/1.3 var(--serif); white-space: nowrap"],
+    ["#route-panel .exit-pair-sep", "font: 16px/1.3 var(--serif); white-space: nowrap; color: var(--muted)"],
+    ["#route-panel .exit-part", `display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0;
+      font: 16px/1.3 var(--serif)`],
     ["#route-panel .ring", `display: inline-block; width: 8px; height: 8px; border: 1px solid var(--fg); border-radius: 50%;
       margin-right: 9px; vertical-align: 0.12em`],
     ["#route-panel .more", `margin-top: 8px; font: 10.5px var(--sans); letter-spacing: 0.14em; text-transform: uppercase;
       color: var(--muted)`],
     ["#route-panel .more:hover", "color: var(--fg)"],
-    ["#route-panel .legend", "font: italic 12.5px/1.35 var(--serif); color: var(--muted); margin: 12px 0 0"],
     ["#route .none", "font: italic 14px/1.4 var(--serif); color: var(--muted); margin: 14px 0 0"],
   ]), []);
+  assert.deepEqual(naming(top, "#route-panel .legend"), []);
   assert.deepEqual([
     ...forbidden(top, "#route-panel", ["background", "background-color"], ["none", "transparent"]),
     ...forbidden(top, "#route-panel", ["border", "border-left"], ["0", "none"]),
@@ -723,7 +745,16 @@ test("21. styles.css layout-affecting hover rules sit only in the fine-pointer h
   const hov = inMedia("@media (hover: hover) and (pointer: fine)");
   assert.equal(effective(hov, "#route-desk .start:hover .lbl", "font-style"), "italic");
   assert.equal(effective(hov, "#route-panel .exit:hover .en", "font-style"), "italic");
-  const named = ["#route-desk .start:hover .lbl", "#route-panel .exit:hover .en", "#route .start:hover .lbl"];
+  assert.equal(effective(hov, "#route-panel .exit.exit-pair:hover .en", "font-style"), "normal");
+  assert.equal(effective(hov, "#route-panel .exit-part:hover .en", "font-style"), "italic");
+  assert.equal(effective(hov, "#route-menu .route-menu-link:hover", "font-style"), "italic");
+  const named = [
+    "#route-desk .start:hover .lbl",
+    "#route-panel .exit:hover .en",
+    "#route-panel .exit-part:hover .en",
+    "#route-menu .route-menu-link:hover",
+    "#route .start:hover .lbl",
+  ];
   assert.deepEqual(contexts.filter((r) => r.ctx !== HOVER_CTX).flatMap((r) => r.sels).filter((s) => named.includes(s)), []);
   assert.deepEqual(naming(top, "#route-desk .start:hover .lbl").concat(naming(top, "#route-panel .exit:hover .en")), []);
 });
@@ -794,4 +825,23 @@ test("25. styles.css Fork note CSS: .route-fitem:hover italic only inside the fi
   assert.equal(effective(hov, ".route-fitem:hover", "font-style"), "italic");
   assert.deepEqual(naming(top, ".route-fitem:hover"), []);
   assert.deepEqual(contexts.filter((r) => r.ctx !== HOVER_CTX && r.sels.includes(".route-fitem:hover")), []);
+});
+
+test("26. styles.css #route-menu uses editorial serif layout, icon bar and structured legal rows", () => {
+  const { top } = loadCss();
+  assert.deepEqual(mismatches(top, [
+    ["#route-menu", `position: fixed; top: 64px; right: var(--gutter); z-index: 120; width: 260px;
+      max-width: calc(100vw - 2 * var(--gutter)); padding: 10px 16px 14px; background: var(--surface);
+      color: var(--fg); border: 1px solid var(--border-strong); font-family: var(--serif)`],
+    [".route-menu-nav", "display: flex; flex-direction: column"],
+    [".route-menu-link", `display: block; width: 100%; padding: 7px 0; text-align: left; color: var(--fg);
+      border-top: 1px solid var(--border-strong); font: 16px/1.25 var(--serif)`],
+    [".route-menu-actions", `display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--border-strong);
+      border-bottom: 1px solid var(--border-strong); padding: 8px 0; margin: 4px 0 10px`],
+    [".route-menu-icon", `display: inline-flex; align-items: center; justify-content: center; width: 34px;
+      height: 34px; color: var(--muted); cursor: pointer`],
+    [".route-menu-legal", "display: flex; flex-direction: column; gap: 6px; font: 11.5px/1.4 var(--sans); color: var(--muted)"],
+    [".route-menu-legal-row", "display: grid; grid-template-columns: 46px 1fr; align-items: baseline; gap: 8px"],
+    [".route-menu-legal-k", "font: 9.5px/1.4 var(--sans); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted)"],
+  ]), []);
 });

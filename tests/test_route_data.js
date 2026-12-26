@@ -126,7 +126,8 @@ test("7. step names and text helpers", () => {
   assert.equal(D.stepName("t:alps"), "Alps");
   assert.equal(D.stepName("c:c1"), "Alpine journal");
   assert.equal(D2.stepName("c:c1"), "Collection");
-  assert.equal(DG.stepName("g:" + A + "@1"), "Within 1 km");
+  assert.equal(DG.stepName("g:" + A + "@1"), "In the vicinity");
+  assert.equal(DG.stepName("g:" + A + "@25"), "In the area");
   assert.equal(coordsText(47.2692, 11.4041), "47.27° N 11.40° E");
   assert.equal(coordsText(-33.861, -151.2), "33.86° S 151.20° W");
   assert.equal(fmtNum(1247), "1,247");
@@ -308,9 +309,9 @@ test("22. setOf returns null for geo keys that do not name a cluster", () => {
 
 test("23. capName adds the representative's coordinates to geo steps only", () => {
   const D = buildRouteData(G2, CATALOG);
-  assert.equal(D.capName("g:" + A + "@1"), "Within 1 km · 47.27° N 11.40° E");
-  assert.equal(D.capName("g:" + A + "@25"), "Within 25 km · 47.27° N 11.40° E");
-  assert.equal(D.capName("g:" + hex("7") + "@1"), "Within 1 km");
+  assert.equal(D.capName("g:" + A + "@1"), "In the vicinity · 47.27° N 11.40° E");
+  assert.equal(D.capName("g:" + A + "@25"), "In the area · 47.27° N 11.40° E");
+  assert.equal(D.capName("g:" + hex("7") + "@1"), "In the vicinity");
   assert.equal(D.capName("t:o"), "O");
   assert.equal(buildRouteData(F, CATALOG).capName("c:c1"), "Alpine journal");
 });

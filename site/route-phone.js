@@ -5,7 +5,7 @@
 import { fmtNum, shorten } from "./route-data.js";
 import { posText, laneName, laneTitle, jointOf } from "./route-lanes.js";
 import { forksFor } from "./route-forks.js";
-import { esc, leadHtml, fitSize } from "./route-panel.js";
+import { esc, leadHtml, fitSize, groupForkRows } from "./route-panel.js";
 
 export const FOCUS_LINE = 0.38;
 
@@ -100,13 +100,29 @@ export function psheetHtml(D, lanes, { earlier = false, more = false } = {}) {
   const forks = forksFor(D, L, i);
   if (!forks.length) return h + '<p class="none">Nothing further to open from this photo.</p>';
   h += '<div class="chips">';
-  for (const f of more ? forks : forks.slice(0, SHOWN))
-    h +=
-      '<button type="button" class="chip' + (f.rank <= 1 ? " geo" : "") + '" data-fork="' + esc(f.key) +
-      '" data-li="' + d + '" data-i="' + i + '" style="font-size:' + fitSize(f.label, 300, 15) + 'px">' +
-      esc(f.label) + "<span>" + fmtNum(f.total) + "</span></button>";
-  if (!more && forks.length > SHOWN)
-    h += '<button type="button" class="chip more" data-more="1">+' + (forks.length - SHOWN) + " more</button>";
+  const rows = groupForkRows(forks);
+  for (const row of more ? rows : rows.slice(0, SHOWN)) {
+    if (row.kind === "time-pair") {
+      const { day, week } = row;
+      h +=
+        '<span class="chip chip-pair"><span class="chip-pair-pre">around that</span>' +
+        '<button type="button" class="chip-part" data-fork="' + esc(day.key) +
+        '" data-li="' + d + '" data-i="' + i + '" aria-label="around that day">' +
+        '<span class="en">day</span><span class="ec">' + fmtNum(day.total) + "</span></button>" +
+        '<span class="chip-pair-sep" aria-hidden="true">/</span>' +
+        '<button type="button" class="chip-part" data-fork="' + esc(week.key) +
+        '" data-li="' + d + '" data-i="' + i + '" aria-label="around that week">' +
+        '<span class="en">week</span><span class="ec">' + fmtNum(week.total) + "</span></button></span>";
+    } else {
+      const f = row.fork;
+      h +=
+        '<button type="button" class="chip' + (f.rank <= 1 ? " geo" : "") + '" data-fork="' + esc(f.key) +
+        '" data-li="' + d + '" data-i="' + i + '" style="font-size:' + fitSize(f.label, 300, 15) + 'px">' +
+        esc(f.label) + "<span>" + fmtNum(f.total) + "</span></button>";
+    }
+  }
+  if (!more && rows.length > SHOWN)
+    h += '<button type="button" class="chip more" data-more="1">+' + (rows.length - SHOWN) + " more</button>";
   return h + "</div>";
 }
 

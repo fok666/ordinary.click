@@ -70,7 +70,7 @@ test("the month step is the calendar month: one key per month, and it may be sma
   assert.deepEqual(timeKeysOf(E, "a"), ["d:2026-11-30,day", "d:2026-11-30,week"]);
 });
 
-test("Drill into reads from the photo; the opened lane and its dividers carry the date", () => {
+test("More reads from the photo; the opened lane and its dividers carry the date", () => {
   const D = buildRouteData(PHOTOS, null);
   assert.equal(D.forkName("d:2024-05-10,day"), "around that day");
   assert.equal(D.forkName("d:2024-05-10,week"), "around that week");
@@ -84,7 +84,7 @@ test("Drill into reads from the photo; the opened lane and its dividers carry th
   assert.equal(groupLabel(D, ["t:alps", "d:2024-05-01,month"], 0b10), "More May 2024");
 });
 
-test("the panel and phone sheet offer the windows as Drill into forks that open a lane", () => {
+test("the panel and phone sheet offer the windows as paired More forks that open a lane", () => {
   const D = buildRouteData(PHOTOS, null);
   const lanes = restoreLanes(D, "/");
   const i = D.idx.get("w1");
@@ -95,12 +95,19 @@ test("the panel and phone sheet offer the windows as Drill into forks that open 
     ["d:2024-05-01,month", "More from May 2024", 5],
   ]);
   const html = panelHtml(D, lanes, { lane: 0, i });
-  assert.ok(html.includes('class="exit" data-fork="d:2024-05-10,week"')); // plain, not drawn as geo
-  assert.ok(html.includes(">around that week</span> <span class=\"ec\">4 in all</span>"));
+  assert.ok(html.includes('class="exit exit-pair"'), html);
+  assert.ok(html.includes('class="exit-part" data-fork="d:2024-05-10,day"'), html);
+  assert.ok(html.includes('class="exit-part" data-fork="d:2024-05-10,week"'), html);
+  assert.ok(html.includes('<span class="en">day</span><span class="ec"'), html);
+  assert.ok(html.includes('<span class="en">week</span><span class="ec"'), html);
+  assert.ok(html.includes('class="exit" data-fork="d:2024-05-01,month"'), html); // plain, not drawn as geo
   lanes[0].focus = lanes[0].pos[i];
-  assert.ok(psheetHtml(D, lanes).includes('data-fork="d:2024-05-10,week"'));
+  const sheet = psheetHtml(D, lanes);
+  assert.ok(sheet.includes('class="chip chip-pair"'), sheet);
+  assert.ok(sheet.includes('data-fork="d:2024-05-10,day"'), sheet);
+  assert.ok(sheet.includes('data-fork="d:2024-05-10,week"'), sheet);
 
-  // Drill into the week from w1, then the lane survives a reload via its hash.
+  // Open the week lane from w1, then the lane survives a reload via its hash.
   const week = restoreLanes(D, "/r/" + encodeURIComponent("d:2024-05-10,week") + "~w1?at=w1");
   assert.equal(week.length, 2);
   assert.deepEqual(week[1].arr.slice(0, week[1].setN).map((j) => D.P[j].id).sort(), ["w1", "w2", "w3", "w4"]);
@@ -129,7 +136,7 @@ test("an equal week is dropped (D3), forks order place, time, collection, and a 
   // (Snow is the album's exact set, so it joins the album fork as before.)
   const forks = forksFor(D, restoreLanes(D, "/")[0], i).map((f) => [f.key, f.label]);
   assert.deepEqual(forks, [
-    [`g:${hex("c")}@1`, "Within 1 km"], // a cluster is keyed by its newest photo
+    [`g:${hex("c")}@1`, "In the vicinity"], // a cluster is keyed by its newest photo
     ["d:2024-05-10,day", "around that day"],
     ["c:trip", "Summer trip / Snow"],
   ]);

@@ -40,9 +40,18 @@
       <div class="site-actions header-menu-container">
         <button type="button" id="header-menu-btn" class="header-menu-btn" aria-expanded="false" aria-haspopup="true">Menu</button>
         <div id="header-menu-dropdown" class="header-menu-dropdown" hidden role="menu" aria-label="Site menu">
-          <button type="button" id="menu-theme-btn" class="menu-item" role="menuitem"><span id="menu-theme-label">Theme</span></button>
-          <button type="button" id="menu-help-btn" class="menu-item" role="menuitem">Shortcuts &amp; Help</button>
-          <a href="/admin/" id="menu-admin-link" class="menu-item" role="menuitem">Admin Portal</a>
+          <div class="header-menu-actions" role="group" aria-label="Tools">
+            <button type="button" id="menu-theme-btn" class="menu-icon-btn" role="menuitem" title="Theme" aria-label="Theme">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>
+              <span id="menu-theme-label" class="sr-only">Theme</span>
+            </button>
+            <button type="button" id="menu-help-btn" class="menu-icon-btn" role="menuitem" title="Shortcuts &amp; Help" aria-label="Shortcuts &amp; Help">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 0 1 4.8.9c0 1.6-2.3 2-2.3 3.4"/><circle cx="12" cy="17.2" r=".7" fill="currentColor" stroke="none"/></svg>
+            </button>
+            <a href="/admin/" id="menu-admin-link" class="menu-icon-btn" role="menuitem" title="Admin Portal" aria-label="Admin Portal">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            </a>
+          </div>
         </div>
       </div>
     </div>
@@ -123,15 +132,10 @@
 
   <footer>
     <p class="footer-motto">A personal collection of ordinary, everyday moments. What one fool can do, another can. (Ancient Simian Proverb.)</p>
-    <small>&copy; my.ordinary.click &mdash;
-      Images licensed under <a href="/license.html" rel="license">CC BY-SA 4.0 + AI Training Openness Addendum</a>.
-    </small>
-    <small>
-      <a href="https://github.com/fok666/ordinary.click"><img src="https://github.githubassets.com/favicons/favicon.png"
-          width="14" height="14" alt="Code in GitHub" /></a> Code released under <a
-        href="https://opensource.org/licenses/MIT">MIT</a> license.
-      &middot; <a href="/admin/">Admin Portal</a>
-    </small>
+    <div class="footer-meta">
+      <small>&copy; my.ordinary.click &mdash; Images: <a href="/license.html" rel="license">CC BY-SA 4.0 + AI Training Openness Addendum</a></small>
+      <small>Code: <a href="https://opensource.org/licenses/MIT">MIT</a> &middot; <a href="https://github.com/fok666/ordinary.click">GitHub</a> &middot; <a href="/admin/">Admin Portal</a></small>
+    </div>
   </footer>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"

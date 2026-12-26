@@ -474,6 +474,16 @@ test("license.html uses Home's flat editorial markup, theme script, and full nav
   assert.equal(style.includes("background: var(--surface)"), false);
   assert.equal(style.includes("border-radius"), false);
   assert.ok(html.includes('class="footer-motto"'));
+  assert.ok(html.includes('class="footer-meta"'));
+  assert.ok(html.includes('<a href="/admin/">Admin Portal</a>'));
+  const footer = /<footer>([\s\S]*?)<\/footer>/.exec(html)?.[1] ?? "";
+  assert.deepEqual([...footer.matchAll(/\bhref="([^"]*)"/g)].map((m) => m[1]), [
+    "/license.html",
+    "https://opensource.org/licenses/MIT",
+    "https://github.com/fok666/ordinary.click",
+    "/admin/",
+  ]);
+  assert.equal(/<img\b/i.test(footer), false);
   assert.ok(html.includes("CC BY-SA 4.0 + AI Training Openness Addendum"));
 });
 

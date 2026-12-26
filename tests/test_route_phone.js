@@ -270,7 +270,50 @@ test("8. psheetHtml gives the head, prose and forks of the focused photo", () =>
   const html = psheetHtml(G, restoreLanes(G, "/?at=" + hex("b")));
   const first = html.match(/<button type="button" class="chip[^"]*"[^>]*>.*?<\/button>/)[0];
   assert.ok(first.startsWith('<button type="button" class="chip geo"'), first);
-  assert.equal(stripTags(first), "Within 1 km2");
+  assert.equal(stripTags(first), "In the vicinity2");
+});
+
+test("8b. psheetHtml pairs day and week into a chip-pair with counts below each part and counts it as one row under SHOWN", () => {
+  const photos = [
+    api(1, "t1", { takenAt: "2024-05-10T08:00", tags: ["a1", "a2", "a3", "a4", "a5", "a6"] }),
+    api(2, "t2", { takenAt: "2024-05-10T09:00", tags: ["a1"] }),
+    api(3, "t3", { takenAt: "2024-05-10T10:00", tags: ["a2"] }),
+    api(4, "t4", { takenAt: "2024-05-13T10:00", tags: ["a3"] }),
+    api(5, "t5", { tags: ["a4"] }),
+    api(6, "t6", { tags: ["a5"] }),
+    api(7, "t7", { tags: ["a6"] }),
+  ];
+  const DT = buildRouteData(photos, null);
+  const t1 = DT.idx.get("t1");
+  const lanes = restoreLanes(DT, "/?at=t1");
+  const capped = psheetHtml(DT, lanes);
+  assert.ok(
+    capped.includes(
+      '<span class="chip chip-pair"><span class="chip-pair-pre">around that</span>' +
+      `<button type="button" class="chip-part" data-fork="d:2024-05-10,day" data-li="0" data-i="${t1}" aria-label="around that day">` +
+      '<span class="en">day</span><span class="ec">3</span></button>' +
+      '<span class="chip-pair-sep" aria-hidden="true">/</span>' +
+      `<button type="button" class="chip-part" data-fork="d:2024-05-10,week" data-li="0" data-i="${t1}" aria-label="around that week">` +
+      '<span class="en">week</span><span class="ec">4</span></button></span>',
+    ),
+    capped,
+  );
+  // 1 pair + 6 tag forks = 7 rows -> capped at 6 rows + "+1 more".
+  assert.ok(capped.includes('<button type="button" class="chip more" data-more="1">+1 more</button>'), capped);
+  assert.equal((capped.match(/data-fork=/g) || []).length, 7); // 2 in the pair + 5 single tags
+  const all = psheetHtml(DT, lanes, { more: true });
+  assert.equal((all.match(/data-fork=/g) || []).length, 8);
+  assert.ok(!all.includes("chip more"), all);
+
+  // Solo day stays a plain chip.
+  const DS = buildRouteData([
+    api(1, "s1", { takenAt: "2024-05-10T08:00" }),
+    api(2, "s2", { takenAt: "2024-05-10T09:00" }),
+    api(3, "s3", { takenAt: "2024-05-10T10:00" }),
+  ], null);
+  const solo = psheetHtml(DS, restoreLanes(DS, "/"));
+  assert.ok(!solo.includes("chip-pair"), solo);
+  assert.ok(solo.includes('class="chip" data-fork="d:2024-05-10,day"'), solo);
 });
 
 test("9. psheetHtml adds the earlier chips and caps the forks at six unless more", () => {

@@ -90,10 +90,10 @@ test("3. forksFor for b2 in G2 offers the 1 km and 25 km clusters with the repre
   const root = makeLane(D, [], null, null);
   const fs = forksFor(D, root, D.idx.get(hex("b")));
   assert.equal(fs.length, 2);
-  assert.equal(fs[0].label, "Within 1 km");
+  assert.equal(fs[0].label, "In the vicinity");
   assert.equal(fs[0].sub, "47.27° N 11.40° E");
   assert.equal(countText(fs[0]), "2 in all");
-  assert.equal(fs[1].label, "Within 25 km");
+  assert.equal(fs[1].label, "In the area");
   assert.equal(fs[1].sub, "47.27° N 11.40° E");
   assert.equal(countText(fs[1]), "7 in all");
 });
@@ -103,7 +103,7 @@ test("4. forksFor merges a near-duplicate tag into the geo fork without a coordi
   const root = makeLane(D, [], null, null);
   const fs = forksFor(D, root, D.idx.get(hex("b")));
   assert.equal(fs.length, 1);
-  assert.equal(fs[0].label, "Within 1 km / Alps");
+  assert.equal(fs[0].label, "In the vicinity / Alps");
   assert.equal(fs[0].sub, "");
   assert.equal(countText(fs[0]), "2 in all");
 });
@@ -319,12 +319,12 @@ test("18. mapCandidates for G2 returns the 25 km then the 1 km geo cluster, flag
   const cs = mapCandidates(D, L);
   assert.equal(cs.length, 2);
   assert.equal(cs[0].key, "g:" + hex("a") + "@25");
-  assert.equal(cs[0].label, "Within 25 km / O");
+  assert.equal(cs[0].label, "In the area / O");
   assert.equal(cs[0].total, 7);
   assert.equal(cs[0].first, 0);
   assert.equal(cs[0].geo, true);
   assert.equal(cs[1].key, "g:" + hex("a") + "@1");
-  assert.equal(cs[1].label, "Within 1 km");
+  assert.equal(cs[1].label, "In the vicinity");
   assert.equal(cs[1].total, 2);
   assert.equal(cs[1].first, 0);
   assert.equal(cs[1].geo, true);
@@ -424,6 +424,6 @@ test("26. stubForks flags a geo fork under the junction as geo and a tag fork as
   const s = stubForks(D, lanes, 0);
   assert.equal(s.length, 1);
   assert.equal(s[0].key, "g:" + hex("a") + "@1");
-  assert.equal(s[0].label, "Within 1 km");
+  assert.equal(s[0].label, "In the vicinity");
   assert.equal(s[0].geo, true);
 });

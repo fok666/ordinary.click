@@ -246,9 +246,12 @@ test("15. validChild refuses a child set of 0 or 1 photos and one covering every
 test("16. groupLabel lower-cases a geo step except at the start, and shortens a long context name", () => {
   const D = buildRouteData(G2, null);
   const geo = "g:" + A + "@25";
-  assert.equal(groupLabel(D, ["t:m", geo], 2), "More within 25 km");
-  assert.equal(groupLabel(D, [geo, "t:m"], 1), "Rest of within 25 km");
-  assert.equal(groupLabel(D, ["t:m", geo], 3), "Within 25 km in M");
+  const geo1 = "g:" + A + "@1";
+  assert.equal(groupLabel(D, ["t:m", geo], 2), "More in the area");
+  assert.equal(groupLabel(D, [geo, "t:m"], 1), "Rest in the area");
+  assert.equal(groupLabel(D, ["t:m", geo], 3), "In the area in M");
+  assert.equal(groupLabel(D, ["t:m", geo1], 2), "More in the vicinity");
+  assert.equal(groupLabel(D, [geo1, "t:m"], 1), "Rest in the vicinity");
 
   const long = "Supercalifragilisticexpialidocious";
   const LONG = buildRouteData([api(1, "x1", { tags: [long, "short"] }), api(2, "x2", { tags: [long] })], null);
@@ -269,9 +272,9 @@ test("18. laneTitle names a geo parent with its coordinates", () => {
   const L = makeLane(D, [geo, "t:m"], D.idx.get(A), null);
   assert.deepEqual(laneTitle(D, L, 0, 0), {
     name: "M",
-    sub: "from Within 25 km \u00b7 47.27\u00b0 N 11.40\u00b0 E",
+    sub: "from In the area \u00b7 47.27\u00b0 N 11.40\u00b0 E",
     count: "7 photographs",
   });
-  assert.equal(D.capName(geo), "Within 25 km \u00b7 47.27\u00b0 N 11.40\u00b0 E");
+  assert.equal(D.capName(geo), "In the area \u00b7 47.27\u00b0 N 11.40\u00b0 E");
   assert.equal(D.capName("t:m"), "M");
 });

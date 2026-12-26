@@ -67,8 +67,14 @@ function themeLabel() {
 }
 
 function applyThemeButton() {
+  const label = themeLabel();
   const menuLabel = document.getElementById("menu-theme-label");
-  if (menuLabel) menuLabel.textContent = themeLabel();
+  if (menuLabel) menuLabel.textContent = label;
+  const themeBtn = document.getElementById("menu-theme-btn");
+  if (themeBtn) {
+    themeBtn.title = label;
+    themeBtn.setAttribute("aria-label", label);
+  }
 }
 
 function populateThemeModal() {
@@ -1151,8 +1157,8 @@ async function renderNearby(lat, lng, km) {
       const routeAtStart = location.hash;
       resolveCity(lat, lng, { priority: true }).then((city) => {
         if (!city || location.hash !== routeAtStart) return;
-        const h1 = appEl.querySelector(".page-head h1");
-        if (h1) h1.textContent = `Around ${city}`;
+        const h2 = app.querySelector(".page-head h2");
+        if (h2) h2.textContent = `Around ${city}`;
       });
     }
     await mountDrilldown(photos, null, false);

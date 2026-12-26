@@ -857,6 +857,33 @@ test("Header & Navigation: index.html contains collapsed menu, no Tag Cloud tab,
   assert.ok(indexHtml.includes('id="menu-help-btn"'), "index.html must contain #menu-help-btn");
   assert.ok(indexHtml.includes('href="/admin/"') || indexHtml.includes('href="/admin"'), "index.html must link to /admin/");
 
+  const dropdownMatch = indexHtml.match(/<div id="header-menu-dropdown"[\s\S]*?<\/div>\s*<\/div>/);
+  assert.ok(dropdownMatch, "header-menu-dropdown must be present");
+  const dropdown = dropdownMatch[0];
+  assert.ok(dropdown.includes('id="menu-theme-label" class="sr-only"'), "theme label must be sr-only");
+  assert.match(dropdown, /id="menu-theme-btn"[^>]*title="Theme"[^>]*aria-label="Theme"[\s\S]*?<svg\b/);
+  assert.match(dropdown, /id="menu-help-btn"[^>]*title="Shortcuts &amp; Help"[^>]*aria-label="Shortcuts &amp; Help"[\s\S]*?<svg\b/);
+  assert.match(dropdown, /id="menu-admin-link"[^>]*title="Admin Portal"[^>]*aria-label="Admin Portal"[\s\S]*?<svg\b/);
+
+  const appJs = fs.readFileSync(new URL("../site/app.js", import.meta.url), "utf8");
+  const applyMatch = appJs.match(/function applyThemeButton\(\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(applyMatch, "applyThemeButton must be defined in app.js");
+  assert.ok(applyMatch[1].includes("themeBtn.title = label"), "applyThemeButton must update button title");
+  assert.ok(applyMatch[1].includes('themeBtn.setAttribute("aria-label", label)'), "applyThemeButton must update aria-label");
+  assert.ok(appJs.includes('app.querySelector(".page-head h2")'), "renderNearby must update .page-head h2 via app");
+  assert.equal(appJs.includes("appEl"), false, "app.js must not reference undefined appEl");
+
+  const footerMatch = indexHtml.match(/<footer>([\s\S]*?)<\/footer>/);
+  assert.ok(footerMatch, "index.html must contain <footer>");
+  assert.ok(footerMatch[1].includes('class="footer-meta"'), "footer must use .footer-meta");
+  assert.deepEqual([...footerMatch[1].matchAll(/\bhref="([^"]*)"/g)].map((m) => m[1]), [
+    "/license.html",
+    "https://opensource.org/licenses/MIT",
+    "https://github.com/fok666/ordinary.click",
+    "/admin/",
+  ]);
+  assert.equal(/<img\b/i.test(footerMatch[1]), false, "footer must not contain <img>");
+
   // The tag cloud is gone: no nav tab, no script
   assert.equal(indexHtml.includes("#/cloud"), false, "index.html must not link to #/cloud");
   assert.equal(fs.existsSync(new URL("../site/tagcloud.js", import.meta.url)), false, "site/tagcloud.js must be deleted");
