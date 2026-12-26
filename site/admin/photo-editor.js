@@ -4,6 +4,8 @@
 // createPhotoEditor() drives #photo-edit-modal in both upload-staging (batch)
 // and existing-photo re-edit modes.
 
+import { extractExifGps } from "./exif-gps.js";
+
 export const MIN_CROP_SIZE = 0.05;
 export const SUPPORTED_PRESETS = new Set(["ifok"]);
 
@@ -446,14 +448,24 @@ const ASPECT_MAP = {
 
 const MAX_PREVIEW_EDGE = 760;
 
-export function createPhotoEditor({ els, modal, esc }) {
+export function createPhotoEditor({
+  els,
+  modal,
+  esc,
+  resolvePlace = () => null,
+  onLocationOpen = () => {},
+  onLocationSync = () => {},
+  onLocationReset = () => {},
+  extractGps = extractExifGps,
+}) {
   let mode = null; // "batch" | "photo"
-  let items = []; // [{ file?, photo?, name, img, objectUrl?, edits, aspect }]
+  let items = []; // [{ file?, photo?, name, img, objectUrl?, edits, aspect, tags?, description?, collectionId?, lat?, lng?, gpsSource?, gpsTouched? }]
   let activeIndex = 0;
   let showBefore = false;
   let callbacks = {};
   let busy = false;
   let dragState = null;
+  let batchToken = 0;
 
   // Cached straightened preview canvas for the active item so crop/pan stays 60fps
   let cachedKey = "";
@@ -474,6 +486,7 @@ export function createPhotoEditor({ els, modal, esc }) {
   }
 
   function cleanup() {
+    batchToken += 1;
     revokeObjectUrls();
     items = [];
     activeIndex = 0;
@@ -482,6 +495,7 @@ export function createPhotoEditor({ els, modal, esc }) {
     straightenedCanvas = null;
     dragState = null;
     busy = false;
+    onLocationReset();
     setError("");
   }
 
@@ -632,6 +646,21 @@ export function createPhotoEditor({ els, modal, esc }) {
     renderItemChips(item);
   }
 
+  function updateLocationPlace(item) {
+    if (!els.locationPlace || !item) return;
+    const latStr = String(item.lat ?? "").trim();
+    const lngStr = String(item.lng ?? "").trim();
+    const parts = [];
+    if (latStr !== "" && lngStr !== "") {
+      const city = resolvePlace(latStr, lngStr);
+      if (city) parts.push(`Near ${city}`);
+      if (item.gpsSource === "exif") parts.push("From photo EXIF");
+    }
+    const text = parts.join(" · ");
+    els.locationPlace.textContent = text;
+    els.locationPlace.hidden = !text;
+  }
+
   function syncControls() {
     const item = current();
     if (!item) return;
@@ -650,6 +679,11 @@ export function createPhotoEditor({ els, modal, esc }) {
     if (mode === "batch") {
       if (els.descInput) els.descInput.value = item.description || "";
       renderItemChips(item);
+      if (els.collectionSelect) els.collectionSelect.value = item.collectionId || "";
+      if (els.latInput) els.latInput.value = item.lat ?? "";
+      if (els.lngInput) els.lngInput.value = item.lng ?? "";
+      onLocationSync(item.lat ?? "", item.lng ?? "");
+      updateLocationPlace(item);
     }
     if (els.straighten) els.straighten.value = String(item.edits.straighten);
     if (els.straightenVal) els.straightenVal.textContent = `${item.edits.straighten.toFixed(1)}°`;
@@ -678,7 +712,8 @@ export function createPhotoEditor({ els, modal, esc }) {
     els.filmstrip.hidden = false;
     els.filmstrip.innerHTML = items
       .map((it, idx) => {
-        const edited = Boolean(normalizeEdits(it.edits)) || Boolean(it.tags?.size) || Boolean(it.description?.trim());
+        const hasGps = String(it.lat ?? "").trim() !== "" && String(it.lng ?? "").trim() !== "";
+        const edited = Boolean(normalizeEdits(it.edits)) || Boolean(it.tags?.size) || Boolean(it.description?.trim()) || Boolean(it.collectionId) || hasGps;
         return `<button type="button" class="photo-edit-thumb${idx === activeIndex ? " is-active" : ""}" data-index="${idx}" title="${esc(it.name)}">
           ${it.objectUrl ? `<img src="${esc(it.objectUrl)}" alt="${esc(it.name)}" />` : `<span>${idx + 1}</span>`}
           ${edited ? `<span class="photo-edit-dot" title="Edited"></span>` : ""}
@@ -696,7 +731,7 @@ export function createPhotoEditor({ els, modal, esc }) {
     showBefore = false;
     syncControls();
     const item = current();
-    if (!item.img && item.objectUrl) {
+    if (!item.img && item.objectUrl && typeof Image !== "undefined") {
       try {
         item.img = await loadImageUrl(item.objectUrl);
       } catch (err) {
@@ -865,6 +900,24 @@ export function createPhotoEditor({ els, modal, esc }) {
     renderFilmstrip();
   });
 
+  els.collectionSelect?.addEventListener("change", () => {
+    const item = current();
+    if (!item || mode !== "batch") return;
+    item.collectionId = els.collectionSelect.value;
+    renderFilmstrip();
+  });
+
+  function setLocation(lat, lng) {
+    const item = current();
+    if (!item || mode !== "batch") return;
+    item.lat = lat ?? "";
+    item.lng = lng ?? "";
+    item.gpsSource = String(item.lat).trim() !== "" || String(item.lng).trim() !== "" ? "manual" : "";
+    item.gpsTouched = true;
+    updateLocationPlace(item);
+    renderFilmstrip();
+  }
+
   els.chipsEl?.addEventListener("click", (e) => {
     const btn = e.target.closest?.('[data-action="remove-edit-tag"]');
     const item = current();
@@ -985,12 +1038,42 @@ export function createPhotoEditor({ els, modal, esc }) {
     setError("");
     if (mode === "batch") {
       commitActiveTag();
-      const plan = items.map((it) => ({
-        file: it.file,
-        edits: normalizeEdits(it.edits),
-        tags: [...(it.tags || [])],
-        description: it.description || "",
-      }));
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        const latStr = String(it.lat ?? "").trim();
+        const lngStr = String(it.lng ?? "").trim();
+        if (latStr !== "" || lngStr !== "") {
+          const latNum = Number(latStr);
+          const lngNum = Number(lngStr);
+          if (
+            latStr === "" ||
+            lngStr === "" ||
+            !Number.isFinite(latNum) ||
+            !Number.isFinite(lngNum) ||
+            Math.abs(latNum) > 90 ||
+            Math.abs(lngNum) > 180
+          ) {
+            if (i !== activeIndex) await selectIndex(i);
+            setError("Enter both latitude and longitude (lat -90..90, lng -180..180), or leave both blank.");
+            return;
+          }
+        }
+      }
+      const plan = items.map((it) => {
+        const latStr = String(it.lat ?? "").trim();
+        const lngStr = String(it.lng ?? "").trim();
+        const hasGps = latStr !== "" && lngStr !== "";
+        return {
+          file: it.file,
+          edits: normalizeEdits(it.edits),
+          tags: [...(it.tags || [])],
+          description: it.description || "",
+          collectionId: it.collectionId || "",
+          latitude: hasGps ? Number(latStr) : null,
+          longitude: hasGps ? Number(lngStr) : null,
+          gpsTouched: Boolean(it.gpsTouched),
+        };
+      });
       const cb = callbacks.onConfirm;
       modal.close();
       if (cb) await cb(plan);
@@ -1022,10 +1105,28 @@ export function createPhotoEditor({ els, modal, esc }) {
 
   return {
     cleanup,
-    async openBatch(files, { defaultPreset = "ifok", initialTags = [], initialDescription = "", opener, onConfirm }) {
+    setLocation,
+    async openBatch(
+      files,
+      {
+        defaultPreset = "ifok",
+        initialTags = [],
+        initialDescription = "",
+        initialCollectionId = "",
+        collections = [],
+        initialLat = "",
+        initialLng = "",
+        opener,
+        onConfirm,
+      },
+    ) {
       cleanup();
+      const token = batchToken;
       mode = "batch";
       callbacks = { onConfirm };
+      const initLatStr = initialLat !== "" && initialLat !== null && initialLat !== undefined ? String(initialLat) : "";
+      const initLngStr = initialLng !== "" && initialLng !== null && initialLng !== undefined ? String(initialLng) : "";
+      const hasInitGps = initLatStr !== "" && initLngStr !== "";
       items = files.map((file) => ({
         file,
         name: file.name,
@@ -1035,15 +1136,49 @@ export function createPhotoEditor({ els, modal, esc }) {
         aspect: "free",
         tags: new Set(initialTags),
         description: initialDescription || "",
+        collectionId: initialCollectionId || "",
+        lat: initLatStr,
+        lng: initLngStr,
+        gpsSource: hasInitGps ? "upload" : "",
+        gpsTouched: false,
       }));
+      if (els.collectionSelect) {
+        els.collectionSelect.innerHTML =
+          `<option value="">(None)</option>` +
+          collections.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join("");
+        els.collectionSelect.value = initialCollectionId || "";
+      }
       if (els.title) els.title.textContent = files.length === 1 ? `Edit & Upload — ${files[0].name}` : `Edit & Upload (${files.length} photos)`;
       if (els.applyBtn) {
         els.applyBtn.disabled = false;
         els.applyBtn.textContent = files.length === 1 ? "Upload photo" : `Upload ${files.length} photos`;
       }
       if (els.tagInput) els.tagInput.value = "";
+      onLocationOpen();
       modal.open(opener);
       await selectIndex(0);
+
+      // Extract EXIF GPS in the background for items without pre-filled GPS (e.g. Google Photos / local camera JPEGs)
+      if (!hasInitGps && typeof extractGps === "function") {
+        for (const item of items) {
+          extractGps(item.file)
+            .then((gps) => {
+              if (token !== batchToken || !gps || item.gpsTouched) return;
+              if (String(item.lat ?? "").trim() !== "" || String(item.lng ?? "").trim() !== "") return;
+              item.lat = Number(gps.latitude).toFixed(6);
+              item.lng = Number(gps.longitude).toFixed(6);
+              item.gpsSource = "exif";
+              if (current() === item) {
+                if (els.latInput) els.latInput.value = item.lat;
+                if (els.lngInput) els.lngInput.value = item.lng;
+                onLocationSync(item.lat, item.lng);
+                updateLocationPlace(item);
+              }
+              renderFilmstrip();
+            })
+            .catch(() => {});
+        }
+      }
     },
 
     async openPhoto(photo, { fetchOriginal, saveEdits, opener, onSaved }) {
