@@ -1270,12 +1270,6 @@ button:disabled {
   margin: 0.75rem 0 0;
 }
 
-.gphotos-status a,
-.replace-status a {
-  font-weight: 600;
-  text-decoration: underline;
-}
-
 #gphotos-replace {
   display: block;
   margin-top: 0.5rem;

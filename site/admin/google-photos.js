@@ -35,18 +35,11 @@ function seconds(value, fallback) {
   return Number.isFinite(n) ? n * 1000 : fallback;
 }
 
-/** True on mobile/touch browsers where async window.open() after fetch can stall on about:blank. */
-export function isMobileBrowser(win = globalThis) {
-  if (win?.matchMedia?.("(pointer: coarse)")?.matches) return true;
-  if (win?.navigator?.userAgentData?.mobile) return true;
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(win?.navigator?.userAgent || "");
-}
-
 export function createGooglePhotos({
   clientId,
   gis = () => globalThis.google,
   fetch = globalThis.fetch,
-  openWindow = isMobileBrowser() ? () => null : (u) => globalThis.open(u, "_blank"),
+  openWindow = (u) => globalThis.open(u, "_blank"),
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   now = Date.now,
   doc = globalThis.document,
@@ -149,8 +142,6 @@ export function createGooglePhotos({
   // still deleted, and the promise rejects with an error named "AbortError".
   // Creates the session before opening the picker URL directly: pre-opening about:blank backgrounds
   // this tab on mobile browsers, which can suspend the session request and leave about:blank stuck.
-  // On mobile/touch browsers, async window.open() after fetch can also leave a stuck about:blank tab
-  // (e.g. mobile Edge), so the default openWindow is a no-op and the user taps the direct picker link.
   // onSession(url) gets the picker link once the session exists; onBlocked(url) too when no window opened.
   // onStage("opening"), onStage("waiting"), onStage("downloading") and then onStage("downloading", { current, total }) per item.
   async function pick({ max, onStage = () => {}, onBlocked = () => {}, onSession = () => {}, signal }) {
