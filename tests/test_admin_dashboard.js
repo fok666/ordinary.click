@@ -2973,9 +2973,10 @@ test("admin-location-modal #4: opening the edit modal renders escaped recent chi
   assert.equal(el("meta-location-map").hidden, true);
   assert.equal(maps.length, 0);
   assert.equal(nominatimCalls().length, 0);
+  assert.equal(el("meta-location-recent").hidden, true);
   assert.equal(
     el("meta-location-recent").innerHTML,
-    '<span class="recent-label">Recent:</span><button type="button" class="recent-loc-chip" data-action="pick-recent" data-name="Zürich &lt;City&gt;" data-lat="47.3769" data-lng="8.5417">Zürich &lt;City&gt;</button>',
+    '<span class="recent-label">Recent</span><button type="button" class="recent-loc-chip" data-action="pick-recent" data-name="Zürich &lt;City&gt;" data-lat="47.3769" data-lng="8.5417">Zürich &lt;City&gt;</button>',
   );
 });
 

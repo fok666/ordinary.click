@@ -6,6 +6,13 @@ import { loadRecents, pushRecent, RECENT_MAX } from "./recent-locations.js";
 
 export function createLocationPicker({ els, esc, storage, search = {}, pickerSelector = "#meta-location-picker", onChange = () => {} }) {
   let touched = false;
+  let suppressNextFocusOpen = false;
+
+  function closeRecents() {
+    els.recent.hidden = true;
+  }
+
+  closeRecents();
 
   function renderResults(items) {
     els.results.innerHTML = items
@@ -14,12 +21,15 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
           `<li data-action="pick-place" data-name="${esc(i.display_name)}" data-lat="${esc(i.lat)}" data-lng="${esc(i.lon)}">${esc(i.display_name)}</li>`,
       )
       .join("");
+    if (items.length > 0) closeRecents();
   }
 
-  function renderRecents() {
-    const list = loadRecents(storage).slice(0, RECENT_MAX);
+  function renderRecents(filter = "") {
+    const all = loadRecents(storage).slice(0, RECENT_MAX);
+    const q = String(filter ?? "").trim().toLowerCase();
+    const list = q ? all.filter((e) => String(e.name ?? "").toLowerCase().includes(q)) : all;
     els.recent.innerHTML = list.length
-      ? `<span class="recent-label">Recent:</span>` +
+      ? `<span class="recent-label">Recent</span>` +
         list
           .map(
             (e) =>
@@ -27,6 +37,13 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
           )
           .join("")
       : "";
+    return list;
+  }
+
+  function openRecents(filter = "") {
+    if (els.results.innerHTML) return;
+    const list = renderRecents(filter);
+    els.recent.hidden = list.length === 0;
   }
 
   function setCoords(lat, lng) {
@@ -43,6 +60,7 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
     setCoords(d.lat, d.lng);
     els.search.value = d.name;
     els.results.innerHTML = "";
+    closeRecents();
     miniMap.focus(Number(d.lat), Number(d.lng));
   }
 
@@ -52,14 +70,71 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
     if (control) pick(control.dataset);
   };
 
+  els.search.addEventListener("focus", () => {
+    if (suppressNextFocusOpen) {
+      suppressNextFocusOpen = false;
+      return;
+    }
+    openRecents("");
+  });
+  els.search.addEventListener("click", () => {
+    if (els.recent.hidden && !els.results.innerHTML) openRecents("");
+  });
+  els.search.addEventListener("input", () => {
+    els.results.innerHTML = "";
+    openRecents(els.search.value);
+  });
   els.search.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter") return;
-    e.preventDefault();
+    if (e.key === "Enter") {
+      e.preventDefault();
+      closeRecents();
+      runSearch();
+    } else if (e.key === "Escape") {
+      if (!els.recent.hidden || els.results.innerHTML !== "") {
+        closeRecents();
+        els.results.innerHTML = "";
+        e.stopPropagation?.();
+      }
+    } else if (e.key === "ArrowDown" && !els.recent.hidden) {
+      const first = els.recent.querySelector?.(".recent-loc-chip");
+      if (first) {
+        e.preventDefault();
+        first.focus?.();
+      }
+    }
+  });
+  els.searchBtn.addEventListener("click", () => {
+    closeRecents();
     runSearch();
   });
-  els.searchBtn.addEventListener("click", runSearch);
   els.results.addEventListener("click", onPickClick);
+  els.recent.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+  });
   els.recent.addEventListener("click", onPickClick);
+  els.recent.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeRecents();
+      e.stopPropagation?.();
+      suppressNextFocusOpen = true;
+      els.search.focus?.();
+      suppressNextFocusOpen = false;
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const chips = [...(els.recent.querySelectorAll?.(".recent-loc-chip") ?? [])];
+      if (!chips.length) return;
+      e.preventDefault();
+      const idx = chips.indexOf(e.target);
+      const next =
+        e.key === "ArrowDown"
+          ? (idx + 1) % chips.length
+          : idx <= 0
+            ? chips.length - 1
+            : idx - 1;
+      chips[next]?.focus?.();
+    }
+  });
   els.mapBtn.addEventListener("click", () => {
     if (els.map.hidden) {
       els.map.hidden = false;
@@ -75,9 +150,18 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
   };
   els.lat.addEventListener("input", onCoordInput);
   els.lng.addEventListener("input", onCoordInput);
-  els.modal.addEventListener("click", (e) => {
-    if (!e.target?.closest?.(pickerSelector)) els.results.innerHTML = "";
-  });
+  const onOutsideDismiss = (e) => {
+    if (!e.target?.closest?.(pickerSelector)) {
+      els.results.innerHTML = "";
+      closeRecents();
+    }
+  };
+  els.modal.addEventListener("click", onOutsideDismiss);
+  const doc = els.modal?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  if (doc && doc !== els.modal && typeof doc.addEventListener === "function") {
+    doc.addEventListener("click", onOutsideDismiss);
+    doc.addEventListener("focusin", onOutsideDismiss);
+  }
 
   function reset() {
     placeSearch.cancel();
@@ -85,6 +169,7 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
     els.map.hidden = true;
     els.search.value = "";
     els.results.innerHTML = "";
+    closeRecents();
     touched = false;
   }
 
@@ -92,8 +177,12 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
     open() {
       reset();
       renderRecents();
+      closeRecents();
     },
-    refreshRecents: renderRecents,
+    refreshRecents() {
+      renderRecents();
+      closeRecents();
+    },
     sync(lat, lng) {
       miniMap.sync(lat, lng);
     },
@@ -104,6 +193,7 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
       if (touched && Number.isFinite(a) && Number.isFinite(b)) {
         pushRecent(storage, { name: els.search.value, lat: a, lng: b });
         renderRecents();
+        closeRecents();
       }
     },
   };

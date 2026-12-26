@@ -55,6 +55,7 @@
                 <input type="text" id="upload-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
                 <button type="button" id="upload-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
                 <ul id="upload-location-results" class="location-results"></ul>
+                <div id="upload-location-recent" class="recent-locations" hidden></div>
               </div>
               <small id="upload-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
               <div class="location-coords upload-gps">
@@ -63,7 +64,6 @@
                 <button type="button" id="upload-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
               </div>
               <div id="upload-location-map" class="location-picker-map" hidden></div>
-              <div id="upload-location-recent" class="recent-locations"></div>
             </div>
           </div>
           <div class="upload-edit-options">
@@ -258,6 +258,7 @@
               <input type="text" id="meta-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
               <button type="button" id="meta-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
               <ul id="meta-location-results" class="location-results"></ul>
+              <div id="meta-location-recent" class="recent-locations" hidden></div>
             </div>
             <small id="meta-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
             <div class="location-coords">
@@ -267,7 +268,6 @@
             </div>
             <small id="meta-location-place" class="location-resolved" hidden></small>
             <div id="meta-location-map" class="location-picker-map" hidden></div>
-            <div id="meta-location-recent" class="recent-locations"></div>
           </div>
         </div>
         <div class="modal-actions">
@@ -314,6 +314,7 @@
                   <input type="text" id="photo-edit-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
                   <button type="button" id="photo-edit-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
                   <ul id="photo-edit-location-results" class="location-results"></ul>
+                  <div id="photo-edit-location-recent" class="recent-locations" hidden></div>
                 </div>
                 <small id="photo-edit-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
                 <div class="location-coords">
@@ -323,75 +324,55 @@
                 </div>
                 <small id="photo-edit-location-place" class="location-resolved" hidden></small>
                 <div id="photo-edit-location-map" class="location-picker-map" hidden></div>
-                <div id="photo-edit-location-recent" class="recent-locations"></div>
               </div>
             </div>
           </div>
-          <div class="photo-edit-group">
-            <span class="field-label">Preset</span>
-            <label class="upload-check">
-              <input type="checkbox" id="photo-edit-preset-ifok" checked />
-              <span><strong>iFok</strong> (Contrast, Clarity, Dehaze, Vignette)</span>
-            </label>
-          </div>
-          <details class="photo-edit-adjustments" id="photo-edit-adjustments" open>
-            <summary class="field-label">Adjustments <span class="photo-edit-hint">(double-click slider to reset)</span></summary>
+          <label class="upload-check photo-edit-preset-row" title="Contrast, Clarity, Dehaze, Vignette">
+            <input type="checkbox" id="photo-edit-preset-ifok" checked />
+            <span><strong>iFok</strong> preset</span>
+          </label>
+          <details class="photo-edit-adjustments" id="photo-edit-adjustments">
+            <summary class="field-label">Adjustments <span class="photo-edit-hint">(double-click to reset)</span></summary>
             <div class="photo-edit-sliders">
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Shadows</span>
-                  <span class="photo-edit-val" data-adj-val="shadows">+9</span>
-                </span>
+                <span class="photo-edit-slider-label">Shadows</span>
                 <input type="range" data-adj="shadows" min="-100" max="100" step="1" value="9" />
+                <span class="photo-edit-val" data-adj-val="shadows">+9</span>
               </label>
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Blacks (Darks)</span>
-                  <span class="photo-edit-val" data-adj-val="blacks">+8</span>
-                </span>
+                <span class="photo-edit-slider-label">Blacks</span>
                 <input type="range" data-adj="blacks" min="-100" max="100" step="1" value="8" />
+                <span class="photo-edit-val" data-adj-val="blacks">+8</span>
               </label>
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Contrast</span>
-                  <span class="photo-edit-val" data-adj-val="contrast">+17</span>
-                </span>
+                <span class="photo-edit-slider-label">Contrast</span>
                 <input type="range" data-adj="contrast" min="-100" max="100" step="1" value="17" />
+                <span class="photo-edit-val" data-adj-val="contrast">+17</span>
               </label>
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Clarity</span>
-                  <span class="photo-edit-val" data-adj-val="clarity">+12</span>
-                </span>
+                <span class="photo-edit-slider-label">Clarity</span>
                 <input type="range" data-adj="clarity" min="-100" max="100" step="1" value="12" />
+                <span class="photo-edit-val" data-adj-val="clarity">+12</span>
               </label>
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Dehaze</span>
-                  <span class="photo-edit-val" data-adj-val="dehaze">+15</span>
-                </span>
+                <span class="photo-edit-slider-label">Dehaze</span>
                 <input type="range" data-adj="dehaze" min="-100" max="100" step="1" value="15" />
+                <span class="photo-edit-val" data-adj-val="dehaze">+15</span>
               </label>
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Vibrance</span>
-                  <span class="photo-edit-val" data-adj-val="vibrance">+6</span>
-                </span>
+                <span class="photo-edit-slider-label">Vibrance</span>
                 <input type="range" data-adj="vibrance" min="-100" max="100" step="1" value="6" />
+                <span class="photo-edit-val" data-adj-val="vibrance">+6</span>
               </label>
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Sharpness</span>
-                  <span class="photo-edit-val" data-adj-val="sharpness">150</span>
-                </span>
+                <span class="photo-edit-slider-label">Sharpness</span>
                 <input type="range" data-adj="sharpness" min="0" max="150" step="1" value="150" />
+                <span class="photo-edit-val" data-adj-val="sharpness">150</span>
               </label>
               <label class="photo-edit-slider-row">
-                <span class="photo-edit-slider-head">
-                  <span class="photo-edit-slider-label">Vignette</span>
-                  <span class="photo-edit-val" data-adj-val="vignette">-23</span>
-                </span>
+                <span class="photo-edit-slider-label">Vignette</span>
                 <input type="range" data-adj="vignette" min="-100" max="100" step="1" value="-23" />
+                <span class="photo-edit-val" data-adj-val="vignette">-23</span>
               </label>
             </div>
           </details>
@@ -406,26 +387,22 @@
               <button type="button" class="ghost sm" data-aspect="16:9" aria-pressed="false">16:9</button>
             </div>
           </div>
-          <div class="photo-edit-group">
+          <div class="photo-edit-inline-row">
             <span class="field-label">Rotate</span>
             <div class="photo-edit-rotate-row">
               <button type="button" id="photo-edit-rot-left" class="ghost sm" title="Rotate 90° counter-clockwise">↺ 90°</button>
               <button type="button" id="photo-edit-rot-right" class="ghost sm" title="Rotate 90° clockwise">↻ 90°</button>
             </div>
           </div>
-          <label class="photo-edit-group">
-            <span class="photo-edit-slider-head">
-              <span class="field-label">Straighten</span>
-              <span id="photo-edit-straighten-val" class="photo-edit-val">0.0°</span>
-            </span>
+          <label class="photo-edit-slider-row">
+            <span class="field-label">Straighten</span>
             <input type="range" id="photo-edit-straighten" min="-45" max="45" step="0.5" value="0" />
+            <span id="photo-edit-straighten-val" class="photo-edit-val">0.0°</span>
           </label>
-          <label class="photo-edit-group">
-            <span class="photo-edit-slider-head">
-              <span class="field-label">Zoom</span>
-              <span id="photo-edit-zoom-val" class="photo-edit-val">1.00×</span>
-            </span>
+          <label class="photo-edit-slider-row">
+            <span class="field-label">Zoom</span>
             <input type="range" id="photo-edit-zoom" min="1" max="3" step="0.02" value="1" />
+            <span id="photo-edit-zoom-val" class="photo-edit-val">1.00×</span>
           </label>
         </div>
       </div>
@@ -457,6 +434,7 @@
             <input type="text" id="bulk-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
             <button type="button" id="bulk-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
             <ul id="bulk-location-results" class="location-results"></ul>
+            <div id="bulk-location-recent" class="recent-locations" hidden></div>
           </div>
           <small id="bulk-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
           <div class="location-coords">
@@ -465,7 +443,6 @@
             <button type="button" id="bulk-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
           </div>
           <div id="bulk-location-map" class="location-picker-map" hidden></div>
-          <div id="bulk-location-recent" class="recent-locations"></div>
         </div>
         <div class="modal-actions">
           <button type="button" id="bulk-location-cancel" class="ghost">Cancel</button>

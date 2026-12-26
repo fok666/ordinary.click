@@ -709,16 +709,19 @@ main.admin-main {
 
 .location-results {
   position: absolute;
-  top: 100%;
+  top: calc(100% + 2px);
   left: 0;
   right: 0;
   z-index: 50;
   margin: 0;
   padding: 0;
   list-style: none;
+  max-height: 220px;
+  overflow-y: auto;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
 }
 
 .location-results:empty {
@@ -762,27 +765,52 @@ main.admin-main {
 }
 
 .recent-locations {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
+  z-index: 50;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  align-items: center;
+  flex-direction: column;
+  gap: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  padding: 0.25rem 0;
+}
+
+.recent-locations:empty {
+  display: none;
 }
 
 .recent-locations .recent-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
   color: var(--fg-muted);
+  padding: 0.25rem 0.6rem;
+  border-bottom: 1px solid var(--border);
 }
 
 .recent-loc-chip {
-  padding: 0.2rem 0.6rem;
-  background: var(--bg-card);
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 0.4rem 0.6rem;
+  background: transparent;
   color: var(--fg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  border: 0;
+  border-radius: 0;
+  font-size: 0.85rem;
   cursor: pointer;
 }
 
-.recent-loc-chip:hover {
-  border-color: var(--primary);
+.recent-loc-chip:hover,
+.recent-loc-chip:focus-visible {
+  background: var(--bg-surface);
 }
 
 :focus-visible {
@@ -1117,122 +1145,6 @@ button:disabled {
   color: var(--fg);
 }
 
-
-@media (max-width: 640px) {
-  header.admin-header {
-    position: static;
-    flex-wrap: wrap;
-    gap: 0.75rem;
-    padding: 0.75rem 1rem;
-  }
-
-  .tag-bar {
-    top: 0;
-    padding: 0.5rem 0.6rem;
-    max-height: 42vh;
-    display: flex;
-    flex-direction: column;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-  }
-
-  .tag-bar-count {
-    font-size: 0.8rem;
-  }
-
-  .tag-palette {
-    max-height: min(22vh, 6rem);
-    gap: 0.35rem;
-    flex: 1 1 auto;
-    min-height: 0;
-  }
-
-  .tag-new {
-    flex: 1 1 auto;
-    width: auto;
-    min-width: 0;
-  }
-
-  .brand-section {
-    flex-wrap: wrap;
-    gap: 0.75rem;
-  }
-
-  main.admin-main {
-    margin: 1rem auto;
-    padding: 0 0.75rem;
-    gap: 1.25rem;
-  }
-
-  .admin-card {
-    padding: 1rem;
-  }
-
-  .photo-admin-grid {
-    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-    gap: 0.6rem;
-  }
-
-  .photo-card {
-    min-width: 0;
-  }
-
-  .photo-card img {
-    height: 120px;
-  }
-
-  .photo-status {
-    height: auto;
-    min-height: 120px;
-  }
-
-  .photo-info {
-    padding: 0.5rem;
-    gap: 0.3rem;
-  }
-
-  .photo-actions {
-    padding: 0.4rem 0.5rem;
-    gap: 0.35rem;
-    flex-wrap: wrap;
-  }
-
-  .photo-card :is(.photo-status, .photo-desc, .tile-collection, .tile-tag, .tag-badge, .ig-muted) {
-    overflow-wrap: anywhere;
-    min-width: 0;
-  }
-
-  .upload-gps,
-  .location-coords {
-    flex-wrap: wrap;
-  }
-
-  .modal {
-    padding: 0.75rem;
-  }
-
-  .modal-card {
-    padding: 1.15rem;
-  }
-
-  .drag-drop-box {
-    padding: 2rem 1.25rem;
-  }
-
-  .tags-menu {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .tags-menu-actions {
-    justify-content: flex-start;
-  }
-
-  #tags-list .tag-badge {
-    padding: 0.35rem 0.75rem;
-    font-size: 0.85rem;
-  }
-}
-
 /* Undo toasts (toast.js): one per pending delete, stacked at the bottom; 92vw keeps them on a 375 px screen */
 .undo-toasts {
   position: fixed;
@@ -1452,16 +1364,34 @@ button:disabled {
 
 /* Non-destructive Photo Editor Modal */
 .photo-edit-card {
-  max-width: 1080px;
-  width: min(1080px, 96vw);
+  max-width: 1160px;
+  width: min(1160px, 96vw);
+  height: min(92vh, 880px);
+  max-height: 92vh;
+  overflow: hidden;
+  padding: 1rem 1.25rem;
+  gap: 0.65rem;
 }
 
 .photo-edit-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  margin-bottom: 0.75rem;
+  margin-bottom: 0;
+}
+
+.photo-edit-card .admin-banner {
+  flex: 0 0 auto;
+  margin-bottom: 0;
+}
+
+.photo-edit-card .modal-actions {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
 }
 
 .photo-edit-head h3 {
@@ -1478,30 +1408,34 @@ button:disabled {
 }
 
 .photo-edit-body {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 1rem;
-  align-items: flex-start;
+  align-items: stretch;
+  overflow: hidden;
 }
 
 .photo-edit-stage {
-  flex: 1 1 380px;
+  flex: 1 1 0;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  max-height: none;
   background: #0d0d0f;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 300px;
-  max-height: 62vh;
   overflow: hidden;
   padding: 0.5rem;
 }
 
 .photo-edit-canvas {
   max-width: 100%;
-  max-height: calc(62vh - 1rem);
+  max-height: 100%;
   width: auto;
   height: auto;
   display: block;
@@ -1510,53 +1444,135 @@ button:disabled {
 }
 
 .photo-edit-controls {
-  flex: 1 1 320px;
-  max-width: 380px;
-  max-height: calc(74vh - 1rem);
+  flex: 0 0 340px;
+  width: 340px;
+  max-width: 340px;
+  min-height: 0;
+  max-height: 100%;
   overflow-y: auto;
   padding-right: 0.25rem;
   display: flex;
   flex-direction: column;
-  gap: 0.8rem;
+  gap: 0.55rem;
+}
+
+.photo-edit-controls .field-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-muted);
+}
+
+.photo-edit-controls input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--primary);
+}
+
+.photo-edit-preset-row {
+  font-size: 0.84rem;
 }
 
 .photo-edit-meta {
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
-  padding-bottom: 0.75rem;
+  gap: 0.45rem;
+  padding-bottom: 0.55rem;
   border-bottom: 1px solid var(--border);
+}
+
+.photo-edit-meta input[type="text"],
+.photo-edit-meta input[type="number"],
+.photo-edit-meta textarea,
+.photo-edit-meta select {
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.55rem;
+  font: inherit;
+  font-size: 0.82rem;
 }
 
 .photo-edit-meta textarea,
 .photo-edit-meta select {
   width: 100%;
-  background: var(--bg);
-  color: var(--fg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 0.45rem 0.6rem;
-  font: inherit;
-  font-size: 0.85rem;
 }
 
 .photo-edit-meta textarea {
   resize: vertical;
 }
 
+.photo-edit-meta input:focus,
+.photo-edit-meta textarea:focus,
+.photo-edit-meta select:focus {
+  border-color: var(--primary);
+}
+
+.photo-edit-meta .chips-input {
+  min-height: 32px;
+  padding: 0.25rem 0.35rem;
+  gap: 0.25rem;
+}
+
+.photo-edit-meta .chips-input input[type="text"] {
+  padding: 0.15rem 0.3rem;
+  border-color: transparent;
+}
+
+.photo-edit-meta .chips-input .chip {
+  font-size: 0.74rem;
+  padding: 0.1rem 0.4rem;
+}
+
+.photo-edit-meta .location-picker {
+  gap: 0.35rem;
+}
+
+.photo-edit-meta .location-search-wrap input,
+.photo-edit-meta .location-coords input {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--fg);
+  border-radius: var(--radius-sm);
+  padding: 0.35rem 0.55rem;
+  font-size: 0.82rem;
+}
+
+.photo-edit-meta .location-search-btn,
+.photo-edit-meta .location-map-btn {
+  padding: 0.3rem 0.55rem;
+  font-size: 0.82rem;
+}
+
+.photo-edit-meta .location-attribution {
+  font-size: 0.72rem;
+}
+
 .photo-edit-adjustments {
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
-  padding: 0.55rem 0;
+  padding: 0.45rem 0;
 }
 
 .photo-edit-adjustments > summary {
   cursor: pointer;
   list-style: none;
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem;
   user-select: none;
+}
+
+.photo-edit-adjustments > summary::before {
+  content: "▸";
+  display: inline-block;
+  transition: transform 0.15s ease;
+}
+
+.photo-edit-adjustments[open] > summary::before {
+  transform: rotate(90deg);
 }
 
 .photo-edit-adjustments > summary::-webkit-details-marker {
@@ -1564,51 +1580,62 @@ button:disabled {
 }
 
 .photo-edit-hint {
+  margin-left: auto;
   font-size: 0.72rem;
   font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
   color: var(--fg-muted);
 }
 
 .photo-edit-sliders {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  margin-top: 0.55rem;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
 }
 
 .photo-edit-slider-row {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
+  display: grid;
+  grid-template-columns: 5.1rem 1fr 2.75rem;
+  align-items: center;
+  gap: 0.45rem;
 }
 
 .photo-edit-slider-label {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--fg);
 }
 
 .photo-edit-group {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.3rem;
 }
 
-.photo-edit-slider-head {
+.photo-edit-inline-row {
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: baseline;
+  gap: 0.5rem;
 }
 
 .photo-edit-val {
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
 .photo-edit-aspects {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.35rem;
+  gap: 0.25rem;
+}
+
+.photo-edit-aspects button {
+  padding: 0.2rem 0.45rem;
+  font-size: 0.76rem;
 }
 
 .photo-edit-aspects button[aria-pressed="true"],
@@ -1624,18 +1651,20 @@ button:disabled {
 }
 
 .photo-edit-filmstrip {
+  flex: 0 0 auto;
   display: flex;
+  align-items: center;
   gap: 0.5rem;
   overflow-x: auto;
-  padding: 0.6rem 0 0.25rem;
-  margin-top: 0.5rem;
+  padding: 0.5rem 0 0.25rem;
+  margin-top: 0;
   border-top: 1px solid var(--border);
 }
 
 .photo-edit-thumb {
   position: relative;
-  width: 56px;
-  height: 56px;
+  width: 76px;
+  height: 76px;
   padding: 0;
   border: 2px solid transparent;
   border-radius: 6px;
@@ -1647,6 +1676,7 @@ button:disabled {
 
 .photo-edit-thumb.is-active {
   border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
 }
 
 .photo-edit-thumb img {
@@ -1783,4 +1813,154 @@ button:disabled {
 .tag-chip[data-hashtag-only="true"]:hover {
   border-color: var(--primary);
   color: var(--fg);
+}
+
+@media (max-width: 640px) {
+  header.admin-header {
+    position: static;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.75rem 1rem;
+  }
+
+  .tag-bar {
+    top: 0;
+    padding: 0.5rem 0.6rem;
+    max-height: 42vh;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+  }
+
+  .tag-bar-count {
+    font-size: 0.8rem;
+  }
+
+  .tag-palette {
+    max-height: min(22vh, 6rem);
+    gap: 0.35rem;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .tag-new {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+  }
+
+  .brand-section {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  main.admin-main {
+    margin: 1rem auto;
+    padding: 0 0.75rem;
+    gap: 1.25rem;
+  }
+
+  .admin-card {
+    padding: 1rem;
+  }
+
+  .photo-admin-grid {
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+    gap: 0.6rem;
+  }
+
+  .photo-card {
+    min-width: 0;
+  }
+
+  .photo-card img {
+    height: 120px;
+  }
+
+  .photo-status {
+    height: auto;
+    min-height: 120px;
+  }
+
+  .photo-info {
+    padding: 0.5rem;
+    gap: 0.3rem;
+  }
+
+  .photo-actions {
+    padding: 0.4rem 0.5rem;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+  }
+
+  .photo-card :is(.photo-status, .photo-desc, .tile-collection, .tile-tag, .tag-badge, .ig-muted) {
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+
+  .upload-gps,
+  .location-coords {
+    flex-wrap: wrap;
+  }
+
+  .modal {
+    padding: 0.75rem;
+  }
+
+  .modal-card {
+    padding: 1.15rem;
+  }
+
+  .drag-drop-box {
+    padding: 2rem 1.25rem;
+  }
+
+  .tags-menu {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .tags-menu-actions {
+    justify-content: flex-start;
+  }
+
+  #tags-list .tag-badge {
+    padding: 0.35rem 0.75rem;
+    font-size: 0.85rem;
+  }
+
+  .photo-edit-card {
+    height: auto;
+    max-height: 92vh;
+    overflow-y: auto;
+    padding: 0.85rem;
+  }
+
+  .photo-edit-body {
+    flex-direction: column;
+    flex: 0 0 auto;
+    overflow: visible;
+  }
+
+  .photo-edit-stage {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 220px;
+    max-height: 44vh;
+    width: 100%;
+  }
+
+  .photo-edit-controls {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow-y: visible;
+    padding-right: 0;
+  }
+
+  .photo-edit-thumb {
+    width: 56px;
+    height: 56px;
+  }
 }

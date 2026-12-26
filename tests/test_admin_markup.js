@@ -269,6 +269,14 @@ test("admin-location-modal #1: the #meta-modal Location (GPS) field holds the lo
   const results = openingTag(body, "meta-location-results");
   assert.equal(results?.name, "ul");
   assert.equal(tagAttrs(results.tag).class, "location-results");
+  const recent = openingTag(body, "meta-location-recent");
+  assert.equal(recent?.name, "div");
+  assert.equal(tagAttrs(recent.tag).class, "recent-locations");
+  assert.match(recent.tag, /\shidden(?=[\s>=])/);
+  const searchWrapOpen = /<div\b[^>]*class="location-search-wrap"[^>]*>/.exec(body);
+  assert.ok(searchWrapOpen, ".location-search-wrap exists");
+  const searchWrapEnd = body.indexOf("</div>", recent.end);
+  assert.ok(searchWrapOpen.index < results.start && results.start < recent.start && recent.start < searchWrapEnd, "#meta-location-recent sits inside .location-search-wrap after results");
   const attribution = openingTag(body, "meta-location-attribution");
   assert.equal(attribution?.name, "small");
   assert.equal(enclosed(body, "meta-location-attribution", "</small>"), "Search © OpenStreetMap contributors");
@@ -300,11 +308,8 @@ test("admin-location-modal #1: the #meta-modal Location (GPS) field holds the lo
   assert.equal(map?.name, "div");
   assert.equal(tagAttrs(map.tag).class, "location-picker-map");
   assert.match(map.tag, /\shidden(?=[\s>=])/);
-  const recent = openingTag(body, "meta-location-recent");
-  assert.equal(recent?.name, "div");
-  assert.equal(tagAttrs(recent.tag).class, "recent-locations");
 
-  const order = [search, searchBtn, results, attribution, coordsOpen, map, recent].map((t) => t.start ?? t.index);
+  const order = [search, searchBtn, results, recent, attribution, coordsOpen, map].map((t) => t.start ?? t.index);
   for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `picker part ${i} follows part ${i - 1}`);
 
   // AND #meta-form has no novalidate and the Leaflet 1.9.4 tags keep their SRI
@@ -1023,6 +1028,12 @@ test("bulk-location-markup #2: #bulk-location-form starts with the error banner,
   assert.equal(enclosed(body, "bulk-location-search-btn", "</button>"), "🔍");
   const results = openingTag(body, "bulk-location-results");
   assert.ok(results, "#bulk-location-results exists");
+  const recent = openingTag(body, "bulk-location-recent");
+  assert.ok(recent, "#bulk-location-recent exists");
+  assert.match(recent.tag, /\shidden(?=[\s>=])/);
+  const searchWrapOpen = /<div\b[^>]*class="location-search-wrap"[^>]*>/.exec(body);
+  assert.ok(searchWrapOpen, ".location-search-wrap exists");
+  assert.ok(searchWrapOpen.index < results.start && results.start < recent.start, "#bulk-location-recent sits inside .location-search-wrap after results");
   const attribution = openingTag(body, "bulk-location-attribution");
   assert.ok(attribution, "#bulk-location-attribution exists");
   assert.equal(enclosed(body, "bulk-location-attribution", "</small>"), "Search © OpenStreetMap contributors");
@@ -1042,9 +1053,7 @@ test("bulk-location-markup #2: #bulk-location-form starts with the error banner,
   const map = openingTag(body, "bulk-location-map");
   assert.ok(map, "#bulk-location-map exists");
   assert.match(map.tag, /\shidden(?=[\s>=])/);
-  const recent = openingTag(body, "bulk-location-recent");
-  assert.ok(recent, "#bulk-location-recent exists");
-  const order = [search, searchBtn, results, attribution, lat, lng, mapBtn, map, recent].map((t) => t.start);
+  const order = [search, searchBtn, results, recent, attribution, lat, lng, mapBtn, map].map((t) => t.start);
   for (let i = 1; i < order.length; i++) assert.ok(order[i] > order[i - 1], `picker part ${i} follows part ${i - 1}`);
 });
 
@@ -1207,4 +1216,70 @@ test("admin markup has hidden From Google Photos buttons in the upload box and t
   assert.equal(status?.name, "p");
   assert.match(status.tag, /aria-live="polite"/);
   assert.match(status.tag, /\shidden(?=[\s>=])/);
+});
+
+test("all 4 location pickers anchor hidden recent-locations dropdown inside .location-search-wrap after results", () => {
+  const html = read("index.html");
+  const css = read("admin.css");
+  for (const prefix of ["upload", "meta", "photo-edit", "bulk"]) {
+    const pickerBody = divBody(html, `${prefix}-location-picker`);
+    assert.ok(pickerBody, `#${prefix}-location-picker exists`);
+    const wrapOpen = /<div\b[^>]*class="location-search-wrap"[^>]*>/.exec(pickerBody);
+    assert.ok(wrapOpen, `#${prefix}-location-picker has .location-search-wrap`);
+    const wrapClose = pickerBody.indexOf("</div>", wrapOpen.index);
+    // Account for the nested recent-locations <div>...</div> inside .location-search-wrap
+    const wrapBody = pickerBody.slice(wrapOpen.index + wrapOpen[0].length, pickerBody.indexOf("</div>", wrapClose + 6));
+    const results = openingTag(wrapBody, `${prefix}-location-results`);
+    const recent = openingTag(wrapBody, `${prefix}-location-recent`);
+    assert.ok(results, `#${prefix}-location-results is inside .location-search-wrap`);
+    assert.ok(recent, `#${prefix}-location-recent is inside .location-search-wrap`);
+    assert.ok(results.end < recent.start, `#${prefix}-location-recent follows #${prefix}-location-results`);
+    assert.equal(tagAttrs(recent.tag).class, "recent-locations");
+    assert.match(recent.tag, /\shidden(?=[\s>=])/);
+  }
+  const parsed = parseCss(css);
+  const recentRule = desktopRules(parsed).find((r) => r.selectors.includes(".recent-locations"));
+  assert.ok(recentRule, ".recent-locations rule exists");
+  assert.ok(declares(recentRule, "position", "absolute"));
+  assert.ok(declares(recentRule, "z-index", "50"));
+});
+
+test("photo-edit modal uses collapsed adjustments, compact slider grid, and fixed desktop filmstrip with mobile override", () => {
+  const html = read("index.html");
+  const css = read("admin.css");
+
+  const editBody = divBody(html, "photo-edit-modal");
+  assert.ok(editBody, "#photo-edit-modal exists");
+  const details = openingTag(editBody, "photo-edit-adjustments");
+  assert.equal(details?.name, "details");
+  assert.doesNotMatch(details.tag, /\bopen(?=[\s>=])/, "#photo-edit-adjustments starts collapsed");
+  const adjBody = enclosed(editBody, "photo-edit-adjustments", "</details>");
+  assert.ok(adjBody, "#photo-edit-adjustments is closed");
+  assert.equal([...adjBody.matchAll(/\bdata-adj="[^"]+"/g)].length, 8);
+  assert.equal([...adjBody.matchAll(/\bdata-adj-val="[^"]+"/g)].length, 8);
+  assert.ok(!adjBody.includes("photo-edit-slider-head"), "no .photo-edit-slider-head wrapper inside adjustments");
+  assert.ok(adjBody.includes(">Blacks<"), "shortened Blacks label");
+  assert.ok(!adjBody.includes("Blacks (Darks)"), "legacy Blacks (Darks) label removed");
+  assert.ok(editBody.includes('class="upload-check photo-edit-preset-row"'));
+  assert.ok(editBody.includes('class="photo-edit-inline-row"'));
+  assert.ok(openingTag(editBody, "photo-edit-straighten"));
+  assert.ok(openingTag(editBody, "photo-edit-zoom"));
+
+  const parsed = parseCss(css);
+  assert.equal(parsed.medias.length, 1);
+  assert.equal(parsed.medias[0].prelude, PHONE);
+
+  const dRule = (sel) => desktopRules(parsed).find((r) => r.selectors.includes(sel));
+  const filmstrip = dRule(".photo-edit-filmstrip");
+  assert.ok(filmstrip && declares(filmstrip, "flex", "0 0 auto"), "desktop .photo-edit-filmstrip has flex: 0 0 auto");
+  const thumb = dRule(".photo-edit-thumb");
+  assert.ok(thumb && declares(thumb, "width", "76px") && declares(thumb, "height", "76px"), "desktop .photo-edit-thumb is 76px × 76px");
+  assert.ok(thumb.offset < parsed.medias[0].offset, "desktop .photo-edit-thumb precedes @media block");
+  const sliderRow = dRule(".photo-edit-slider-row");
+  assert.ok(sliderRow && declares(sliderRow, "display", "grid"), ".photo-edit-slider-row uses CSS grid");
+
+  const mobileThumb = phoneRule(parsed, ".photo-edit-thumb");
+  assert.ok(mobileThumb && declares(mobileThumb, "width", "56px") && declares(mobileThumb, "height", "56px"), "mobile .photo-edit-thumb is 56px × 56px");
+  const mobileBody = phoneRule(parsed, ".photo-edit-body");
+  assert.ok(mobileBody && declares(mobileBody, "flex-direction", "column"), "mobile .photo-edit-body stacks vertically");
 });

@@ -49,8 +49,12 @@ class FakeEl {
       target: extra.target ?? this,
       key: extra.key,
       defaultPrevented: false,
+      propagationStopped: false,
       preventDefault() {
         this.defaultPrevented = true;
+      },
+      stopPropagation() {
+        this.propagationStopped = true;
       },
     };
     for (const fn of this.listeners[type] ?? []) fn(event);
@@ -278,9 +282,10 @@ test("open renders escaped recent chips and leaves the map collapsed with no fet
   env.els.map.hidden = true;
   env.picker.open();
 
+  assert.equal(env.els.recent.hidden, true);
   assert.equal(
     env.els.recent.innerHTML,
-    `<span class="recent-label">Recent:</span>${chip("Zürich <City>", 47.3769, 8.5417)}`,
+    `<span class="recent-label">Recent</span>${chip("Zürich <City>", 47.3769, 8.5417)}`,
   );
   assert.equal(env.els.map.hidden, true);
   assert.equal(env.maps.length, 0);
@@ -592,7 +597,7 @@ test("custom pickerSelector controls outside-click dismissal and recordSave refr
   els.modal.dispatch("click", { target: { closest: () => null } });
   assert.equal(els.results.innerHTML, "");
 
-  // recordSave persists and immediately updates recent chips
+  // recordSave persists and immediately updates recent chips while keeping dropdown hidden
   els.lat.value = "47.3769";
   els.lat.dispatch("input");
   els.lng.value = "8.5417";
@@ -600,4 +605,198 @@ test("custom pickerSelector controls outside-click dismissal and recordSave refr
   els.search.value = "Zürich";
   picker.recordSave("47.3769", "8.5417");
   assert.match(els.recent.innerHTML, /Zürich/);
+  assert.equal(els.recent.hidden, true);
+});
+
+test("recent dropdown starts hidden across lifecycle methods and opens on search focus/click", withEnv(async (env) => {
+  assert.equal(env.els.recent.hidden, true);
+
+  env.picker.open();
+  assert.equal(env.els.recent.hidden, true);
+  env.picker.refreshRecents();
+  assert.equal(env.els.recent.hidden, true);
+
+  // Focusing shows ALL recents even if search already holds a previous value
+  env.els.search.value = "Geneva";
+  env.els.search.dispatch("focus");
+  assert.equal(env.els.recent.hidden, false);
+  assert.match(env.els.recent.innerHTML, /Zürich/);
+  assert.match(env.els.recent.innerHTML, /Geneva/);
+
+  // Escape closes recents and stops propagation; a second Escape lets the parent modal handle it
+  const firstEsc = env.els.search.dispatch("keydown", { key: "Escape" });
+  assert.equal(env.els.recent.hidden, true);
+  assert.equal(firstEsc.propagationStopped, true);
+  const secondEsc = env.els.search.dispatch("keydown", { key: "Escape" });
+  assert.equal(secondEsc.propagationStopped, false);
+
+  // Clicking search re-opens recents when hidden and no search results are shown
+  env.els.search.dispatch("click");
+  assert.equal(env.els.recent.hidden, false);
+
+  // Reset hides recents again
+  env.picker.reset();
+  assert.equal(env.els.recent.hidden, true);
+
+  // Click does NOT reopen recents while search results are visible
+  env.els.results.innerHTML = "<li>Zurich</li>";
+  env.els.search.dispatch("click");
+  assert.equal(env.els.recent.hidden, true);
+}, {
+  stored: JSON.stringify([
+    { name: "Zürich", lat: 47.3769, lng: 8.5417 },
+    { name: "Geneva", lat: 46.2044, lng: 6.1432 },
+  ]),
+}));
+
+test("focus with empty recents keeps the dropdown hidden", withEnv(async (env) => {
+  env.els.search.dispatch("focus");
+  assert.equal(env.els.recent.hidden, true);
+  assert.equal(env.els.recent.innerHTML, "");
+}, { stored: "[]" }));
+
+test("typing filters recents without calling Nominatim and closes stale results", withEnv(async (env) => {
+  env.els.results.innerHTML = "<li>stale</li>";
+  env.els.search.value = "gen";
+  env.els.search.dispatch("input");
+  await flush();
+
+  assert.equal(env.fetches.length, 0);
+  assert.equal(env.els.results.innerHTML, "");
+  assert.equal(env.els.recent.hidden, false);
+  assert.match(env.els.recent.innerHTML, /Geneva/);
+  assert.doesNotMatch(env.els.recent.innerHTML, /Zürich/);
+
+  env.els.search.value = "nonexistent";
+  env.els.search.dispatch("input");
+  assert.equal(env.els.recent.hidden, true);
+  assert.equal(env.els.recent.innerHTML, "");
+  assert.equal(env.fetches.length, 0);
+}, {
+  stored: JSON.stringify([
+    { name: "Zürich", lat: 47.3769, lng: 8.5417 },
+    { name: "Geneva", lat: 46.2044, lng: 6.1432 },
+  ]),
+}));
+
+test("Enter, search button, Nominatim results, pick, and mousedown handle dropdown cleanly", withEnv(async (env) => {
+  env.respond(ZURICH_URL, 200, [{ display_name: "Zürich, Switzerland", lat: "47.3744", lon: "8.541" }]);
+
+  env.els.search.dispatch("focus");
+  assert.equal(env.els.recent.hidden, false);
+
+  const md = env.els.recent.dispatch("mousedown");
+  assert.equal(md.defaultPrevented, true);
+
+  env.els.search.value = "Zurich";
+  env.els.search.dispatch("keydown", { key: "Enter" });
+  assert.equal(env.els.recent.hidden, true);
+  await flush();
+  assert.match(env.els.results.innerHTML, /Zürich, Switzerland/);
+  assert.equal(env.els.recent.hidden, true);
+
+  // Picking a result closes both
+  env.els.results.dispatch("click", {
+    target: control({ action: "pick-place", name: "Zürich, Switzerland", lat: "47.3744", lng: "8.541" }),
+  });
+  assert.equal(env.els.results.innerHTML, "");
+  assert.equal(env.els.recent.hidden, true);
+
+  // Opening via focus then clicking search button closes recents
+  env.els.search.dispatch("focus");
+  assert.equal(env.els.recent.hidden, false);
+  env.els.searchBtn.dispatch("click");
+  assert.equal(env.els.recent.hidden, true);
+  await flush();
+  assert.equal(env.els.recent.hidden, true);
+}, {
+  stored: JSON.stringify([{ name: "Bern", lat: 46.948, lng: 7.4474 }]),
+}));
+
+test("ArrowDown/ArrowUp navigate recent chips and Escape closes and refocuses search without reopening", withEnv(async (env) => {
+  const focused = [];
+  const makeChip = (name) => ({
+    name,
+    focus() {
+      focused.push(name);
+    },
+  });
+  const chips = [makeChip("Zürich"), makeChip("Bern")];
+  env.els.recent.querySelector = (sel) => (sel === ".recent-loc-chip" ? chips[0] : null);
+  env.els.recent.querySelectorAll = (sel) => (sel === ".recent-loc-chip" ? chips : []);
+  // Simulate synchronous browser focus firing the search focus listener
+  env.els.search.focus = () => {
+    focused.push("search");
+    env.els.search.dispatch("focus");
+  };
+
+  env.els.search.dispatch("focus");
+  assert.equal(env.els.recent.hidden, false);
+
+  const downFromSearch = env.els.search.dispatch("keydown", { key: "ArrowDown" });
+  assert.equal(downFromSearch.defaultPrevented, true);
+  assert.deepEqual(focused, ["Zürich"]);
+
+  const downFromFirst = env.els.recent.dispatch("keydown", { key: "ArrowDown", target: chips[0] });
+  assert.equal(downFromFirst.defaultPrevented, true);
+  assert.deepEqual(focused, ["Zürich", "Bern"]);
+
+  const downWrap = env.els.recent.dispatch("keydown", { key: "ArrowDown", target: chips[1] });
+  assert.equal(downWrap.defaultPrevented, true);
+  assert.deepEqual(focused, ["Zürich", "Bern", "Zürich"]);
+
+  const upWrap = env.els.recent.dispatch("keydown", { key: "ArrowUp", target: chips[0] });
+  assert.equal(upWrap.defaultPrevented, true);
+  assert.deepEqual(focused, ["Zürich", "Bern", "Zürich", "Bern"]);
+
+  const escEv = env.els.recent.dispatch("keydown", { key: "Escape", target: chips[1] });
+  assert.equal(escEv.propagationStopped, true);
+  assert.equal(env.els.recent.hidden, true);
+  assert.equal(focused[focused.length - 1], "search");
+}, {
+  stored: JSON.stringify([
+    { name: "Zürich", lat: 47.3769, lng: 8.5417 },
+    { name: "Bern", lat: 46.948, lng: 7.4474 },
+  ]),
+}));
+
+test("outside click and focusin on ownerDocument dismiss recents and results", async () => {
+  const doc = new FakeEl();
+  const store = new Map([[RECENT_KEY, JSON.stringify([{ name: "Zürich", lat: 47.3769, lng: 8.5417 }])]]);
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => void store.set(k, String(v)),
+  };
+  const els = {
+    modal: new FakeEl({ ownerDocument: doc }),
+    search: new FakeEl(),
+    searchBtn: new FakeEl(),
+    results: new FakeEl(),
+    lat: new FakeEl(),
+    lng: new FakeEl(),
+    mapBtn: new FakeEl(),
+    map: new FakeEl({ hidden: true }),
+    recent: new FakeEl(),
+  };
+  createLocationPicker({ els, esc, storage, pickerSelector: "#upload-location-picker" });
+
+  // Inside picker keeps recents open
+  els.search.dispatch("focus");
+  assert.equal(els.recent.hidden, false);
+  doc.dispatch("click", { target: { closest: (sel) => (sel === "#upload-location-picker" ? {} : null) } });
+  assert.equal(els.recent.hidden, false);
+
+  // Outside click closes both recents and results
+  els.results.innerHTML = "<li>old</li>";
+  doc.dispatch("click", { target: { closest: () => null } });
+  assert.equal(els.recent.hidden, true);
+  assert.equal(els.results.innerHTML, "");
+
+  // Outside focusin closes both recents and results
+  els.search.dispatch("focus");
+  assert.equal(els.recent.hidden, false);
+  els.results.innerHTML = "<li>old</li>";
+  doc.dispatch("focusin", { target: { closest: () => null } });
+  assert.equal(els.recent.hidden, true);
+  assert.equal(els.results.innerHTML, "");
 });
