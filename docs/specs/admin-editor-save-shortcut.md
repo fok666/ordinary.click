@@ -1,6 +1,6 @@
 # Save the photo editor with Cmd/Ctrl+Enter
 
-Status: ready for autonomous build
+Status: shipped in #81 (`3dfbf56`).
 Delegated scope: design and build of exactly the "photo metadata editor save shortcut" item, autonomous (owner decision 2026-12-19); also amending `docs/specs/admin-ux-polish.md`'s keyboard-shortcut deferral (`D2` / `R10`) to point at this spec, and adding one row to `#admin-help-modal` (owner decision 2026-12-19).
 Slice: `Cmd+Enter` or `Ctrl+Enter` with focus anywhere in `#meta-form` saves the photo through the existing Save path (pending tag included, duplicate-submit guard kept), plain `Enter` keeps its current per-field meaning, and the shortcut is named on the Save button and in the shortcuts help.
 Wrong if: in a keyboard-only pass in local dev (`python3 scripts/dev-server.py 8000`, `/admin/`, Network tab open), typing `sunset` into `#meta-tag-input` and pressing `Cmd+Enter` (macOS) or `Ctrl+Enter` (other) sends `0` or more than `1` `PUT /api/admin/photos/<id>`, or a `PUT` whose `categories` lacks `"sunset"`; or plain `Enter` in `#meta-desc`, `#meta-tag-input` or `#meta-location-search` sends any `PUT`; or, after a week of use, the owner still reaches for the mouse to save because the next missing step is "Save & next" (the next admin-UX item filed names Save & next as the blocker for keyboard editing).

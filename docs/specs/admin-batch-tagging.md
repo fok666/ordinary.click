@@ -1,6 +1,6 @@
 # Admin Batch Multi-Select and Tag-Painting Palette
 
-Status: agreed by fok666@gmail.com
+Status: agreed by fok666@gmail.com; shipped in #46 (`b540bce`).
 Slice: Restore multi-select on `ready: true` photos in `/admin/` (`#photos-grid`), the sticky tri-state tag-painting bar (`#tag-bar`) with `+ new tag`, and inline `.tile-tags` chips with one-click removal and select-by-tag, reusing existing `PUT /api/admin/photos/<id>` with zero backend, Terraform, or `scripts/dev-server.py` changes.
 Wrong if: after deploying `/admin/` and tagging a batch of 5+ photos in a browser, the owner still opens `#meta-modal` one photo at a time to apply or remove a shared tag (`0` modal opens needed for shared tag edits); or a batch paint sends `PUT /api/admin/photos/<id>` for photos whose stored `categories` did not change (`0` redundant `PUT`s allowed); or any batch `PUT` includes `description`, `collectionId`, `latitude`, `longitude`, or `ai_tags` and overwrites existing photo metadata (`0` unintended field mutations in DynamoDB); or any `ready: false` photo card renders `.photo-select` or enters the selection (`0` allowed).
 

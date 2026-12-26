@@ -1,6 +1,6 @@
 # Admin selection acts only on the photos in view
 
-Status: ready for autonomous build
+Status: shipped in #80 (`4bc86fb`).
 Delegated scope: problems (A) and (B) from the owner's UX-audit item, in `site/admin` only: (A) Select all and shift-range must act on the photos the tag filter shows, and hidden selected photos must never be written silently; (B) a way to select untagged photos. Out of scope: collection filter, Instagram archive selection, mobile range mode.
 Slice: Select all, shift-range and tile-chip selection in `#tag-bar` act only on the visible ready photos, a filter change or reload drops selected photos that left the view, and a "Select untagged" action selects the visible untagged photos.
 Wrong if: during a session with a tag filter active, the browser network panel shows a bulk action (Stamp selected, Remove from selected, collection Add, Approve AI tags) started after the last filter change sending a `PUT /api/admin/photos/<id>` for an id that was not a `.photo-card` in `#photos-grid` when its button was clicked (stamps queued or batches started before a filter change are exempt, per R6); or, after the owner's next tagging session, the count of ready photos with empty `categories` in `GET /api/admin/photos` has not fallen while the owner reports still ticking untagged photos one by one.
