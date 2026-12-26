@@ -876,7 +876,12 @@ test("Header & Navigation: index.html contains collapsed menu, no Tag Cloud tab,
   const footerMatch = indexHtml.match(/<footer>([\s\S]*?)<\/footer>/);
   assert.ok(footerMatch, "index.html must contain <footer>");
   assert.ok(footerMatch[1].includes('class="footer-meta"'), "footer must use .footer-meta");
-  assert.equal(footerMatch[1].includes("github.githubassets.com"), false, "footer must not load external GitHub favicon");
+  assert.deepEqual([...footerMatch[1].matchAll(/\bhref="([^"]*)"/g)].map((m) => m[1]), [
+    "/license.html",
+    "https://opensource.org/licenses/MIT",
+    "https://github.com/fok666/ordinary.click",
+    "/admin/",
+  ]);
   assert.equal(/<img\b/i.test(footerMatch[1]), false, "footer must not contain <img>");
 
   // The tag cloud is gone: no nav tab, no script
