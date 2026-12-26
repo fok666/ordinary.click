@@ -238,7 +238,7 @@ export function buildRouteData(photos, catalog) {
 
   const stepName = (key) => {
     const m = GEO_RE.exec(key);
-    if (m) return `Within ${m[2]} km`;
+    if (m) return m[2] === "1" ? "In the vicinity" : "In the area";
     const tm = TIME_RE.exec(key);
     if (tm) {
       const d = new Date(tm[1] + "T00:00Z");
@@ -251,7 +251,7 @@ export function buildRouteData(photos, catalog) {
     return capFirst(titles.get(id) || "Collection");
   };
 
-  // Label in "Drill into": time steps read from the open photo ("around that day"); others use stepName.
+  // Label in "More": time steps read from the open photo ("around that day"); others use stepName.
   const forkName = (key) => {
     const tm = TIME_RE.exec(key);
     if (!tm) return stepName(key);

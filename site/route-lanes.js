@@ -5,10 +5,10 @@
 import { fmtNum, shorten } from "./route-data.js";
 
 const isGeo = (key) => key.charAt(0) === "g";
-// Geo and week steps lower-case inside a label ("within 1 km", "week of ..."); a day or month is a date.
+// Geo and week steps lower-case inside a label ("in the vicinity", "in the area", "week of ..."); a day or month is a date.
 const lowerInside = (key) => isGeo(key) || /^d:.*,week$/.test(key);
 
-// Step name; geo steps read "Within n km" first in a label, "within n km" inside one.
+// Step name; geo steps read "In the vicinity" / "In the area" first in a label, lower-cased inside one.
 const nm = (D, key, first) => {
   const s = D.stepName(key);
   return !first && lowerInside(key) ? s.charAt(0).toLowerCase() + s.slice(1) : s;
@@ -83,8 +83,10 @@ export function groupLabel(D, path, K) {
   const bits = [];
   for (let j = path.length - 1; j >= 0; j--) if (K & (1 << j)) bits.push(j);
   if (!bits.length) return "Everything";
-  if (bits.length === 1)
-    return bits[0] === 0 ? "Rest of " + nm(D, path[0], false) : "More " + nm(D, path[bits[0]], false);
+  if (bits.length === 1) {
+    const name = nm(D, path[bits[0]], false);
+    return bits[0] === 0 ? (isGeo(path[0]) ? "Rest " : "Rest of ") + name : "More " + name;
+  }
   const contextBits = bits.slice(1);
   if (contextBits.every((b) => isGeo(path[b]))) return nm(D, path[bits[0]], true);
   const ctxs = contextBits.map((b) => nm(D, path[b], false));

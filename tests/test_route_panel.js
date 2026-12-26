@@ -11,7 +11,9 @@ import assert from "node:assert/strict";
 import { buildRouteData } from "../site/route-data.js";
 import { makeLane } from "../site/route-lanes.js";
 import { restoreLanes } from "../site/route-hash.js";
-import { esc, fitSize, panelHtml, leadHtml, titleHtml } from "../site/route-panel.js";
+import { esc, fitSize, groupForkRows, panelHtml, leadHtml, titleHtml } from "../site/route-panel.js";
+
+const LEGEND = "here = top group of the new lane · in all = its set";
 
 const hex = (c) => c.repeat(64);
 
@@ -68,8 +70,15 @@ test("1. panelHtml at the root for p1 shows date, coordinates, prose and the two
   assert.ok(t.includes("47.27° N 11.40° E"), t);
   assert.ok(html.includes('<p class="pdesc">Hut at dawn</p>'), html);
   assert.ok(!html.includes("#alps"), html);
-  assert.ok(t.includes("Drill into"), t);
-  assert.ok(t.includes("here = top group of the new lane · in all = its set"), t);
+  assert.ok(t.includes("More"), t);
+  assert.ok(!t.includes("Drill into"), t);
+  assert.ok(!html.includes('class="legend"'), html);
+  assert.ok(
+    html.includes(
+      `<div class="exh"><span>More</span><button type="button" class="legend-tip" aria-label="${LEGEND}" data-tip="${LEGEND}">?</button></div>`,
+    ),
+    html,
+  );
   assert.deepEqual(forkKeys(html), ["c:c1", "t:alps"]);
   const bs = buttons(html, "exit");
   assert.equal(bs.length, 2);
@@ -114,6 +123,8 @@ test("4. panelHtml shows the none line without forks, and omits a prose-less des
   const lanes = restoreLanes(D, "/r/t%3Aalps~p2/t%3Asnow~p2?at=p1");
   const a = panelHtml(D, lanes, { lane: 2, i: idx(D, "p2") });
   assert.ok(a.includes('<p class="none">Nothing further to open from this photo.</p>'), a);
+  assert.ok(!a.includes('<div class="exh">'), a);
+  assert.ok(!a.includes("legend-tip"), a);
   assert.ok(!a.includes("Drill into"), a);
   assert.ok(!a.includes('class="pdesc"'), a);
   const F3 = F.map((p) => (p.id === "p3" ? { ...p, description: "#snow !" } : p));
@@ -135,7 +146,7 @@ test("5. panelHtml lists the first 6 forks then +n more, and all of them with mo
   const first = panelHtml(D, lanes, view);
   assert.deepEqual(buttons(first, "exit").map(label), ["T1", "T2", "T3", "T4", "T5", "T6"]);
   assert.ok(first.includes('<span class="en" style="font-size:16px">T1</span>'), first);
-  assert.ok(first.includes('<button type="button" class="more" data-more="1">+2 more</button>'), first);
+  assert.ok(first.includes('</div><button type="button" class="more" data-more="1">+2 more</button>'), first);
   const all = panelHtml(D, lanes, view, { more: true });
   assert.deepEqual(buttons(all, "exit").map(label), ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"]);
   assert.ok(!all.includes("data-more"), all);
@@ -148,10 +159,11 @@ test("6. panelHtml marks geo forks with a ring and the coordinates sub", () => {
   const bs = buttons(html, "exit geo");
   assert.equal(bs.length, 2);
   assert.equal(buttons(html, "exit").length, 0);
-  assert.ok(bs[0].includes('<span class="en" style="font-size:16px"><i class="ring"></i>Within 1 km</span>'), bs[0]);
-  assert.ok(bs[1].includes('<span class="en" style="font-size:16px"><i class="ring"></i>Within 25 km</span>'), bs[1]);
-  assert.equal(text(bs[0].match(/<span class="ec">.*?<\/span>/)[0]), "47.27° N 11.40° E · 2 in all");
-  assert.equal(text(bs[1].match(/<span class="ec">.*?<\/span>/)[0]), "47.27° N 11.40° E · 7 in all");
+  assert.ok(bs[0].includes('<span class="en" style="font-size:16px"><i class="ring"></i>In the vicinity</span>'), bs[0]);
+  assert.ok(bs[1].includes('<span class="en" style="font-size:16px"><i class="ring"></i>In the area</span>'), bs[1]);
+  assert.ok(bs[0].includes(`<span class="ec" title="${LEGEND}">47.27° N 11.40° E · 2 in all</span>`), bs[0]);
+  assert.equal(text(bs[0].match(/<span class="ec"[^>]*>.*?<\/span>/)[0]), "47.27° N 11.40° E · 2 in all");
+  assert.equal(text(bs[1].match(/<span class="ec"[^>]*>.*?<\/span>/)[0]), "47.27° N 11.40° E · 7 in all");
   assert.equal(forkKeys(html).length, 2);
 });
 
@@ -247,7 +259,7 @@ test("11. every sink escapes and formats: fork keys and titles, pin lane name, t
   const panel = panelHtml(D, root, { lane: 0, i: idx(D, "h1") });
   assert.ok(
     panel.includes(
-      `<button type="button" class="exit" data-fork="t:${eA}" data-li="0" data-i="0" title="${eAB}"><span class="en" style="font-size:16px">${eAB}</span> <span class="ec">1,003 in all</span></button>`,
+      `<button type="button" class="exit" data-fork="t:${eA}" data-li="0" data-i="0" title="${eAB}"><span class="en" style="font-size:16px">${eAB}</span> <span class="ec" title="${LEGEND}">1,003 in all</span></button>`,
     ),
     panel,
   );
@@ -286,7 +298,7 @@ test("13. panelHtml sizes each fork label with fitSize, a ring inside geo forks"
   assert.ok(bs[2].includes('<span class="en" style="font-size:13px">Herkomerkonkurrenzlandsberg2026</span>'), bs[2]);
   const G = buildRouteData(G2, null);
   const geo = panelHtml(G, restoreLanes(G, "/"), { lane: 0, i: idx(G, hex("b")) });
-  assert.ok(buttons(geo, "exit geo")[0].includes('<span class="en" style="font-size:16px"><i class="ring"></i>Within 1 km</span>'), geo);
+  assert.ok(buttons(geo, "exit geo")[0].includes('<span class="en" style="font-size:16px"><i class="ring"></i>In the vicinity</span>'), geo);
 });
 
 test("14. leadHtml carries the given width on the section and none without it", () => {
@@ -340,5 +352,96 @@ test("18. titleHtml styles a 7-character name and keeps an 8-character one plain
 test("19. titleHtml keeps the plain title div for a long geo name", () => {
   const G = buildRouteData(G2, null);
   const L = makeLane(G, ["g:" + hex("a") + "@25"], idx(G, hex("a")), null);
-  assert.ok(titleHtml(G, L, 0).startsWith('<div class="t">Within 25 km</div>'), titleHtml(G, L, 0));
+  assert.ok(titleHtml(G, L, 0).startsWith('<div class="t">In the area</div>'), titleHtml(G, L, 0));
+});
+
+test("20. groupForkRows pairs adjacent matching day and week forks and keeps all others single", () => {
+  const day = { key: "d:2024-05-10,day", label: "around that day" };
+  const week = { key: "d:2024-05-10,week", label: "around that week" };
+  const otherWeek = { key: "d:2024-05-11,week", label: "around that week" };
+  const month = { key: "d:2024-05-01,month", label: "More from May 2024" };
+  const tag = { key: "t:alps", label: "Alps" };
+  assert.deepEqual(groupForkRows([day, week, month, tag]), [
+    { kind: "time-pair", day, week },
+    { kind: "single", fork: month },
+    { kind: "single", fork: tag },
+  ]);
+  assert.deepEqual(groupForkRows([day, month]), [
+    { kind: "single", fork: day },
+    { kind: "single", fork: month },
+  ]);
+  assert.deepEqual(groupForkRows([week, month]), [
+    { kind: "single", fork: week },
+    { kind: "single", fork: month },
+  ]);
+  assert.deepEqual(groupForkRows([day, otherWeek]), [
+    { kind: "single", fork: day },
+    { kind: "single", fork: otherWeek },
+  ]);
+});
+
+test("21. panelHtml pairs day and week forks into one .exit-pair row with counts below each part, including here counts", () => {
+  const D = buildRouteData([
+    api(1, "d1", { takenAt: "2024-05-10T08:00", tags: ["alps"] }),
+    api(2, "d2", { takenAt: "2024-05-10T09:00", tags: ["alps"] }),
+    api(3, "d3", { takenAt: "2024-05-10T10:00" }),
+    api(4, "d4", { takenAt: "2024-05-13T10:00" }),
+  ], null);
+  const root = restoreLanes(D, "/");
+  const d1 = idx(D, "d1");
+  const rootHtml = panelHtml(D, root, { lane: 0, i: d1 });
+  assert.ok(
+    rootHtml.includes(
+      '<div class="exit exit-pair">' +
+      '<span class="exit-pair-pre">around that</span>' +
+      `<button type="button" class="exit-part" data-fork="d:2024-05-10,day" data-li="0" data-i="${d1}" title="around that day" aria-label="around that day"><span class="en">day</span><span class="ec" title="${LEGEND}">3 in all</span></button>` +
+      '<span class="exit-pair-sep" aria-hidden="true">/</span>' +
+      `<button type="button" class="exit-part" data-fork="d:2024-05-10,week" data-li="0" data-i="${d1}" title="around that week" aria-label="around that week"><span class="en">week</span><span class="ec" title="${LEGEND}">4 in all</span></button></div>`,
+    ),
+    rootHtml,
+  );
+
+  // Inside the Alps lane, both day and week carry "here · in all" counts.
+  const alps = restoreLanes(D, "/r/t%3Aalps~d1?at=d1");
+  const alpsHtml = panelHtml(D, alps, { lane: 1, i: idx(D, "d1") });
+  assert.ok(alpsHtml.includes('<span class="en">day</span><span class="ec" title="' + LEGEND + '">2 here · 3 in all</span>'), alpsHtml);
+  assert.ok(alpsHtml.includes('<span class="en">week</span><span class="ec" title="' + LEGEND + '">2 here · 4 in all</span>'), alpsHtml);
+});
+
+test("22. panelHtml keeps a solo day or solo week as a single .exit button and counts a pair as one row under SHOWN", () => {
+  const soloDay = buildRouteData([
+    api(1, "s1", { takenAt: "2024-05-10T08:00" }),
+    api(2, "s2", { takenAt: "2024-05-10T09:00" }),
+    api(3, "s3", { takenAt: "2024-05-10T10:00" }),
+  ], null);
+  const soloHtml = panelHtml(soloDay, restoreLanes(soloDay, "/"), { lane: 0, i: 0 });
+  assert.ok(!soloHtml.includes("exit-pair"), soloHtml);
+  assert.ok(soloHtml.includes('class="exit" data-fork="d:2024-05-10,day"'), soloHtml);
+
+  const soloWeek = buildRouteData([
+    api(1, "w1", { takenAt: "2024-05-10T08:00" }),
+    api(2, "w2", { takenAt: "2024-05-11T09:00" }),
+    api(3, "w3", { takenAt: "2024-05-12T10:00" }),
+  ], null);
+  const weekHtml = panelHtml(soloWeek, restoreLanes(soloWeek, "/"), { lane: 0, i: idx(soloWeek, "w1") });
+  assert.ok(!weekHtml.includes("exit-pair"), weekHtml);
+  assert.ok(weekHtml.includes('class="exit" data-fork="d:2024-05-10,week"'), weekHtml);
+
+  // 1 pair (2 forks) + 6 tag forks = 7 rows (8 fork targets). Initial render caps at 6 rows + "+1 more".
+  const photos = [];
+  for (let n = 0; n < 8; n++) {
+    const tags = n === 0 ? [1, 2, 3, 4, 5, 6].map((k) => "t" + k) : n <= 6 ? ["t" + n] : [];
+    const takenAt = n <= 2 ? "2024-05-10T08:00" : n === 3 ? "2024-05-13T08:00" : "";
+    photos.push(api(n + 1, "r" + n, { tags, ...(takenAt ? { takenAt } : {}) }));
+  }
+  const D = buildRouteData(photos, null);
+  const lanes = restoreLanes(D, "/");
+  const capped = panelHtml(D, lanes, { lane: 0, i: idx(D, "r0") });
+  assert.equal((capped.match(/class="exit(?:\s|")/g) || []).length, 6);
+  assert.ok(capped.includes("exit-pair"), capped);
+  assert.ok(capped.includes('</div><button type="button" class="more" data-more="1">+1 more</button>'), capped);
+  const all = panelHtml(D, lanes, { lane: 0, i: idx(D, "r0") }, { more: true });
+  assert.equal((all.match(/class="exit(?:\s|")/g) || []).length, 7);
+  assert.equal(forkKeys(all).length, 8);
+  assert.ok(!all.includes("data-more"), all);
 });

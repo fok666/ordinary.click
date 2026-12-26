@@ -135,9 +135,10 @@ const click = (button) => button.dispatch("click", clickOn({ "#route-menu-btn, #
 
 // ---- menuHtml ---------------------------------------------------------------------------------
 
-test("menu #1: visible links in order, then theme, help, admin, licence and GitHub footer, nothing third-party", () => {
+test("menu #1: visible links in order, then icon toolbar, structured legal block, nothing third-party", () => {
   const html = menuHtml({ links: NINE, themeLabel: "Theme: Warm Light" });
 
+  assert.ok(html.includes('<nav class="route-menu-nav" aria-label="Sections">'), "nav wrapper");
   const nav = navAnchors(html);
   assert.deepEqual(
     nav.map((a) => a.text),
@@ -148,15 +149,22 @@ test("menu #1: visible links in order, then theme, help, admin, licence and GitH
     ["#/", "#/stream", "#/index", "#/search", "#/map"],
   );
 
-  assert.ok(
-    html.includes('<button type="button" class="route-menu-item" data-menu="theme">Theme: Warm Light</button>'),
-    "theme button",
+  assert.ok(html.includes('<div class="route-menu-actions" role="group" aria-label="Tools">'), "actions toolbar");
+  assert.match(
+    html,
+    /<button type="button" class="route-menu-icon" data-menu="theme" title="Theme: Warm Light" aria-label="Theme: Warm Light"><svg\b[^>]*aria-hidden="true">[\s\S]*?<\/svg><\/button>/,
+    "theme icon button",
   );
-  assert.ok(
-    html.includes('<button type="button" class="route-menu-item" data-menu="help">Shortcuts &amp; Help</button>'),
-    "help button",
+  assert.match(
+    html,
+    /<button type="button" class="route-menu-icon" data-menu="help" title="Shortcuts &amp; Help" aria-label="Shortcuts &amp; Help"><svg\b[^>]*aria-hidden="true">[\s\S]*?<\/svg><\/button>/,
+    "help icon button",
   );
-  assert.ok(html.includes('<a class="route-menu-item" href="/admin/">Admin Portal</a>'), "admin link");
+  assert.match(
+    html,
+    /<a class="route-menu-icon" href="\/admin\/" title="Admin Portal" aria-label="Admin Portal"><svg\b[^>]*aria-hidden="true">[\s\S]*?<\/svg><\/a>/,
+    "admin icon link",
+  );
 
   const licence = anchors(html).find((a) => attr(a, "href") === "/license.html");
   assert.ok(licence, "licence link");
@@ -168,22 +176,31 @@ test("menu #1: visible links in order, then theme, help, admin, licence and GitH
   assert.equal(gh.text, "GitHub");
   assert.ok(anchors(html).some((a) => attr(a, "href") === "https://opensource.org/licenses/MIT"), "MIT link");
 
-  const plain = text(html);
+  assert.ok(html.includes('<div class="route-menu-legal">'), "legal container");
+  assert.ok(html.includes('<div class="route-menu-copy">© my.ordinary.click</div>'), "copyright line");
+  assert.ok(html.includes('<span class="route-menu-legal-k">Images</span>'), "images key");
+  assert.ok(html.includes('<span class="route-menu-legal-k">Code</span>'), "code key");
   assert.ok(
-    plain.includes("© my.ordinary.click — Images licensed under CC BY-SA 4.0 + AI Training Openness Addendum."),
-    "licence notice",
+    html.includes('<div class="route-menu-legal-row"><span class="route-menu-legal-k">Images</span><a href="/license.html" rel="license">CC BY-SA 4.0 + AI Training Openness Addendum</a></div>'),
+    "images license row",
   );
-  assert.ok(plain.includes("Code released under MIT license."), "code licence notice");
+  assert.ok(
+    html.includes('<div class="route-menu-legal-row"><span class="route-menu-legal-k">Code</span><span><a href="https://opensource.org/licenses/MIT">MIT</a> · <a href="https://github.com/fok666/ordinary.click">GitHub</a></span></div>'),
+    "code license row",
+  );
+  assert.ok(text(html).includes("© my.ordinary.click"), "copyright text");
   assert.ok(!/<img/i.test(html), "no image, so no third-party request");
 });
 
-test("menu #1: a link text containing markup is escaped", () => {
+test("menu #1: link text and themeLabel containing markup are escaped", () => {
   const html = menuHtml({
     links: [{ href: "#/x", text: "<b>", hidden: false }],
-    themeLabel: "Theme: Warm Light",
+    themeLabel: 'Theme: "Dark" <1>',
   });
-  assert.ok(html.includes("&lt;b&gt;"), "escaped text present");
+  assert.ok(html.includes("&lt;b&gt;"), "escaped link text present");
   assert.ok(!html.includes("<b>"), "no raw <b>");
+  assert.ok(html.includes('title="Theme: &quot;Dark&quot; &lt;1&gt;"'), "escaped theme title");
+  assert.ok(html.includes('aria-label="Theme: &quot;Dark&quot; &lt;1&gt;"'), "escaped theme aria-label");
 });
 
 test("menu #2: only links whose hidden is false are listed, in page order", () => {
