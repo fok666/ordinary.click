@@ -1452,8 +1452,8 @@ button:disabled {
 
 /* Non-destructive Photo Editor Modal */
 .photo-edit-card {
-  max-width: 960px;
-  width: min(960px, 95vw);
+  max-width: 1080px;
+  width: min(1080px, 96vw);
 }
 
 .photo-edit-head {
@@ -1510,9 +1510,9 @@ button:disabled {
 }
 
 .photo-edit-controls {
-  flex: 1 1 280px;
-  max-width: 340px;
-  max-height: calc(68vh - 1rem);
+  flex: 1 1 320px;
+  max-width: 380px;
+  max-height: calc(74vh - 1rem);
   overflow-y: auto;
   padding-right: 0.25rem;
   display: flex;
@@ -1528,9 +1528,9 @@ button:disabled {
   border-bottom: 1px solid var(--border);
 }
 
-.photo-edit-meta textarea {
+.photo-edit-meta textarea,
+.photo-edit-meta select {
   width: 100%;
-  resize: vertical;
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--border);
@@ -1538,6 +1538,10 @@ button:disabled {
   padding: 0.45rem 0.6rem;
   font: inherit;
   font-size: 0.85rem;
+}
+
+.photo-edit-meta textarea {
+  resize: vertical;
 }
 
 .photo-edit-adjustments {

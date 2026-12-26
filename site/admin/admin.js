@@ -256,6 +256,26 @@ const bulkForm = createBulkLocationForm({
 });
 const photoEditEl = $("photo-edit-modal");
 let photoEditor = null;
+const editLocationPicker =
+  photoEditEl && $("photo-edit-lat")
+    ? createLocationPicker({
+        els: {
+          modal: photoEditEl,
+          search: $("photo-edit-location-search"),
+          searchBtn: $("photo-edit-location-search-btn"),
+          results: $("photo-edit-location-results"),
+          lat: $("photo-edit-lat"),
+          lng: $("photo-edit-lng"),
+          mapBtn: $("photo-edit-location-map-btn"),
+          map: $("photo-edit-location-map"),
+          recent: $("photo-edit-location-recent"),
+        },
+        pickerSelector: "#photo-edit-location-picker",
+        esc,
+        storage: localStorage,
+        onChange: (lat, lng) => photoEditor?.setLocation(lat, lng),
+      })
+    : null;
 const photoEditModal = photoEditEl
   ? createModal({
       el: photoEditEl,
@@ -279,6 +299,10 @@ if (photoEditModal) {
       descInput: $("photo-edit-desc"),
       chipsEl: $("photo-edit-chips"),
       tagInput: $("photo-edit-tag-input"),
+      collectionSelect: $("photo-edit-collection"),
+      latInput: $("photo-edit-lat"),
+      lngInput: $("photo-edit-lng"),
+      locationPlace: $("photo-edit-location-place"),
       presetToggle: $("photo-edit-preset-ifok"),
       adjustmentsGroup: $("photo-edit-adjustments"),
       beforeBtn: $("photo-edit-before"),
@@ -295,7 +319,21 @@ if (photoEditModal) {
     },
     modal: photoEditModal,
     esc,
+    resolvePlace: cachedCity,
+    onLocationOpen: () => editLocationPicker?.open(),
+    onLocationSync: (lat, lng) => editLocationPicker?.sync(lat, lng),
+    onLocationReset: () => editLocationPicker?.reset(),
   });
+  photoEditEl.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        $("photo-edit-apply")?.click();
+      }
+    },
+    true,
+  );
 }
 
 const allModals = [
@@ -852,14 +890,24 @@ async function uploadFiles(files, { opener = $("admin-dropzone") } = {}) {
       defaultPreset,
       initialTags,
       initialDescription,
+      initialCollectionId: collectionId,
+      collections: shownCollections(),
+      initialLat: gps.length ? gps[0] : "",
+      initialLng: gps.length ? gps[1] : "",
       opener,
       onConfirm: (plan) => {
         const metaList = plan.map((p) => {
           const itemMeta = {};
           if (p.tags?.length) itemMeta.categories = p.tags;
-          if (collectionId) itemMeta.collectionId = collectionId;
+          if (p.collectionId) itemMeta.collectionId = p.collectionId;
           if (p.description?.trim()) itemMeta.description = p.description;
-          if (gps.length) [itemMeta.latitude, itemMeta.longitude] = gps;
+          if (p.latitude !== null && p.longitude !== null) {
+            itemMeta.latitude = p.latitude;
+            itemMeta.longitude = p.longitude;
+          }
+          if (p.gpsTouched && p.latitude !== null && p.longitude !== null) {
+            editLocationPicker?.recordSave(p.latitude, p.longitude);
+          }
           return itemMeta;
         });
         return runUploadBatch(

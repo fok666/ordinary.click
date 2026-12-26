@@ -303,6 +303,29 @@
               <span class="field-label">Tags</span>
               <div class="chips-input" id="photo-edit-categories"><span id="photo-edit-chips"></span><input type="text" id="photo-edit-tag-input" aria-label="Add tag" placeholder="Add tag…" list="admin-tag-options" /></div>
             </div>
+            <label class="photo-edit-group">
+              <span class="field-label">Collection</span>
+              <select id="photo-edit-collection"></select>
+            </label>
+            <div class="photo-edit-group">
+              <span class="field-label">Location (GPS)</span>
+              <div class="location-picker" id="photo-edit-location-picker">
+                <div class="location-search-wrap">
+                  <input type="text" id="photo-edit-location-search" class="location-search" placeholder="Search city or place…" autocomplete="off" />
+                  <button type="button" id="photo-edit-location-search-btn" class="location-search-btn" title="Search place">🔍</button>
+                  <ul id="photo-edit-location-results" class="location-results"></ul>
+                </div>
+                <small id="photo-edit-location-attribution" class="location-attribution">Search © OpenStreetMap contributors</small>
+                <div class="location-coords">
+                  <input type="number" id="photo-edit-lat" step="any" min="-90" max="90" aria-label="Latitude" placeholder="Latitude" />
+                  <input type="number" id="photo-edit-lng" step="any" min="-180" max="180" aria-label="Longitude" placeholder="Longitude" />
+                  <button type="button" id="photo-edit-location-map-btn" class="location-map-btn" title="Pick on map">📍</button>
+                </div>
+                <small id="photo-edit-location-place" class="location-resolved" hidden></small>
+                <div id="photo-edit-location-map" class="location-picker-map" hidden></div>
+                <div id="photo-edit-location-recent" class="recent-locations"></div>
+              </div>
+            </div>
           </div>
           <div class="photo-edit-group">
             <span class="field-label">Preset</span>
