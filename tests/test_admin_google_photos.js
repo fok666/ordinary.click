@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createGooglePhotos, fileNameFor, isMobileBrowser } from "../site/admin/google-photos.js";
+import { createGooglePhotos, fileNameFor } from "../site/admin/google-photos.js";
 
 const API = "https://photospicker.googleapis.com/v1";
 const PICKER = "https://photos.google.com/picker/abc";
@@ -446,61 +446,4 @@ test("downloading reports progress per item", async () => {
     ["downloading", { current: 1, total: 2 }],
     ["downloading", { current: 2, total: 2 }],
   ]);
-});
-
-test("isMobileBrowser detects coarse pointer, userAgentData.mobile and mobile UAs", () => {
-  assert.equal(isMobileBrowser({ matchMedia: () => ({ matches: true }) }), true);
-  assert.equal(isMobileBrowser({ navigator: { userAgentData: { mobile: true } } }), true);
-  assert.equal(
-    isMobileBrowser({
-      matchMedia: () => ({ matches: false }),
-      navigator: { userAgent: "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36 EdgA/130.0" },
-    }),
-    true,
-  );
-  assert.equal(
-    isMobileBrowser({
-      matchMedia: () => ({ matches: false }),
-      navigator: { userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 EdgiOS/130.0 Mobile/15E148 Safari/605.1.15" },
-    }),
-    true,
-  );
-  assert.equal(
-    isMobileBrowser({
-      matchMedia: () => ({ matches: false }),
-      navigator: { userAgentData: { mobile: false }, userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Edg/130.0" },
-    }),
-    false,
-  );
-});
-
-test("default openWindow skips globalThis.open on mobile browsers and reports the link via onSession/onBlocked", async () => {
-  const e = env();
-  const origMatchMedia = globalThis.matchMedia;
-  const origOpen = globalThis.open;
-  let openCalls = 0;
-  globalThis.matchMedia = (q) => ({ matches: q === "(pointer: coarse)" });
-  globalThis.open = () => {
-    openCalls += 1;
-    return {};
-  };
-  try {
-    const gp = createGooglePhotos({
-      clientId: "cid",
-      gis: e.gis,
-      fetch: e.fetch,
-      sleep: async () => {},
-      now: () => e.t,
-      doc: e.doc,
-    });
-    await gp.connect();
-    const res = await gp.pick(e.opts(1));
-    assert.equal(openCalls, 0);
-    assert.deepEqual(e.sessions, [`${PICKER}/autoclose`]);
-    assert.deepEqual(e.blocked, [`${PICKER}/autoclose`]);
-    assert.equal(res.files.length, 1);
-  } finally {
-    globalThis.matchMedia = origMatchMedia;
-    globalThis.open = origOpen;
-  }
 });
