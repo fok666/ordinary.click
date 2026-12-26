@@ -1,5 +1,7 @@
 # Admin Photo Edits (`iFok` Preset + Crop / Straighten / Zoom)
 
+Status: shipped in #89 (`8a5ccd8`).
+
 Non-destructive Lightroom-style preset and framing adjustments during upload and for re-editing existing photos in the Admin portal.
 
 ## Goals

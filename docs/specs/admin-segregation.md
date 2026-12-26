@@ -1,6 +1,6 @@
 # Segregate Admin Portal to `/admin/` (Slice 1)
 
-Status: agreed by fok666@gmail.com
+Status: agreed by fok666@gmail.com; shipped in #39 (`f1331e0`).
 Slice: Strip all Cognito auth and admin/write code from `/` so the visitor site is strictly read-only, and make `/admin/` work end-to-end in production and local dev for login, dashboard listing, SHA-256 presigned uploads, photo metadata/delete, and collection CRUD (`R1`–`R6`, `R8`) while preserving existing S3/DynamoDB content.
 Wrong if: any request from `/` hits `/api/config`, `/api/dev/auth`, or `/api/admin/*` or renders auth/write controls in the DOM (0 allowed); or after Terraform apply + site deploy + CloudFront invalidation, the owner cannot sign in at `/admin/`, view all photos (including `ready: false` pending or failed uploads), read-only tags, and collections, upload a photo via SHA-256 presigned POST (including empty-MIME drag-and-drop), edit photo metadata (including stored tags) or delete a photo, or create/edit/delete collections end-to-end (`R1`–`R6`, `R8`) without using AWS Console/CLI; or any existing S3 image object, DynamoDB item, or existing Rekognition `ai_tags` attribute is lost.
 

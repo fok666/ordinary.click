@@ -1,6 +1,6 @@
 # Two-Column Admin Photo Grid on Phones (`/admin/`)
 
-Status: ready for autonomous build
+Status: shipped in #79 (`6711a77`).
 Delegated scope: CSS-only change to the admin photo grid (and the Instagram grid that shares its class) on narrow viewports (max-width 640px) in site/admin/admin.css, plus a static CSS test in tests/test_admin_markup.js. Out of scope: sticky tag bar height, touch target sizes, range selection, any JS/HTML change.
 Slice: Inside the existing `@media (max-width: 640px)` block of `site/admin/admin.css`, lay out `.photo-admin-grid` (both `#photos-grid` and `#ig-grid`) in two columns at 360 and 390 px wide with a 120 px image, a pending/error placeholder at least 120 px tall that grows to fit its text, compact card padding and long-word wrapping inside cards, so Edit/Delete, the select circle and all card text stay inside every card; desktop (> 640 px) is unchanged.
 Wrong if: on the owner's phone at `/admin/` after deploy (390 px wide, or 360 px), `#photos-grid` shows fewer than `2` cards per row, or any `#photos-grid` or `#ig-grid` card's `"Edit"` or `"Delete"` button is cut off by its card, or a card of either grid, or any of its content (including a processing error's text), crosses its card's edge or the viewport's edge.

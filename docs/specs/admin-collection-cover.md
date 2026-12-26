@@ -1,6 +1,6 @@
 # Collection Cover Photo Selection in `/admin/`
 
-Status: agreed by fok666@gmail.com
+Status: agreed by fok666@gmail.com; shipped in #42 (`8666189`).
 Slice: Return `coverPhotoId` from the catalog and collections APIs (with `scripts/dev-server.py` parity), and let signed-in admins select or clear a collection's cover photo via a thumbnail picker in `#collection-modal` under `/admin/`.
 Wrong if: after deploying the updated API Lambda and `site/admin/`, the gallery owner opens `#collection-modal` on an existing collection with ready member photos and cannot see the active cover or save a different cover photo (`PUT /api/admin/collections/<id>` returns non-200 or uncached `GET /api/catalog?t=<ts>` still returns the previous `cover`), or has to edit `coverPhotoId` directly in DynamoDB via AWS Console/CLI, or public `/#/collections` serves a broken `cover` URL pointing to a `ready: false` photo.
 

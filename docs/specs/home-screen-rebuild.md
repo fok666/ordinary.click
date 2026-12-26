@@ -1,6 +1,6 @@
 # Rebuild Visitor Home Screen (`#/`)
 
-Status: agreed by fok666@gmail.com
+Status: agreed by fok666@gmail.com; shipped in #53 (`2937d46`); superseded as the home by Route (`route-home.md`, #55), the stream now lives at `#/stream`.
 Slice: Replace the abstract 3D Landscape default home screen at `#/` with a pure chronological structured photo stream (`#home-stream`), a compact top collection/tag filter and gallery controls bar (`#home-controls`), full 2D keyboard and mouse navigation flow into `#lightbox`, and clean theme-token surfaces across all 6 themes, while demoting the 3D spatial experiment behind `spatialHome: false` on `#/spatial` and merging directly as the new default `#/` after local browser verification passes.
 Wrong if: on `https://ordinary.click/` after CloudFront deployment (checked in desktop `1440×900` and mobile `375×812` viewports across all 6 themes: `light`, `dark`, `monochrome`, `sepia`, `nordic`, `oled`), any own-origin console or uncaught page error (`> 0`), any broken first-party `#home-stream img` (`!complete || naturalWidth === 0`), any horizontal overflow (`document.documentElement.scrollWidth > window.innerWidth`), any request to `/api/config`, `/api/dev/auth`, or `/api/admin/*`, `document.body.classList.contains("is-spatial") === true`, `<footer>` hidden (`display === "none"`), or any failure of 1-click photo opening into `#lightbox` or 2D arrow/`Enter`/`Space`/`Escape` navigation is observed.
 

@@ -1,6 +1,6 @@
 # Route: the visitor home as a braided river of photos
 
-Status: ready for autonomous build
+Status: shipped in #55 (`dd6f6a1`), except R15 (lightbox and favorites from Route), parked 2026-12-15.
 Delegated scope: "Ship the 'Route' visitor front-end redesign, as prototyped in the owner-approved mockup, as the visitor home of the static site under site/. Front-end only: no changes to lambda/, terraform/, the API contract, or admin. No requests to any external service. Owner's words: 'refine, ship it'."
 Slice: `#/` renders Route across the whole viewport with its own top bar and `"Menu"` (one large-photo main lane that forks by tag, collection or geo-proximity, braids and flows on into Everything, with a route map that returns to the exact photo and lane, an info panel, hash and Back/Forward restore, theme-token colours, auto-hide and a phone layout) while the current chronological stream moves to `#/stream`; front-end only, merges alone.
 Wrong if: within 14 days of deploy the owner switches `routeHome` off or relinks `#/stream` as Home; or in a walkthrough on `https://ordinary.click/` at `1440×900` the main-lane photo is shorter than `400` px; or after forking three levels deep, clicking a strand photo lands on a lane or photo other than the one the panel named on hover (the owner's earlier complaint "does not take me to the right place"); or from `#/` the theme picker or the licence link `/license.html` cannot be reached in two clicks.

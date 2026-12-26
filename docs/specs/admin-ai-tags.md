@@ -1,6 +1,6 @@
 # Curate Rekognition AI Tag Suggestions in `/admin/`
 
-Status: agreed by fok666@gmail.com
+Status: agreed by fok666@gmail.com; shipped in #40 (`1c0e3b7`).
 Slice: Display pending Rekognition `ai_tags` inside `#meta-modal` on `/admin/` with single-tag approve, approve-all, and dismiss controls that stage edits in modal state and persist updated `categories` and `ai_tags` via `PUT /api/admin/photos/<id>` on save, with local dev server parity.
 Wrong if: after deploying `site/` (or running `scripts/dev-server.py` locally), opening `"Edit"` on a photo whose `GET /api/admin/photos` item carries non-empty `ai_tags` leaves `#meta-ai-tags-section` hidden, or approving/dismissing suggestions and clicking `"Save Changes"` fails to persist the updated `categories` and `ai_tags` (or remove `ai_tags` when emptied) across a full page reload, or saving a photo without interacting with AI suggestions mutates or deletes its existing `ai_tags` (`0` unintended `ai_tags` mutations allowed).
 
