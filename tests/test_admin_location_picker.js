@@ -800,3 +800,21 @@ test("outside click and focusin on ownerDocument dismiss recents and results", a
   assert.equal(els.recent.hidden, true);
   assert.equal(els.results.innerHTML, "");
 });
+
+test("focusing lat, lng, or mapBtn or clicking mapBtn closes the recents dropdown", withEnv(async (env) => {
+  env.picker.open();
+
+  for (const target of [env.els.lat, env.els.lng, env.els.mapBtn]) {
+    env.els.search.dispatch("focus");
+    assert.equal(env.els.recent.hidden, false);
+    target.dispatch("focus");
+    assert.equal(env.els.recent.hidden, true);
+  }
+
+  env.els.search.dispatch("focus");
+  assert.equal(env.els.recent.hidden, false);
+  env.els.mapBtn.dispatch("click");
+  assert.equal(env.els.recent.hidden, true);
+}, {
+  stored: JSON.stringify([{ name: "Zürich", lat: 47.3769, lng: 8.5417 }]),
+}));

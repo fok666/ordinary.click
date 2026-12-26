@@ -136,6 +136,7 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
     }
   });
   els.mapBtn.addEventListener("click", () => {
+    closeRecents();
     if (els.map.hidden) {
       els.map.hidden = false;
       miniMap.expand(els.lat.value, els.lng.value);
@@ -148,6 +149,9 @@ export function createLocationPicker({ els, esc, storage, search = {}, pickerSel
     miniMap.sync(els.lat.value, els.lng.value);
     onChange(els.lat.value, els.lng.value);
   };
+  els.lat.addEventListener("focus", closeRecents);
+  els.lng.addEventListener("focus", closeRecents);
+  els.mapBtn.addEventListener("focus", closeRecents);
   els.lat.addEventListener("input", onCoordInput);
   els.lng.addEventListener("input", onCoordInput);
   const onOutsideDismiss = (e) => {
