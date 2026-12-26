@@ -7314,6 +7314,32 @@ test("admin-gphotos #6b: blocked popup in the Replace dialog shows the link in i
   assert.equal(el("replace-modal").hidden, true);
 });
 
+test("admin-gphotos #6c: mobile browsers skip window.open and show the direct Open Google Photos link", async () => {
+  const origMatchMedia = globalThis.matchMedia;
+  globalThis.matchMedia = (q) => ({ matches: q === "(pointer: coarse)" });
+  try {
+    installGoogle();
+    const opened = installOpen();
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const routes = pickerRoutes([{ name: "a.jpg", bytes: "p1" }]);
+    const pollRoute = routes[`GET ${GP_API}/sessions/s1`];
+    routes[`GET ${GP_API}/sessions/s1`] = async () => (await gate, pollRoute());
+    await bootGoogle({ routes: { ...uploadRoutes(), ...routes } });
+    await tap("gphotos-upload");
+    el("gphotos-upload").dispatch("click");
+    await new Promise((r) => REAL_SET_TIMEOUT(r, 50));
+    assert.equal(opened.length, 0);
+    assert.equal(el("gphotos-upload-status").hidden, false);
+    assert.equal(el("gphotos-upload-status").innerHTML, WAITING_HTML);
+    release();
+    await settle();
+    assert.equal(calls("POST", "/api/admin/uploads").length, 1);
+  } finally {
+    globalThis.matchMedia = origMatchMedia;
+  }
+});
+
 test("admin-gphotos #7: an expired Google token shows its message and returns to Connect", async () => {
   // GIVEN a connected client whose session creation answers 401
   installGoogle();
