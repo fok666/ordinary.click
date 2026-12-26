@@ -38,7 +38,13 @@ class TestApiPhotoEdits(unittest.TestCase):
                     "hash": PID,
                     "contentType": "image/jpeg",
                     "filename": "test.jpg",
-                    "edits": {"preset": "ifok", "rotate90": 90, "straighten": 3.5, "crop": {"x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8}},
+                    "edits": {
+                        "preset": "ifok",
+                        "adjustments": {"shadows": 30, "blacks": -15, "contrast": 17},
+                        "rotate90": 90,
+                        "straighten": 3.5,
+                        "crop": {"x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8},
+                    },
                 },
                 CLAIMS,
             )
@@ -46,6 +52,7 @@ class TestApiPhotoEdits(unittest.TestCase):
         vals = fake_ddb.update_item.call_args.kwargs["ExpressionAttributeValues"]
         self.assertIn(":edits", vals)
         self.assertEqual(vals[":edits"]["preset"], "ifok")
+        self.assertEqual(vals[":edits"]["adjustments"], {"shadows": 30, "blacks": -15})
         self.assertEqual(vals[":edits"]["rotate90"], 90)
         self.assertEqual(vals[":edits"]["straighten"], Decimal("3.5"))
 

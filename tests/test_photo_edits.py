@@ -48,6 +48,29 @@ class TestNormalizeEdits(unittest.TestCase):
         self.assertIsNone(edits.normalize_edits({"rotate90": 45}))
         self.assertEqual(edits.normalize_edits({"rotate90": -90}), {"rotate90": 270})
 
+    def test_adjustments_normalization_and_clamping(self):
+        # Matching iFok defaults collapses back to just preset
+        self.assertEqual(
+            edits.normalize_edits({"preset": "ifok", "adjustments": dict(edits.PRESET_DEFAULTS["ifok"])}),
+            {"preset": "ifok"},
+        )
+        # Overrides are clamped and only differing keys are stored
+        out = edits.normalize_edits({
+            "preset": "ifok",
+            "adjustments": {"shadows": Decimal("140"), "blacks": -35, "contrast": 17, "sharpness": -10, "unknown": 5},
+        })
+        self.assertEqual(
+            out,
+            {"preset": "ifok", "adjustments": {"shadows": 100, "blacks": -35, "sharpness": 0}},
+        )
+        # Standalone adjustments work without a preset
+        self.assertEqual(
+            edits.normalize_edits({"adjustments": {"shadows": 25, "blacks": -10, "contrast": 0}}),
+            {"adjustments": {"shadows": 25, "blacks": -10}},
+        )
+        # All-zero adjustments without preset collapse to None
+        self.assertIsNone(edits.normalize_edits({"adjustments": {"shadows": 0, "blacks": 0}}))
+
 
 class TestGeometry(unittest.TestCase):
     def test_rotate90_swaps_dimensions_clockwise(self):
@@ -96,6 +119,20 @@ class TestIfokPreset(unittest.TestCase):
         img = Image.new("RGB", (80, 80), (100, 110, 120))
         out = edits.apply_preset(img, {"rotate90": 90})
         self.assertIs(out, img)
+
+    def test_custom_shadows_and_blacks_affect_dark_tones(self):
+        dark_img = Image.new("RGB", (60, 60), (24, 24, 24))
+        lifted = edits.apply_preset(dark_img, {"adjustments": {"shadows": 60, "blacks": 40}})
+        crushed = edits.apply_preset(dark_img, {"adjustments": {"shadows": -60, "blacks": -40}})
+        self.assertGreater(lifted.getpixel((30, 30))[0], 24)
+        self.assertLess(crushed.getpixel((30, 30))[0], 24)
+
+    def test_ifok_override_can_disable_or_invert_vignette(self):
+        img = Image.new("RGB", (120, 120), (140, 140, 140))
+        no_vig = edits.apply_preset(img, {"preset": "ifok", "adjustments": {"vignette": 0}})
+        self.assertAlmostEqual(no_vig.getpixel((2, 2))[0], no_vig.getpixel((60, 60))[0], delta=4)
+        light_vig = edits.apply_preset(img, {"preset": "ifok", "adjustments": {"vignette": 40}})
+        self.assertGreater(light_vig.getpixel((2, 2))[0], light_vig.getpixel((60, 60))[0] + 15)
 
 
 if __name__ == "__main__":

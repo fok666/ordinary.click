@@ -7,8 +7,46 @@
 export const MIN_CROP_SIZE = 0.05;
 export const SUPPORTED_PRESETS = new Set(["ifok"]);
 
+export const ADJUSTMENT_BOUNDS = Object.freeze({
+  shadows: Object.freeze([-100, 100]),
+  blacks: Object.freeze([-100, 100]),
+  contrast: Object.freeze([-100, 100]),
+  clarity: Object.freeze([-100, 100]),
+  dehaze: Object.freeze([-100, 100]),
+  vibrance: Object.freeze([-100, 100]),
+  sharpness: Object.freeze([0, 150]),
+  vignette: Object.freeze([-100, 100]),
+});
+
+export const ADJUSTMENT_KEYS = Object.freeze(Object.keys(ADJUSTMENT_BOUNDS));
+
+export const NEUTRAL_ADJUSTMENTS = Object.freeze({
+  shadows: 0,
+  blacks: 0,
+  contrast: 0,
+  clarity: 0,
+  dehaze: 0,
+  vibrance: 0,
+  sharpness: 0,
+  vignette: 0,
+});
+
+export const PRESET_DEFAULTS = Object.freeze({
+  ifok: Object.freeze({
+    shadows: 9,
+    blacks: 8,
+    contrast: 17,
+    clarity: 12,
+    dehaze: 15,
+    vibrance: 6,
+    sharpness: 150,
+    vignette: -23,
+  }),
+});
+
 export const DEFAULT_UPLOAD_EDITS = Object.freeze({
   preset: "ifok",
+  adjustments: Object.freeze({}),
   rotate90: 0,
   straighten: 0,
   crop: Object.freeze({ x: 0, y: 0, w: 1, h: 1 }),
@@ -16,17 +54,55 @@ export const DEFAULT_UPLOAD_EDITS = Object.freeze({
 
 export const NEUTRAL_EDITS = Object.freeze({
   preset: null,
+  adjustments: Object.freeze({}),
   rotate90: 0,
   straighten: 0,
   crop: Object.freeze({ x: 0, y: 0, w: 1, h: 1 }),
 });
 
+export function effectiveAdjustments(raw = NEUTRAL_EDITS) {
+  const preset = typeof raw?.preset === "string" && SUPPORTED_PRESETS.has(raw.preset.toLowerCase())
+    ? raw.preset.toLowerCase()
+    : null;
+  const out = { ...(preset ? PRESET_DEFAULTS[preset] : NEUTRAL_ADJUSTMENTS) };
+  const rawAdj = raw?.adjustments;
+  if (rawAdj && typeof rawAdj === "object") {
+    for (const key of ADJUSTMENT_KEYS) {
+      if (key in rawAdj) {
+        const n = Number(rawAdj[key]);
+        if (Number.isFinite(n)) {
+          const [lo, hi] = ADJUSTMENT_BOUNDS[key];
+          out[key] = Math.max(lo, Math.min(hi, Math.round(n)));
+        }
+      }
+    }
+  }
+  return out;
+}
+
 export function cloneEdits(raw = NEUTRAL_EDITS) {
   const c = raw?.crop || {};
+  const preset = typeof raw?.preset === "string" && SUPPORTED_PRESETS.has(raw.preset.toLowerCase())
+    ? raw.preset.toLowerCase()
+    : null;
+  const base = preset ? PRESET_DEFAULTS[preset] : NEUTRAL_ADJUSTMENTS;
+  const adjustments = {};
+  const rawAdj = raw?.adjustments;
+  if (rawAdj && typeof rawAdj === "object") {
+    for (const key of ADJUSTMENT_KEYS) {
+      if (key in rawAdj) {
+        const n = Number(rawAdj[key]);
+        if (Number.isFinite(n)) {
+          const [lo, hi] = ADJUSTMENT_BOUNDS[key];
+          const clamped = Math.max(lo, Math.min(hi, Math.round(n)));
+          if (clamped !== base[key]) adjustments[key] = clamped;
+        }
+      }
+    }
+  }
   return {
-    preset: typeof raw?.preset === "string" && SUPPORTED_PRESETS.has(raw.preset.toLowerCase())
-      ? raw.preset.toLowerCase()
-      : null,
+    preset,
+    adjustments,
     rotate90: [0, 90, 180, 270].includes(((Number(raw?.rotate90) || 0) % 360 + 360) % 360)
       ? ((Number(raw?.rotate90) || 0) % 360 + 360) % 360
       : 0,
@@ -62,9 +138,11 @@ export function normalizeEdits(raw) {
   const straighten = Math.abs(e.straighten) < 0.05 ? 0 : e.straighten;
   const { x, y, w, h } = e.crop;
   const hasCrop = Math.abs(x) > 1e-4 || Math.abs(y) > 1e-4 || Math.abs(w - 1) > 1e-4 || Math.abs(h - 1) > 1e-4;
-  if (!e.preset && !e.rotate90 && !straighten && !hasCrop) return null;
+  const hasAdj = Object.keys(e.adjustments).length > 0;
+  if (!e.preset && !hasAdj && !e.rotate90 && !straighten && !hasCrop) return null;
   const out = {};
   if (e.preset) out.preset = e.preset;
+  if (hasAdj) out.adjustments = { ...e.adjustments };
   if (e.rotate90) out.rotate90 = e.rotate90;
   if (straighten) out.straighten = straighten;
   if (hasCrop) out.crop = { x, y, w, h };
@@ -139,19 +217,26 @@ export function applyZoomToCrop(crop, zoom) {
 }
 
 // ---------------------------------------------------------------------------
-// iFok preset pixel pipeline (matches lambda/processor/edits.py)
+// Tone / color adjustments & iFok preset pixel pipeline (matches lambda/processor/edits.py)
 // ---------------------------------------------------------------------------
 
-export function buildIfokToneLut() {
+export function buildToneLut({ blacks = 0, shadows = 0, contrast = 0 } = {}) {
+  const bK = blacks * 0.003;
+  const sK = shadows * 0.004;
+  const cK = contrast * (0.045 / 17);
   const lut = new Uint8ClampedArray(256);
   for (let i = 0; i < 256; i++) {
     let t = i / 255;
-    t = t + 0.024 * Math.pow(1 - t, 4);
-    t = t + 0.036 * (4 * t * Math.pow(1 - t, 3));
-    t = t + 0.045 * Math.sin(2 * Math.PI * (t - 0.5));
+    if (bK) t += bK * Math.pow(1 - t, 4);
+    if (sK) t += sK * (4 * t * Math.pow(1 - t, 3));
+    if (cK) t += cK * Math.sin(2 * Math.PI * (t - 0.5));
     lut[i] = Math.max(0, Math.min(255, Math.round(t * 255)));
   }
   return lut;
+}
+
+export function buildIfokToneLut() {
+  return buildToneLut(PRESET_DEFAULTS.ifok);
 }
 
 const IFOK_TONE_LUT = buildIfokToneLut();
@@ -201,34 +286,70 @@ function boxBlur1Ch(src, w, h, radius) {
 }
 
 /**
- * Apply the iFok preset in-place to an ImageData object (post-crop).
+ * Apply resolved adjustments in-place to an ImageData object (post-crop).
  * Mirrors lambda/processor/edits.py: Tone LUT, Dehaze, Clarity, Vibrance, Sharpen, Vignette.
  */
-export function applyIfokToImageData(imageData) {
+export function applyAdjustmentsToImageData(imageData, adj = PRESET_DEFAULTS.ifok) {
   const { data, width: w, height: h } = imageData;
   const n = w * h;
   if (!n) return imageData;
 
-  const dark = new Float32Array(n);
-  const luma = new Float32Array(n);
+  const blacks = adj.blacks || 0;
+  const shadows = adj.shadows || 0;
+  const contrast = adj.contrast || 0;
+  const dehaze = adj.dehaze || 0;
+  const clarity = adj.clarity || 0;
+  const vibrance = adj.vibrance || 0;
+  const sharpness = adj.sharpness || 0;
+  const vignette = adj.vignette || 0;
 
-  // 1. Tone LUT + capture dark channel and luma
-  for (let i = 0, p = 0; i < n; i++, p += 4) {
-    const r = IFOK_TONE_LUT[data[p]];
-    const g = IFOK_TONE_LUT[data[p + 1]];
-    const b = IFOK_TONE_LUT[data[p + 2]];
-    data[p] = r;
-    data[p + 1] = g;
-    data[p + 2] = b;
-    dark[i] = Math.min(r, g, b) / 255;
-    luma[i] = (0.299 * r + 0.587 * g + 0.114 * b);
+  if (!blacks && !shadows && !contrast && !dehaze && !clarity && !vibrance && !sharpness && !vignette) {
+    return imageData;
   }
 
-  // 2. Dehaze (+15) & 3. Clarity (+12) & 5. Sharpen (150, r=1.0)
+  const hasTone = blacks !== 0 || shadows !== 0 || contrast !== 0;
+  const d = PRESET_DEFAULTS.ifok;
+  const toneLut = hasTone
+    ? (blacks === d.blacks && shadows === d.shadows && contrast === d.contrast ? IFOK_TONE_LUT : buildToneLut({ blacks, shadows, contrast }))
+    : null;
+
+  const needDark = dehaze !== 0;
+  const needLuma = clarity !== 0 || sharpness > 0;
+  const dark = needDark ? new Float32Array(n) : null;
+  const luma = needLuma ? new Float32Array(n) : null;
+
+  // 1. Tone LUT + capture dark channel and luma if needed
+  if (toneLut || needDark || needLuma) {
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const r = toneLut ? toneLut[data[p]] : data[p];
+      const g = toneLut ? toneLut[data[p + 1]] : data[p + 1];
+      const b = toneLut ? toneLut[data[p + 2]] : data[p + 2];
+      if (toneLut) {
+        data[p] = r;
+        data[p + 1] = g;
+        data[p + 2] = b;
+      }
+      if (dark) dark[i] = Math.min(r, g, b) / 255;
+      if (luma) luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+  }
+
+  if (!needDark && !needLuma && !vibrance && !vignette) {
+    return imageData;
+  }
+
+  // 2. Dehaze, 3. Clarity, 5. Sharpen blurs (only compute what's active)
   const shortEdge = Math.min(w, h);
-  const haze = boxBlur1Ch(dark, w, h, Math.max(4, shortEdge / 40));
-  const clarityBlur = boxBlur1Ch(luma, w, h, Math.max(6, shortEdge / 32));
-  const sharpBlur = boxBlur1Ch(luma, w, h, 1);
+  const haze = needDark ? boxBlur1Ch(dark, w, h, Math.max(4, shortEdge / 40)) : null;
+  const clarityBlur = clarity !== 0 ? boxBlur1Ch(luma, w, h, Math.max(6, shortEdge / 32)) : null;
+  const sharpBlur = sharpness > 0 ? boxBlur1Ch(luma, w, h, 1) : null;
+
+  const dehazeScale = Math.min(0.95, Math.abs(dehaze) * 0.012);
+  const dehazeSign = dehaze > 0 ? -1 : 1;
+  const clarityK = clarity > 0 ? clarity * 0.015 : clarity * 0.008;
+  const sharpK = (sharpness / 150) * 0.75;
+  const vibK = vibrance * 0.015;
+  const vigStrength = Math.abs(vignette) / 100;
 
   const invX = w > 1 ? 2 / (w - 1) : 0;
   const invY = h > 1 ? 2 / (h - 1) : 0;
@@ -241,44 +362,73 @@ export function applyIfokToImageData(imageData) {
     for (let x = 0; x < w; x++) {
       const i = y * w + x;
       const p = i * 4;
-      const hVal = haze[i] * 0.18;
+      let r = data[p];
+      let g = data[p + 1];
+      let b = data[p + 2];
 
-      // Dehaze veil subtraction
-      let r = data[p] - hVal * (255 - data[p]);
-      let g = data[p + 1] - hVal * (255 - data[p + 1]);
-      let b = data[p + 2] - hVal * (255 - data[p + 2]);
+      // Dehaze veil subtraction / addition
+      if (haze) {
+        const hVal = haze[i] * dehazeScale * dehazeSign;
+        r += hVal * (255 - r);
+        g += hVal * (255 - g);
+        b += hVal * (255 - b);
+      }
 
       // Clarity + Sharpen luminance delta
-      const cDiff = luma[i] - clarityBlur[i];
-      const sDiff = luma[i] - sharpBlur[i];
-      const detail = 0.18 * cDiff + (Math.abs(sDiff) > 3 ? 0.75 * sDiff : 0);
-      r += detail;
-      g += detail;
-      b += detail;
+      if (clarityBlur || sharpBlur) {
+        let detail = 0;
+        if (clarityBlur) detail += clarityK * (luma[i] - clarityBlur[i]);
+        if (sharpBlur) {
+          const sDiff = luma[i] - sharpBlur[i];
+          if (Math.abs(sDiff) > 3) detail += sharpK * sDiff;
+        }
+        r += detail;
+        g += detail;
+        b += detail;
+      }
 
-      // 4. Vibrance (+6): boost muted saturation gently
-      const maxC = Math.max(r, g, b);
-      const minC = Math.min(r, g, b);
-      const sat = maxC > 1 ? (maxC - minC) / maxC : 0;
-      const vibBoost = 0.09 * (1 - sat);
-      const avg = (r + g + b) / 3;
-      r += (r - avg) * vibBoost;
-      g += (g - avg) * vibBoost;
-      b += (b - avg) * vibBoost;
+      // 4. Vibrance: boost or mute less-saturated colors gently
+      if (vibrance) {
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const sat = maxC > 1 ? (maxC - minC) / maxC : 0;
+        const vibBoost = Math.max(-1, vibK * (1 - sat));
+        const avg = (r + g + b) / 3;
+        r += (r - avg) * vibBoost;
+        g += (g - avg) * vibBoost;
+        b += (b - avg) * vibBoost;
+      }
 
-      // 6. Post-Crop Vignette (-23, midpoint 50, feather 75)
-      const u = x * invX - 1;
-      const rad = Math.sqrt(u * u + v2);
-      const t = Math.max(0, Math.min(1, (rad - inner) / span));
-      const smooth = t * t * (3 - 2 * t);
-      const vig = 1 - 0.23 * smooth;
+      // 6. Post-Crop Vignette
+      if (vignette) {
+        const u = x * invX - 1;
+        const rad = Math.sqrt(u * u + v2);
+        const t = Math.max(0, Math.min(1, (rad - inner) / span));
+        const smooth = t * t * (3 - 2 * t);
+        if (vignette < 0) {
+          const vig = 1 - vigStrength * smooth;
+          r *= vig;
+          g *= vig;
+          b *= vig;
+        } else {
+          const lift = vigStrength * smooth;
+          r += (255 - r) * lift;
+          g += (255 - g) * lift;
+          b += (255 - b) * lift;
+        }
+      }
 
-      data[p] = Math.max(0, Math.min(255, Math.round(r * vig)));
-      data[p + 1] = Math.max(0, Math.min(255, Math.round(g * vig)));
-      data[p + 2] = Math.max(0, Math.min(255, Math.round(b * vig)));
+      data[p] = Math.max(0, Math.min(255, Math.round(r)));
+      data[p + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      data[p + 2] = Math.max(0, Math.min(255, Math.round(b)));
     }
   }
   return imageData;
+}
+
+/** Apply the iFok preset in-place to an ImageData object (post-crop). */
+export function applyIfokToImageData(imageData) {
+  return applyAdjustmentsToImageData(imageData, PRESET_DEFAULTS.ifok);
 }
 
 // ---------------------------------------------------------------------------
@@ -401,14 +551,17 @@ export function createPhotoEditor({ els, modal, esc }) {
     const rw = Math.max(1, Math.round(w * base.width));
     const rh = Math.max(1, Math.round(h * base.height));
 
-    // Apply iFok post-crop inside the crop rectangle (unless holding Before)
-    if (!showBefore && item.edits.preset === "ifok") {
-      try {
-        const cropData = ctx.getImageData(rx, ry, rw, rh);
-        applyIfokToImageData(cropData);
-        ctx.putImageData(cropData, rx, ry);
-      } catch {
-        // Cross-origin tainted canvas fallback: keep base image visible
+    // Apply preset + custom adjustments post-crop inside the crop rectangle (unless holding Before)
+    if (!showBefore) {
+      const adj = effectiveAdjustments(item.edits);
+      if (ADJUSTMENT_KEYS.some((k) => adj[k] !== 0)) {
+        try {
+          const cropData = ctx.getImageData(rx, ry, rw, rh);
+          applyAdjustmentsToImageData(cropData, adj);
+          ctx.putImageData(cropData, rx, ry);
+        } catch {
+          // Cross-origin tainted canvas fallback: keep base image visible
+        }
       }
     }
 
@@ -452,10 +605,52 @@ export function createPhotoEditor({ els, modal, esc }) {
     ctx.restore();
   }
 
+  function formatAdjVal(key, val) {
+    if (key === "sharpness") return String(val);
+    return val > 0 ? `+${val}` : String(val);
+  }
+
+  function renderItemChips(item) {
+    if (!els.chipsEl || !item) return;
+    els.chipsEl.innerHTML = [...(item.tags || [])]
+      .map((t) => `<span class="chip">#${esc(t)} <button type="button" data-action="remove-edit-tag" data-tag="${esc(t)}" aria-label="Remove tag ${esc(t)}">×</button></span>`)
+      .join("");
+  }
+
+  function commitActiveTag() {
+    const item = current();
+    const input = els.tagInput;
+    if (!item || !input) return;
+    const raw = input.value.trim().replace(/^#/, "");
+    if (raw) {
+      for (const part of raw.split(",")) {
+        const tag = part.trim().replace(/^#/, "");
+        if (tag) item.tags.add(tag);
+      }
+    }
+    input.value = "";
+    renderItemChips(item);
+  }
+
   function syncControls() {
     const item = current();
     if (!item) return;
     if (els.presetToggle) els.presetToggle.checked = item.edits.preset === "ifok";
+    if (els.adjustmentsGroup) {
+      const adj = effectiveAdjustments(item.edits);
+      for (const input of els.adjustmentsGroup.querySelectorAll("[data-adj]")) {
+        const key = input.dataset.adj;
+        if (!(key in adj)) continue;
+        input.value = String(adj[key]);
+        const valEl = els.adjustmentsGroup.querySelector(`[data-adj-val="${key}"]`);
+        if (valEl) valEl.textContent = formatAdjVal(key, adj[key]);
+      }
+    }
+    if (els.metaSection) els.metaSection.hidden = mode !== "batch";
+    if (mode === "batch") {
+      if (els.descInput) els.descInput.value = item.description || "";
+      renderItemChips(item);
+    }
     if (els.straighten) els.straighten.value = String(item.edits.straighten);
     if (els.straightenVal) els.straightenVal.textContent = `${item.edits.straighten.toFixed(1)}°`;
     const z = zoomFromCrop(item.edits.crop);
@@ -483,7 +678,7 @@ export function createPhotoEditor({ els, modal, esc }) {
     els.filmstrip.hidden = false;
     els.filmstrip.innerHTML = items
       .map((it, idx) => {
-        const edited = Boolean(normalizeEdits(it.edits));
+        const edited = Boolean(normalizeEdits(it.edits)) || Boolean(it.tags?.size) || Boolean(it.description?.trim());
         return `<button type="button" class="photo-edit-thumb${idx === activeIndex ? " is-active" : ""}" data-index="${idx}" title="${esc(it.name)}">
           ${it.objectUrl ? `<img src="${esc(it.objectUrl)}" alt="${esc(it.name)}" />` : `<span>${idx + 1}</span>`}
           ${edited ? `<span class="photo-edit-dot" title="Edited"></span>` : ""}
@@ -494,10 +689,12 @@ export function createPhotoEditor({ els, modal, esc }) {
 
   async function selectIndex(idx) {
     if (idx < 0 || idx >= items.length) return;
+    if (mode === "batch" && idx !== activeIndex) commitActiveTag();
     activeIndex = idx;
     cachedKey = "";
     straightenedCanvas = null;
     showBefore = false;
+    syncControls();
     const item = current();
     if (!item.img && item.objectUrl) {
       try {
@@ -506,8 +703,7 @@ export function createPhotoEditor({ els, modal, esc }) {
         setError(err.message);
       }
     }
-    syncControls();
-    renderCanvas();
+    if (current() === item) renderCanvas();
   }
 
   function activeAspectNumeric(item) {
@@ -620,9 +816,86 @@ export function createPhotoEditor({ els, modal, esc }) {
     const item = current();
     if (!item) return;
     item.edits.preset = els.presetToggle.checked ? "ifok" : null;
+    item.edits.adjustments = {};
     showBefore = false;
     syncControls();
     renderCanvas();
+  });
+
+  els.adjustmentsGroup?.addEventListener("input", (e) => {
+    const input = e.target.closest?.("[data-adj]");
+    const item = current();
+    if (!input || !item) return;
+    const key = input.dataset.adj;
+    if (!(key in ADJUSTMENT_BOUNDS)) return;
+    const [lo, hi] = ADJUSTMENT_BOUNDS[key];
+    const val = Math.max(lo, Math.min(hi, Math.round(Number(input.value) || 0)));
+    const base = item.edits.preset ? PRESET_DEFAULTS[item.edits.preset] : NEUTRAL_ADJUSTMENTS;
+    if (val === base[key]) delete item.edits.adjustments[key];
+    else item.edits.adjustments[key] = val;
+    if (showBefore) {
+      showBefore = false;
+      if (els.beforeBtn) {
+        els.beforeBtn.setAttribute("aria-pressed", "false");
+        els.beforeBtn.textContent = "Before / After";
+      }
+    }
+    const valEl = els.adjustmentsGroup.querySelector(`[data-adj-val="${key}"]`);
+    if (valEl) valEl.textContent = formatAdjVal(key, val);
+    renderCanvas();
+    renderFilmstrip();
+  });
+
+  els.adjustmentsGroup?.addEventListener("dblclick", (e) => {
+    const input = e.target.closest?.("[data-adj]");
+    const item = current();
+    if (!input || !item) return;
+    const key = input.dataset.adj;
+    if (!(key in ADJUSTMENT_BOUNDS)) return;
+    delete item.edits.adjustments[key];
+    showBefore = false;
+    syncControls();
+    renderCanvas();
+  });
+
+  els.descInput?.addEventListener("input", () => {
+    const item = current();
+    if (!item || mode !== "batch") return;
+    item.description = els.descInput.value;
+    renderFilmstrip();
+  });
+
+  els.chipsEl?.addEventListener("click", (e) => {
+    const btn = e.target.closest?.('[data-action="remove-edit-tag"]');
+    const item = current();
+    if (!btn || !item || mode !== "batch") return;
+    item.tags.delete(btn.dataset.tag);
+    renderItemChips(item);
+    renderFilmstrip();
+  });
+
+  els.tagInput?.addEventListener("keydown", (e) => {
+    if (mode !== "batch") return;
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      commitActiveTag();
+      renderFilmstrip();
+    } else if (e.key === "Backspace" && !els.tagInput.value) {
+      const item = current();
+      if (!item || !item.tags.size) return;
+      const last = [...item.tags].pop();
+      item.tags.delete(last);
+      renderItemChips(item);
+      renderFilmstrip();
+    }
+  });
+
+  els.tagInput?.addEventListener("blur", () => {
+    if (mode !== "batch") return;
+    if (els.tagInput.value.trim()) {
+      commitActiveTag();
+      renderFilmstrip();
+    }
   });
 
   els.beforeBtn?.addEventListener("click", () => {
@@ -711,7 +984,13 @@ export function createPhotoEditor({ els, modal, esc }) {
     if (busy) return;
     setError("");
     if (mode === "batch") {
-      const plan = items.map((it) => ({ file: it.file, edits: normalizeEdits(it.edits) }));
+      commitActiveTag();
+      const plan = items.map((it) => ({
+        file: it.file,
+        edits: normalizeEdits(it.edits),
+        tags: [...(it.tags || [])],
+        description: it.description || "",
+      }));
       const cb = callbacks.onConfirm;
       modal.close();
       if (cb) await cb(plan);
@@ -743,7 +1022,7 @@ export function createPhotoEditor({ els, modal, esc }) {
 
   return {
     cleanup,
-    async openBatch(files, { defaultPreset = "ifok", opener, onConfirm }) {
+    async openBatch(files, { defaultPreset = "ifok", initialTags = [], initialDescription = "", opener, onConfirm }) {
       cleanup();
       mode = "batch";
       callbacks = { onConfirm };
@@ -754,12 +1033,15 @@ export function createPhotoEditor({ els, modal, esc }) {
         img: null,
         edits: cloneEdits({ ...NEUTRAL_EDITS, preset: defaultPreset }),
         aspect: "free",
+        tags: new Set(initialTags),
+        description: initialDescription || "",
       }));
       if (els.title) els.title.textContent = files.length === 1 ? `Edit & Upload — ${files[0].name}` : `Edit & Upload (${files.length} photos)`;
       if (els.applyBtn) {
         els.applyBtn.disabled = false;
         els.applyBtn.textContent = files.length === 1 ? "Upload photo" : `Upload ${files.length} photos`;
       }
+      if (els.tagInput) els.tagInput.value = "";
       modal.open(opener);
       await selectIndex(0);
     },

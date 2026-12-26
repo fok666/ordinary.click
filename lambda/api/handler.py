@@ -245,6 +245,31 @@ def _edit_float(val: Any, default: float) -> float:
     return default
 
 
+_ADJUSTMENT_BOUNDS: dict[str, tuple[int, int]] = {
+    "shadows": (-100, 100),
+    "blacks": (-100, 100),
+    "contrast": (-100, 100),
+    "clarity": (-100, 100),
+    "dehaze": (-100, 100),
+    "vibrance": (-100, 100),
+    "sharpness": (0, 150),
+    "vignette": (-100, 100),
+}
+
+_PRESET_DEFAULTS: dict[str, dict[str, int]] = {
+    "ifok": {
+        "shadows": 9,
+        "blacks": 8,
+        "contrast": 17,
+        "clarity": 12,
+        "dehaze": 15,
+        "vibrance": 6,
+        "sharpness": 150,
+        "vignette": -23,
+    },
+}
+
+
 def _clean_edits(raw: Any) -> dict[str, Any] | None:
     """Validate and normalize a non-destructive edit recipe. Returns None when neutral."""
     if not isinstance(raw, dict):
@@ -276,13 +301,27 @@ def _clean_edits(raw: Any) -> dict[str, Any] | None:
         h = max(MIN_CROP_SIZE, min(1.0 - y, _edit_float(crop_raw.get("h"), 1.0)))
         x, y, w, h = round(x, 5), round(y, 5), round(w, 5), round(h, 5)
 
+    base_adj = _PRESET_DEFAULTS[preset] if preset in _PRESET_DEFAULTS else {k: 0 for k in _ADJUSTMENT_BOUNDS}
+    clean_adj: dict[str, int] = {}
+    raw_adj = raw.get("adjustments")
+    if isinstance(raw_adj, dict):
+        for key, (lo, hi) in _ADJUSTMENT_BOUNDS.items():
+            if key in raw_adj:
+                val = _edit_float(raw_adj.get(key), float("nan"))
+                if math.isfinite(val):
+                    clamped = max(lo, min(hi, int(round(val))))
+                    if clamped != base_adj[key]:
+                        clean_adj[key] = clamped
+
     has_crop = abs(x) > 1e-4 or abs(y) > 1e-4 or abs(w - 1.0) > 1e-4 or abs(h - 1.0) > 1e-4
-    if preset is None and r90 == 0 and straighten == 0.0 and not has_crop:
+    if preset is None and r90 == 0 and straighten == 0.0 and not has_crop and not clean_adj:
         return None
 
     out: dict[str, Any] = {}
     if preset is not None:
         out["preset"] = preset
+    if clean_adj:
+        out["adjustments"] = clean_adj
     if r90:
         out["rotate90"] = r90
     if straighten:
@@ -296,6 +335,8 @@ def _edits_to_ddb(edits: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if "preset" in edits:
         out["preset"] = edits["preset"]
+    if "adjustments" in edits:
+        out["adjustments"] = {k: int(v) for k, v in edits["adjustments"].items()}
     if "rotate90" in edits:
         out["rotate90"] = int(edits["rotate90"])
     if "straighten" in edits:

@@ -1510,11 +1510,77 @@ button:disabled {
 }
 
 .photo-edit-controls {
-  flex: 1 1 240px;
-  max-width: 280px;
+  flex: 1 1 280px;
+  max-width: 340px;
+  max-height: calc(68vh - 1rem);
+  overflow-y: auto;
+  padding-right: 0.25rem;
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 0.8rem;
+}
+
+.photo-edit-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.photo-edit-meta textarea {
+  width: 100%;
+  resize: vertical;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.6rem;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.photo-edit-adjustments {
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  padding: 0.55rem 0;
+}
+
+.photo-edit-adjustments > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  user-select: none;
+}
+
+.photo-edit-adjustments > summary::-webkit-details-marker {
+  display: none;
+}
+
+.photo-edit-hint {
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+
+.photo-edit-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin-top: 0.55rem;
+}
+
+.photo-edit-slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.photo-edit-slider-label {
+  font-size: 0.8rem;
+  color: var(--fg);
 }
 
 .photo-edit-group {

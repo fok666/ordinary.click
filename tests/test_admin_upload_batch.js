@@ -187,3 +187,33 @@ test("a 401 during retry stops it: later failed files are not retried and the fa
     '<p class="upload-fail">✗ a.jpg: 401 </p><p class="upload-fail">✗ b.jpg: Upload failed: 403 Forbidden</p>',
   );
 });
+
+test("per-file metadata array sends each file its own tags, description, and edits", async () => {
+  const sent = {};
+  const upload = async (f, metaFor) => {
+    sent[f.name] = metaFor(`h-${f.name}`);
+  };
+  const list = { innerHTML: "" };
+  const batch = createUploadBatch({ list, upload });
+
+  await batch.run(
+    [file("a.jpg"), file("b.jpg")],
+    [
+      { categories: ["sunset"], description: "First" },
+      { categories: ["alps"], description: "Second" },
+    ],
+    new Set(),
+    [{ preset: "ifok", adjustments: { shadows: 25 } }, { preset: "ifok" }],
+  );
+
+  assert.deepEqual(sent["a.jpg"], {
+    categories: ["sunset"],
+    description: "First",
+    edits: { preset: "ifok", adjustments: { shadows: 25 } },
+  });
+  assert.deepEqual(sent["b.jpg"], {
+    categories: ["alps"],
+    description: "Second",
+    edits: { preset: "ifok" },
+  });
+});

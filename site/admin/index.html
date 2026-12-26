@@ -294,6 +294,16 @@
           <canvas id="photo-edit-canvas" class="photo-edit-canvas"></canvas>
         </div>
         <div class="photo-edit-controls">
+          <div id="photo-edit-meta" class="photo-edit-meta">
+            <label class="photo-edit-group">
+              <span class="field-label">Description</span>
+              <textarea id="photo-edit-desc" rows="2" maxlength="2000" placeholder="Photo caption or story (#hashtags automatically become tags)"></textarea>
+            </label>
+            <div class="photo-edit-group">
+              <span class="field-label">Tags</span>
+              <div class="chips-input" id="photo-edit-categories"><span id="photo-edit-chips"></span><input type="text" id="photo-edit-tag-input" aria-label="Add tag" placeholder="Add tag…" list="admin-tag-options" /></div>
+            </div>
+          </div>
           <div class="photo-edit-group">
             <span class="field-label">Preset</span>
             <label class="upload-check">
@@ -301,6 +311,67 @@
               <span><strong>iFok</strong> (Contrast, Clarity, Dehaze, Vignette)</span>
             </label>
           </div>
+          <details class="photo-edit-adjustments" id="photo-edit-adjustments" open>
+            <summary class="field-label">Adjustments <span class="photo-edit-hint">(double-click slider to reset)</span></summary>
+            <div class="photo-edit-sliders">
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Shadows</span>
+                  <span class="photo-edit-val" data-adj-val="shadows">+9</span>
+                </span>
+                <input type="range" data-adj="shadows" min="-100" max="100" step="1" value="9" />
+              </label>
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Blacks (Darks)</span>
+                  <span class="photo-edit-val" data-adj-val="blacks">+8</span>
+                </span>
+                <input type="range" data-adj="blacks" min="-100" max="100" step="1" value="8" />
+              </label>
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Contrast</span>
+                  <span class="photo-edit-val" data-adj-val="contrast">+17</span>
+                </span>
+                <input type="range" data-adj="contrast" min="-100" max="100" step="1" value="17" />
+              </label>
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Clarity</span>
+                  <span class="photo-edit-val" data-adj-val="clarity">+12</span>
+                </span>
+                <input type="range" data-adj="clarity" min="-100" max="100" step="1" value="12" />
+              </label>
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Dehaze</span>
+                  <span class="photo-edit-val" data-adj-val="dehaze">+15</span>
+                </span>
+                <input type="range" data-adj="dehaze" min="-100" max="100" step="1" value="15" />
+              </label>
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Vibrance</span>
+                  <span class="photo-edit-val" data-adj-val="vibrance">+6</span>
+                </span>
+                <input type="range" data-adj="vibrance" min="-100" max="100" step="1" value="6" />
+              </label>
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Sharpness</span>
+                  <span class="photo-edit-val" data-adj-val="sharpness">150</span>
+                </span>
+                <input type="range" data-adj="sharpness" min="0" max="150" step="1" value="150" />
+              </label>
+              <label class="photo-edit-slider-row">
+                <span class="photo-edit-slider-head">
+                  <span class="photo-edit-slider-label">Vignette</span>
+                  <span class="photo-edit-val" data-adj-val="vignette">-23</span>
+                </span>
+                <input type="range" data-adj="vignette" min="-100" max="100" step="1" value="-23" />
+              </label>
+            </div>
+          </details>
           <div class="photo-edit-group">
             <span class="field-label">Aspect ratio</span>
             <div id="photo-edit-aspects" class="photo-edit-aspects" role="group" aria-label="Crop aspect ratio">
