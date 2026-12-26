@@ -46,8 +46,9 @@ export function createUploadBatch({ list, upload }) {
       entries = [];
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
+        const fileMeta = Array.isArray(meta) ? meta[i] || {} : meta;
         const edits = Array.isArray(editsList) ? editsList[i] || null : null;
-        const entry = { file, meta, existing, edits, state: "pending", known: false, message: "" };
+        const entry = { file, meta: fileMeta, existing, edits, state: "pending", known: false, message: "" };
         entries.push(entry);
         if ((await attempt(entry)) === "expired") return { expired: true };
       }

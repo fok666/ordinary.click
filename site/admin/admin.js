@@ -275,7 +275,12 @@ if (photoEditModal) {
       title: $("photo-edit-title"),
       error: $("photo-edit-error"),
       canvas: $("photo-edit-canvas"),
+      metaSection: $("photo-edit-meta"),
+      descInput: $("photo-edit-desc"),
+      chipsEl: $("photo-edit-chips"),
+      tagInput: $("photo-edit-tag-input"),
       presetToggle: $("photo-edit-preset-ifok"),
+      adjustmentsGroup: $("photo-edit-adjustments"),
       beforeBtn: $("photo-edit-before"),
       resetBtn: $("photo-edit-reset"),
       aspectGroup: $("photo-edit-aspects"),
@@ -818,7 +823,7 @@ async function runUploadBatch(accepted, meta, gps, editsList = null) {
   await loadAdminDashboard();
 }
 
-async function uploadFiles(files) {
+async function uploadFiles(files, { opener = $("admin-dropzone") } = {}) {
   if (uploadModal.busy) return;
   if (!requireSession()) return;
   const accepted = Array.from(files || []).filter((f) => uploadContentType(f) !== null);
@@ -830,10 +835,13 @@ async function uploadFiles(files) {
     return;
   }
   commitUploadTag();
+  const collectionId = $("upload-collection").value;
+  const initialTags = [...uploadTags];
+  const initialDescription = $("upload-desc").value;
   const meta = {};
-  if (uploadTags.size) meta.categories = [...uploadTags];
-  if ($("upload-collection").value) meta.collectionId = $("upload-collection").value;
-  if ($("upload-desc").value.trim()) meta.description = $("upload-desc").value;
+  if (initialTags.length) meta.categories = initialTags;
+  if (collectionId) meta.collectionId = collectionId;
+  if (initialDescription.trim()) meta.description = initialDescription;
   if (gps.length) [meta.latitude, meta.longitude] = gps;
 
   const presetToggle = $("upload-preset-ifok");
@@ -842,14 +850,25 @@ async function uploadFiles(files) {
   if (photoEditor && (!reviewToggle || reviewToggle.checked)) {
     await photoEditor.openBatch(accepted, {
       defaultPreset,
-      opener: $("admin-dropzone"),
-      onConfirm: (plan) =>
-        runUploadBatch(
+      initialTags,
+      initialDescription,
+      opener,
+      onConfirm: (plan) => {
+        const metaList = plan.map((p) => {
+          const itemMeta = {};
+          if (p.tags?.length) itemMeta.categories = p.tags;
+          if (collectionId) itemMeta.collectionId = collectionId;
+          if (p.description?.trim()) itemMeta.description = p.description;
+          if (gps.length) [itemMeta.latitude, itemMeta.longitude] = gps;
+          return itemMeta;
+        });
+        return runUploadBatch(
           plan.map((p) => p.file),
-          meta,
+          metaList,
           gps,
           plan.map((p) => p.edits),
-        ),
+        );
+      },
     });
     return;
   }
@@ -1184,7 +1203,7 @@ async function googlePhotosUpload() {
   if (!picked) return;
   if (uploadModal.busy && picked.files.length) return say(GP_BUSY);
   say(picked.skipped > 0 ? gpSkippedText(picked.skipped) : "");
-  await uploadFiles(picked.files);
+  await uploadFiles(picked.files, { opener: button });
 }
 
 // While waiting the dialog can be closed, which aborts the pick; from the download until the replace ends it is busy.
